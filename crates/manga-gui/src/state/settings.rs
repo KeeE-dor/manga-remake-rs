@@ -198,7 +198,7 @@ impl AppState {
             editor_auto_save_on_switch: self.editor_auto_save_on_switch,
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
-            let _ = fs::write(path, json);
+            let _ = write_file_atomic(&path, &json);
         }
     }
 
@@ -228,4 +228,25 @@ impl AppState {
         };
         self.save_settings();
     }
+}
+
+pub(super) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    if let Err(err) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(rename_err) = fs::rename(&tmp, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Err(retry_err) = fs::rename(&tmp, path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(retry_err);
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
+            return Err(rename_err);
+        }
+    }
+    Ok(())
 }

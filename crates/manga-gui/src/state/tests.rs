@@ -1233,3 +1233,31 @@
             );
         }
     }
+
+    #[test]
+    fn test_write_file_atomic_overwrites_safely() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("settings.json");
+        let tmp = target.with_extension("json.tmp");
+
+        settings::write_file_atomic(&target, r#"{"v":1}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":1}"#);
+        assert!(!tmp.exists(), "temporary file should not remain after first write");
+
+        settings::write_file_atomic(&target, r#"{"v":2,"updated":true}"#).unwrap();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            r#"{"v":2,"updated":true}"#
+        );
+        assert!(!tmp.exists(), "temporary file should not remain after overwrite");
+
+        let _ = fs::remove_dir_all(&dir);
+    }

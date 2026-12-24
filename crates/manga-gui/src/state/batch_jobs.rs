@@ -465,7 +465,7 @@ impl AppState {
                     .iter()
                     .flat_map(|r| r.warning_codes.iter().cloned())
                     .collect();
-                let warning = if warnings.is_empty() {
+                let mut warning = if warnings.is_empty() {
                     None
                 } else {
                     Some(warnings.join("; "))
@@ -479,8 +479,8 @@ impl AppState {
                         .raw
                         .path
                         .strip_prefix(&cfg.match_to_dir)
-                        .expect("validated input root")
-                        .to_owned(),
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|_| PathBuf::from(&page_plan.raw.display_name)),
                     format_ext: ext.into(),
                     jpeg_quality: cfg.jpeg_quality,
                     conflict_policy: ConflictPolicy::FailOnConflict,
@@ -523,13 +523,19 @@ impl AppState {
                                 saved_png_path: Some(output_path.clone()),
                                 edited: false,
                             };
-                            let _ = save_lightweight_project(
+                            if let Err(err) = save_lightweight_project(
                                 &mrp_path,
                                 &meta,
                                 &layers.top,
                                 &mask_for_mrp,
                                 layers.review_text.as_ref(),
-                            );
+                            ) {
+                                let mrp_warn = format!("轻量工程保存失败: {err}");
+                                warning = match warning {
+                                    Some(existing) => Some(format!("{existing}; {mrp_warn}")),
+                                    None => Some(mrp_warn),
+                                };
+                            }
                         }
                         let elapsed_ms = page_start.elapsed().as_millis();
                         let outcome = PageOutcome {

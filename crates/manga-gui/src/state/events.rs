@@ -295,10 +295,11 @@ impl AppState {
     }
 
     // A modal Shell dialog pumps Windows messages. Never run it inside a GPUI entity update.
-    pub(super) fn request_folder(
+    fn spawn_folder_picker_thread(
         &mut self,
-        raw: bool,
+        thread_name: &'static str,
         pick: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+        build_event: impl FnOnce(Result<Option<PathBuf>, String>) -> WorkerEvent + Send + 'static,
     ) {
         if self.folder_pending || self.run_state.is_running {
             return;
@@ -306,16 +307,26 @@ impl AppState {
         self.folder_pending = true;
         let tx = self.event_tx.clone();
         if let Err(err) = std::thread::Builder::new()
-            .name("folder-picker".into())
+            .name(thread_name.into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick))
                     .map_err(|_| "无法打开文件夹选择器，请重试".to_owned());
-                let _ = tx.send(WorkerEvent::FolderPicked { raw, result });
+                let _ = tx.send(build_event(result));
             })
         {
             self.folder_pending = false;
             self.error_message = Some(format!("无法启动目录选择器: {err}"));
         }
+    }
+
+    pub(super) fn request_folder(
+        &mut self,
+        raw: bool,
+        pick: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
+        self.spawn_folder_picker_thread("folder-picker", pick, move |result| {
+            WorkerEvent::FolderPicked { raw, result }
+        });
     }
 
     pub fn pick_folder_for_raw(&mut self) {
@@ -335,27 +346,19 @@ impl AppState {
     }
 
     pub fn pick_folder_for_rename_output(&mut self) {
-        if self.run_state.is_running || self.folder_pending {
+        if self.folder_pending || self.run_state.is_running {
             return;
         }
-        self.folder_pending = true;
         self.error_message = None;
-        let tx = self.event_tx.clone();
-        if let Err(err) = std::thread::Builder::new()
-            .name("folder-picker-rename".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rfd::FileDialog::new()
-                        .set_title("选择命名输出文件夹")
-                        .pick_folder()
-                }))
-                .map_err(|_| "无法打开文件夹选择器，请重试".to_owned());
-                let _ = tx.send(WorkerEvent::RenameOutputFolderPicked(result));
-            })
-        {
-            self.folder_pending = false;
-            self.error_message = Some(format!("无法启动目录选择器: {err}"));
-        }
+        self.spawn_folder_picker_thread(
+            "folder-picker-rename",
+            || {
+                rfd::FileDialog::new()
+                    .set_title("选择命名输出文件夹")
+                    .pick_folder()
+            },
+            WorkerEvent::RenameOutputFolderPicked,
+        );
     }
 
 }
