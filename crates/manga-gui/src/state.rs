@@ -290,6 +290,7 @@ pub struct AppState {
     pub editor_auto_save_on_switch: bool,
     pub settings_section: SettingsSection,
     pub open_settings_dropdown: Option<&'static str>,
+    pub hovered_setting_id: Option<&'static str>,
     pub editor_saved_rows: HashSet<usize>,
     pub editor_last_saved_path: Option<PathBuf>,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
@@ -366,6 +367,7 @@ impl AppState {
             editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
             open_settings_dropdown: None,
+            hovered_setting_id: None,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
             editor_worker_tx: None,
@@ -378,6 +380,7 @@ impl AppState {
             event_rx,
         };
 
+        state.config.koharu_layout = true;
         if let Some(path) = Self::settings_path() {
             if let Ok(text) = fs::read_to_string(&path) {
                 state.apply_loaded_settings_json(&text);
@@ -2975,8 +2978,7 @@ impl AppState {
         self.config.output_mode = match self.config.output_mode {
             OutputMode::DirectImage => OutputMode::NativePsd,
             OutputMode::NativePsd => OutputMode::LayeredFolder,
-            OutputMode::LayeredFolder => OutputMode::PhotoshopCompat,
-            OutputMode::PhotoshopCompat => OutputMode::DirectImage,
+            OutputMode::LayeredFolder | OutputMode::PhotoshopCompat => OutputMode::DirectImage,
         };
         self.save_settings();
     }
@@ -3912,6 +3914,7 @@ mod tests {
             editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
             open_settings_dropdown: None,
+            hovered_setting_id: None,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
             editor_worker_tx: None,
