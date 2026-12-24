@@ -231,6 +231,24 @@ pub fn render_match_list(
                         )
                     },
                 )
+                .child({
+                    let ent_match = entity.clone();
+                    div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("图像匹配")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_match.update(cx, |this, cx| {
+                                this.state.run_match_job();
+                                cx.notify();
+                            });
+                        })
+                })
                 .child(
                     div()
                         .px(px(12.0))
@@ -771,10 +789,10 @@ pub fn render_match_list(
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(pal.accent_text))
-                .child("按名字匹配")
+                .child("开始匹配")
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                     let _ = ent.update(cx, |this, cx| {
-                        this.state.run_by_name_match();
+                        this.state.run_match_job();
                         cx.notify();
                     });
                 })
