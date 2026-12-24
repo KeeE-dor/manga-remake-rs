@@ -153,12 +153,6 @@ impl Render for MangaRemakeApp {
         } else {
             0.0
         };
-        let out_mode_short = match self.state.effective_output() {
-            manga_core::config::OutputMode::DirectImage => "直出图",
-            manga_core::config::OutputMode::NativePsd => "原生 PSD",
-            manga_core::config::OutputMode::LayeredFolder => "分层包",
-            manga_core::config::OutputMode::PhotoshopCompat => "兼容 PS",
-        };
 
         let status_bar = div()
             .h(px(32.0))
@@ -268,26 +262,6 @@ impl Render for MangaRemakeApp {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family("Consolas")
-                                    .text_color(rgb(pal.text_muted))
-                                    .child(format!("{}", self.state.run_state.elapsed_ms)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(pal.text_subtle))
-                                    .child(format!("ms · {out_mode_short}")),
-                            ),
-                    )
                     .when(
                         !self.state.run_state.is_running && self.state.failed_page_count() > 0,
                         |el| {
