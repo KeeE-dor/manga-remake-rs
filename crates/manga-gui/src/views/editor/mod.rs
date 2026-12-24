@@ -1,0 +1,149 @@
+mod canvas;
+mod queue;
+mod toolbar;
+
+use crate::app::{handle_editor_key_down, MangaRemakeApp};
+use crate::editor::EditorViewMode;
+use crate::state::AppState;
+use crate::thumbs::ThumbCache;
+use crate::ui::theme::ThemePalette;
+use gpui::{
+    div, prelude::*, px, rgb, AnyElement, Bounds, Entity, FocusHandle, Pixels,
+    UniformListScrollHandle,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+
+pub fn render_editor_view(
+    state: &AppState,
+    pal: &ThemePalette,
+    thumb_cache: &mut ThumbCache,
+    editor_focus: FocusHandle,
+    canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    queue_scroll: UniformListScrollHandle,
+    queue_scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
+    queue_scrollbar_dragging: Rc<Cell<bool>>,
+    entity: Entity<MangaRemakeApp>,
+) -> AnyElement {
+    let editable_rows = state.editable_rows();
+    let queue_total = editable_rows.len();
+
+    for &r in editable_rows.iter().take(24) {
+        if let Some(it) = state.match_items.get(r) {
+            let _ = thumb_cache.request(&it.raw_page);
+        }
+    }
+
+    let right_queue = queue::render_editor_queue(
+        editable_rows.clone(),
+        pal,
+        queue_scroll,
+        queue_scrollbar_bounds,
+        queue_scrollbar_dragging,
+        entity.clone(),
+    );
+
+    let ent_key = entity.clone();
+    let Some(preview) = state.preview.as_ref() else {
+        let placeholder = div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .bg(rgb(pal.bg_panel))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal.text_main))
+                    .child(if state.run_state.is_running {
+                        format!("正在加载 {} ...", state.run_state.current_name)
+                    } else if queue_total > 0 {
+                        "点击右侧页面开始修补".to_string()
+                    } else {
+                        "暂无可编辑页面".to_string()
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(pal.text_muted))
+                    .child("在左下角选择底图与汉化文件夹即可开始编辑"),
+            );
+
+        return div()
+            .flex_1()
+            .h_full()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(rgb(pal.border))
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .child(placeholder)
+            .child(right_queue)
+            .into_any_element();
+    };
+
+    let editor = preview.editor.as_ref();
+    let dual_mode = state.editor_view_mode == EditorViewMode::SideBySide;
+    let cur_row_idx = editor.map(|e| e.row_idx);
+    let cur_pos_in_queue = cur_row_idx
+        .and_then(|r| editable_rows.iter().position(|&x| x == r))
+        .unwrap_or(0);
+
+    let top_bar = toolbar::render_editor_toolbar(
+        state,
+        preview,
+        pal,
+        dual_mode,
+        queue_total,
+        cur_pos_in_queue,
+        brush_slider_bounds,
+        hardness_slider_bounds,
+        entity.clone(),
+    );
+
+    let center_stage = canvas::render_editor_canvas(
+        state,
+        preview,
+        pal,
+        dual_mode,
+        canvas_bounds,
+        entity,
+    );
+
+    div()
+        .flex_1()
+        .h_full()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(rgb(pal.border))
+        .bg(rgb(pal.bg_app))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .track_focus(&editor_focus)
+        .on_key_down(move |ev, win, cx| {
+            let _ = ent_key.update(cx, |this, cx| {
+                handle_editor_key_down(this, ev, win, cx);
+            });
+        })
+        .child(top_bar)
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_row()
+                .overflow_hidden()
+                .child(center_stage)
+                .child(right_queue),
+        )
+        .into_any_element()
+}

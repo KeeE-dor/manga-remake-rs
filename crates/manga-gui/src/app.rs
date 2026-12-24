@@ -1,7 +1,7 @@
 use crate::state::{ActiveTab, AppState, DrawerMode, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::views::candidate_drawer::render_candidate_drawer;
-use crate::views::editor_view::render_editor_view;
+use crate::views::editor::render_editor_view;
 use crate::views::match_list::render_match_list;
 use crate::views::settings_view::render_settings_view;
 use crate::views::sidebar::{palette_for, render_sidebar};

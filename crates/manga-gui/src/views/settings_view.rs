@@ -1,5 +1,6 @@
 use crate::app::MangaRemakeApp;
 use crate::state::{AppState, SettingsSection, ThemeMode};
+use crate::ui::controls::stepper_control;
 use crate::views::sidebar::ThemePalette;
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton};
 use manga_core::config::{AlignMode, MatcherModel, OutputFormat, OutputMode};
@@ -788,54 +789,3 @@ fn setting_select_row(
     )
 }
 
-fn stepper_control(
-    pal: &ThemePalette,
-    value_text: String,
-    on_dec: impl Fn(&mut gpui::App) + 'static,
-    on_inc: impl Fn(&mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .bg(rgb(pal.bg_panel))
-                .border_1()
-                .border_color(rgb(pal.border))
-                .text_xs()
-                .text_color(rgb(pal.text_main))
-                .child("-")
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| on_dec(cx)),
-        )
-        .child(
-            div()
-                .min_w(px(44.0))
-                .flex()
-                .justify_center()
-                .text_xs()
-                .font_family("Consolas")
-                .text_color(rgb(pal.text_main))
-                .child(value_text),
-        )
-        .child(
-            div()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .bg(rgb(pal.bg_panel))
-                .border_1()
-                .border_color(rgb(pal.border))
-                .text_xs()
-                .text_color(rgb(pal.text_main))
-                .child("+")
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| on_inc(cx)),
-        )
-        .into_any_element()
-}
