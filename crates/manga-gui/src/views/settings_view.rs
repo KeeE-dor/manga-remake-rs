@@ -597,7 +597,6 @@ fn setting_row(
     let desc_text = description.to_string();
 
     let mut row = div()
-        .id(row_id)
         .relative()
         .w_full()
         .px(px(18.0))
@@ -607,35 +606,43 @@ fn setting_row(
         .items_center()
         .justify_between()
         .gap(px(16.0))
-        .on_hover(move |hovered, _, cx| {
-            let _ = entity.update(cx, |this, cx| {
-                if *hovered {
-                    if this.state.hovered_setting_id != Some(row_id) {
-                        this.state.hovered_setting_id = Some(row_id);
-                        this.anim.start_tooltip_hover(row_id);
-                        this.kick_anim(cx);
-                    }
-                } else if this.state.hovered_setting_id == Some(row_id) {
-                    this.state.hovered_setting_id = None;
-                    this.anim.stop_tooltip_hover(row_id);
-                    cx.notify();
-                }
-            });
-        })
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_sm()
-                .text_color(rgb(pal.text_main))
-                .child(title.to_string()),
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(
+                    div()
+                        .id(row_id)
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(rgb(pal.text_main))
+                        .on_hover(move |hovered, _, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                if *hovered {
+                                    if this.state.hovered_setting_id != Some(row_id) {
+                                        this.state.hovered_setting_id = Some(row_id);
+                                        this.anim.start_tooltip_hover(row_id);
+                                        this.kick_anim(cx);
+                                    }
+                                } else if this.state.hovered_setting_id == Some(row_id) {
+                                    this.state.hovered_setting_id = None;
+                                    this.anim.stop_tooltip_hover(row_id);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(title.to_string()),
+                ),
         )
         .child(div().flex_shrink_0().child(control))
-        .when_some(tooltip_visual, move |el, (opacity, slide_y)| {
+        .when_some(tooltip_visual, move |el, opacity| {
             let tooltip = div()
                 .absolute()
                 .left(px(18.0))
-                .top(px(-30.0 + slide_y))
+                .top(px(-30.0))
                 .max_w(px(440.0))
                 .px(px(10.0))
                 .py(px(6.0))

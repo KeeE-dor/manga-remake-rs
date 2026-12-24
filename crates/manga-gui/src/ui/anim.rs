@@ -139,8 +139,8 @@ impl UiAnimations {
         (started.elapsed().as_secs_f32() / DROPDOWN_OPEN_DURATION.as_secs_f32()).clamp(0.0, 1.0)
     }
 
-    /// Returns `Some((opacity, slide_y_px))` after the 0.5s hover delay has elapsed.
-    pub fn tooltip_visual(&self, id: &'static str) -> Option<(f32, f32)> {
+    /// Returns opacity `0.0..=1.0` after the 0.5s hover delay has elapsed (pure fade, no slide).
+    pub fn tooltip_visual(&self, id: &'static str) -> Option<f32> {
         if self.tooltip_id != Some(id) {
             return None;
         }
@@ -152,9 +152,7 @@ impl UiAnimations {
         let fade_t = ((elapsed - TOOLTIP_DELAY).as_secs_f32()
             / TOOLTIP_FADE_DURATION.as_secs_f32())
         .clamp(0.0, 1.0);
-        let eased = ease_out_cubic(fade_t);
-        let slide_y = 6.0 * (1.0 - eased);
-        Some((eased, slide_y))
+        Some(ease_out_cubic(fade_t))
     }
 
     /// Advances active animations. Returns `true` if another frame tick is needed.
