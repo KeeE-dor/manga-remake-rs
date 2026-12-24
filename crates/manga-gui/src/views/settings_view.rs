@@ -1,13 +1,19 @@
-use crate::app::MangaRemakeApp;
+use crate::app::{settings_tab_index, MangaRemakeApp};
 use crate::state::{AppState, SettingsSection, ThemeMode};
+use crate::ui::anim::{ease_out_back, ease_out_cubic, UiAnimations};
 use crate::ui::controls::stepper_control;
 use crate::views::sidebar::ThemePalette;
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton};
+use gpui::{div, prelude::*, px, rgb, AnyElement, Entity, MouseButton};
 use manga_core::config::{AlignMode, MatcherModel, OutputFormat, OutputMode};
+
+const DROPDOWN_WIDTH: f32 = 168.0;
+const SETTINGS_TAB_WIDTH: f32 = 88.0;
+const SETTINGS_TAB_GAP: f32 = 12.0;
 
 pub fn render_settings_view(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let tabs = [
@@ -16,16 +22,34 @@ pub fn render_settings_view(
         (SettingsSection::ExportRename, "导出与命名"),
     ];
 
-    // Bilibili-inspired borderless flexible horizontal navigation bar with crisp active underline
+    // Spring-animated sliding underline indicator with subtle elastic stretch ("Q弹" feel).
+    let tab_stride = SETTINGS_TAB_WIDTH + SETTINGS_TAB_GAP;
+    let pos = anim.settings_tab.pos;
+    let stretch = anim.settings_tab.stretch(3.2, 24.0);
+    let ind_w = 28.0 + stretch;
+    let ind_left = pos * tab_stride + (SETTINGS_TAB_WIDTH - ind_w) * 0.5;
+
+    let sliding_underline = div()
+        .absolute()
+        .bottom_0()
+        .left(px(ind_left))
+        .w(px(ind_w))
+        .h(px(2.5))
+        .rounded(px(2.0))
+        .bg(rgb(pal.accent));
+
+    // Bilibili-inspired borderless flexible horizontal navigation bar with bouncy underline
     let nav_bar = div()
+        .relative()
         .w_full()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(28.0))
+        .gap(px(SETTINGS_TAB_GAP))
         .pb(px(10.0))
         .border_b_1()
         .border_color(rgb(pal.border))
+        .child(sliding_underline)
         .children(tabs.iter().map(|&(sec, label)| {
             let active = state.settings_section == sec
                 || (sec == SettingsSection::Models
@@ -35,22 +59,29 @@ pub fn render_settings_view(
                     ));
             let ent = entity.clone();
             div()
+                .w(px(SETTINGS_TAB_WIDTH))
                 .cursor_pointer()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.0))
+                .justify_center()
+                .py(px(2.0))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     let _ = ent.update(cx, |this, cx| {
                         this.state.settings_section = sec;
                         this.state.open_settings_dropdown = None;
                         this.state.hovered_setting_id = None;
+                        this.anim.set_settings_target(settings_tab_index(sec));
+                        this.anim.notify_dropdown_state(None);
+                        this.anim.clear_tooltip();
+                        this.kick_anim(cx);
                         cx.notify();
                     });
                 })
                 .child(
                     div()
                         .text_sm()
+                        .whitespace_nowrap()
                         .font_weight(if active {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -63,25 +94,14 @@ pub fn render_settings_view(
                         }))
                         .child(label),
                 )
-                .child(
-                    div()
-                        .w(px(24.0))
-                        .h(px(2.0))
-                        .rounded(px(1.0))
-                        .bg(if active {
-                            rgb(pal.accent)
-                        } else {
-                            rgba(0x00000000)
-                        }),
-                )
         }));
 
     let content = match state.settings_section {
         SettingsSection::Models | SettingsSection::Match | SettingsSection::Enhance => {
-            render_general_section(state, pal, entity)
+            render_general_section(state, pal, anim, entity)
         }
-        SettingsSection::AlignSegment => render_koharu_align_section(state, pal, entity),
-        SettingsSection::ExportRename => render_export_rename_section(state, pal, entity),
+        SettingsSection::AlignSegment => render_koharu_align_section(state, pal, anim, entity),
+        SettingsSection::ExportRename => render_export_rename_section(state, pal, anim, entity),
     };
 
     div()
@@ -116,6 +136,7 @@ pub fn render_settings_view(
 fn render_general_section(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let theme_label = match state.theme {
@@ -130,6 +151,7 @@ fn render_general_section(
             setting_select_row(
                 state,
                 pal,
+                anim,
                 "theme",
                 "界面主题",
                 "在深色与浅色主题之间切换并自动保存配置",
@@ -156,6 +178,7 @@ fn render_general_section(
             setting_toggle_row(
                 state,
                 pal,
+                anim,
                 "auto_save_on_switch",
                 "切页自动保存",
                 "在编辑器切换页面时自动保存当前修改并更新成图",
@@ -177,6 +200,7 @@ fn render_general_section(
             setting_toggle_row(
                 state,
                 pal,
+                anim,
                 "use_gpu_directml",
                 "DirectML GPU 加速",
                 "启用显卡加速 ONNX 模型推理；关闭则使用纯 CPU 运行",
@@ -190,6 +214,7 @@ fn render_general_section(
             setting_toggle_row(
                 state,
                 pal,
+                anim,
                 "match_from_son",
                 "包含子目录",
                 "递归扫描底图与汉化目录下的所有章节子文件夹",
@@ -215,6 +240,7 @@ fn render_general_section(
 fn render_koharu_align_section(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let matcher_label = match state.config.matcher_model {
@@ -237,6 +263,7 @@ fn render_koharu_align_section(
             setting_select_row(
                 state,
                 pal,
+                anim,
                 "matcher_model",
                 "匹配模型",
                 "ResNet50 速度快、通用稳定（默认）；DINOv2 对裁边、水印和画质差异更鲁棒",
@@ -263,6 +290,7 @@ fn render_koharu_align_section(
             setting_select_row(
                 state,
                 pal,
+                anim,
                 "align_mode",
                 "对齐模式",
                 "存在白边差异或轻度歪斜选 XFeat 透视；局部形变选 XFeat TPS；裁切完全一致选 Resize",
@@ -296,6 +324,7 @@ fn render_koharu_align_section(
             setting_row(
                 state,
                 pal,
+                anim,
                 "align_review_mae",
                 "对齐复核 MAE 阈值",
                 "对齐误差超过此值将标记为需复核，严重错位时自动保护原图不盲目覆盖",
@@ -331,6 +360,7 @@ fn render_koharu_align_section(
 fn render_export_rename_section(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let out_mode_label = match state.config.output_mode {
@@ -361,6 +391,7 @@ fn render_export_rename_section(
             setting_select_row(
                 state,
                 pal,
+                anim,
                 "output_mode",
                 "导出模式",
                 "mrp 输出无损成图与轻量工程；psd 输出原生分层 PSD；分层包输出独立图层目录",
@@ -394,6 +425,7 @@ fn render_export_rename_section(
             setting_select_row(
                 state,
                 pal,
+                anim,
                 "output_format",
                 "图片导出格式",
                 "推荐使用无损 PNG 保留网点细节，也可选 JPG 或 WebP",
@@ -434,6 +466,7 @@ fn render_export_rename_section(
             setting_row(
                 state,
                 pal,
+                anim,
                 "rename_output_dir",
                 "重命名导出文件夹",
                 &out_tooltip,
@@ -496,6 +529,7 @@ fn render_export_rename_section(
             setting_toggle_row(
                 state,
                 pal,
+                anim,
                 "rename_copy",
                 "复制未匹配底图",
                 "开启后会将未匹配的底图一并复制至输出目录",
@@ -549,6 +583,7 @@ fn setting_group(pal: &ThemePalette, title: &'static str, rows: Vec<AnyElement>)
 fn setting_row(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     row_id: &'static str,
     title: &str,
     description: &str,
@@ -556,8 +591,11 @@ fn setting_row(
     entity: Entity<MangaRemakeApp>,
     control: AnyElement,
 ) -> AnyElement {
-    let show_tooltip =
-        state.hovered_setting_id == Some(row_id) && state.open_settings_dropdown.is_none();
+    let tooltip_visual = if state.open_settings_dropdown.is_none() {
+        anim.tooltip_visual(row_id)
+    } else {
+        None
+    };
     let desc_text = description.to_string();
 
     let mut row = div()
@@ -576,10 +614,12 @@ fn setting_row(
                 if *hovered {
                     if this.state.hovered_setting_id != Some(row_id) {
                         this.state.hovered_setting_id = Some(row_id);
-                        cx.notify();
+                        this.anim.start_tooltip_hover(row_id);
+                        this.kick_anim(cx);
                     }
                 } else if this.state.hovered_setting_id == Some(row_id) {
                     this.state.hovered_setting_id = None;
+                    this.anim.stop_tooltip_hover(row_id);
                     cx.notify();
                 }
             });
@@ -593,11 +633,11 @@ fn setting_row(
                 .child(title.to_string()),
         )
         .child(div().flex_shrink_0().child(control))
-        .when(show_tooltip, move |el| {
+        .when_some(tooltip_visual, move |el, (opacity, slide_y)| {
             let tooltip = div()
                 .absolute()
                 .left(px(18.0))
-                .top(px(-30.0))
+                .top(px(-30.0 + slide_y))
                 .max_w(px(440.0))
                 .px(px(10.0))
                 .py(px(6.0))
@@ -606,6 +646,7 @@ fn setting_row(
                 .border_1()
                 .border_color(rgb(0x3f3f46))
                 .shadow_md()
+                .opacity(opacity)
                 .text_xs()
                 .text_color(rgb(0xf4f4f5))
                 .child(desc_text);
@@ -620,6 +661,7 @@ fn setting_row(
 fn setting_toggle_row(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     row_id: &'static str,
     title: &str,
     description: &str,
@@ -656,7 +698,17 @@ fn setting_toggle_row(
         })
         .into_any_element();
 
-    setting_row(state, pal, row_id, title, description, has_divider, entity, switch)
+    setting_row(
+        state,
+        pal,
+        anim,
+        row_id,
+        title,
+        description,
+        has_divider,
+        entity,
+        switch,
+    )
 }
 
 type SelectOption = (&'static str, bool, Box<dyn Fn(&mut MangaRemakeApp)>);
@@ -664,6 +716,7 @@ type SelectOption = (&'static str, bool, Box<dyn Fn(&mut MangaRemakeApp)>);
 fn setting_select_row(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     dropdown_id: &'static str,
     title: &str,
     description: &str,
@@ -673,13 +726,25 @@ fn setting_select_row(
     options: Vec<SelectOption>,
 ) -> AnyElement {
     let is_open = state.open_settings_dropdown == Some(dropdown_id);
+    let open_t = if is_open {
+        anim.dropdown_progress(dropdown_id)
+    } else {
+        0.0
+    };
+    let eased_move = ease_out_back(open_t, 1.15);
+    let eased_opacity = ease_out_cubic(open_t).clamp(0.0, 1.0);
+    let slide_y = -10.0 * (1.0 - eased_move);
+    let full_menu_h = (options.len() as f32) * 32.0 + 10.0;
+    let menu_max_h = (full_menu_h * ease_out_cubic(open_t).max(0.2)).max(12.0);
+
     let ent_toggle = entity.clone();
     let ent_menu = entity.clone();
     let dropdown = div()
         .relative()
+        .w(px(DROPDOWN_WIDTH))
         .child(
             div()
-                .min_w(px(150.0))
+                .w_full()
                 .px(px(12.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
@@ -695,6 +760,7 @@ fn setting_select_row(
                 .child(
                     div()
                         .text_xs()
+                        .whitespace_nowrap()
                         .text_color(rgb(pal.text_main))
                         .child(value_label.to_string()),
                 )
@@ -706,8 +772,10 @@ fn setting_select_row(
                 )
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     let _ = ent_toggle.update(cx, |this, cx| {
-                        this.state.open_settings_dropdown =
-                            if is_open { None } else { Some(dropdown_id) };
+                        let next = if is_open { None } else { Some(dropdown_id) };
+                        this.state.open_settings_dropdown = next;
+                        this.anim.notify_dropdown_state(next);
+                        this.kick_anim(cx);
                         cx.notify();
                     });
                 }),
@@ -716,15 +784,18 @@ fn setting_select_row(
             let pal = pal.clone();
             let menu = div()
                 .absolute()
-                .top(px(34.0))
-                .right_0()
-                .min_w(px(180.0))
+                .top(px(34.0 + slide_y))
+                .left_0()
+                .w(px(DROPDOWN_WIDTH))
+                .max_h(px(menu_max_h))
+                .overflow_hidden()
                 .py(px(4.0))
                 .rounded(px(8.0))
                 .bg(rgb(pal.bg_card))
                 .border_1()
                 .border_color(rgb(pal.border))
                 .shadow_md()
+                .opacity(eased_opacity)
                 .occlude()
                 .flex()
                 .flex_col()
@@ -744,7 +815,7 @@ fn setting_select_row(
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .gap(px(8.0))
                         .child(
                             div()
                                 .text_xs()
@@ -768,6 +839,7 @@ fn setting_select_row(
                             let _ = ent_opt.update(cx, |this, cx| {
                                 on_select(this);
                                 this.state.open_settings_dropdown = None;
+                                this.anim.notify_dropdown_state(None);
                                 this.save_config();
                                 cx.notify();
                             });
@@ -780,6 +852,7 @@ fn setting_select_row(
     setting_row(
         state,
         pal,
+        anim,
         dropdown_id,
         title,
         description,
@@ -788,4 +861,3 @@ fn setting_select_row(
         dropdown,
     )
 }
-

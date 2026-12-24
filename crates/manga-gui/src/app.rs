@@ -1,5 +1,6 @@
-use crate::state::{ActiveTab, AppState, DrawerMode, ThemeMode};
+use crate::state::{ActiveTab, AppState, DrawerMode, SettingsSection, ThemeMode};
 use crate::thumbs::ThumbCache;
+use crate::ui::anim::UiAnimations;
 use crate::views::candidate_drawer::render_candidate_drawer;
 use crate::views::editor::render_editor_view;
 use crate::views::match_list::render_match_list;
@@ -26,10 +27,30 @@ pub struct MangaRemakeApp {
     pub editor_queue_scroll: UniformListScrollHandle,
     pub editor_scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub editor_scrollbar_dragging: Rc<Cell<bool>>,
+    pub anim: UiAnimations,
+    pub anim_loop_active: bool,
+}
+
+pub fn sidebar_tab_index(tab: ActiveTab) -> usize {
+    match tab {
+        ActiveTab::Remake | ActiveTab::PatchMask => 0,
+        ActiveTab::Editor => 1,
+        ActiveTab::Settings => 2,
+    }
+}
+
+pub fn settings_tab_index(sec: SettingsSection) -> usize {
+    match sec {
+        SettingsSection::Models | SettingsSection::Match | SettingsSection::Enhance => 0,
+        SettingsSection::AlignSegment => 1,
+        SettingsSection::ExportRename => 2,
+    }
 }
 
 impl MangaRemakeApp {
     pub fn new(state: AppState, theme: ThemeMode, cx: &mut Context<Self>) -> Self {
+        let initial_sidebar = sidebar_tab_index(state.active_tab);
+        let initial_settings = settings_tab_index(state.settings_section);
         let mut app = Self {
             state,
             thumb_cache: ThumbCache::default(),
@@ -43,6 +64,8 @@ impl MangaRemakeApp {
             editor_queue_scroll: UniformListScrollHandle::new(),
             editor_scrollbar_bounds: Rc::new(Cell::new(Bounds::default())),
             editor_scrollbar_dragging: Rc::new(Cell::new(false)),
+            anim: UiAnimations::new(initial_sidebar, initial_settings),
+            anim_loop_active: false,
         };
         app.state.theme = theme;
 
@@ -72,8 +95,38 @@ impl MangaRemakeApp {
         self.state.save_settings();
     }
 
+    pub fn kick_anim(&mut self, cx: &mut Context<Self>) {
+        if self.anim_loop_active || !self.anim.needs_tick() {
+            return;
+        }
+        self.anim_loop_active = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep_going = this.update(cx, |this, cx| {
+                let active = this.anim.step();
+                if active {
+                    cx.notify();
+                } else {
+                    this.anim_loop_active = false;
+                    cx.notify();
+                }
+                active
+            });
+            match keep_going {
+                Ok(true) => {}
+                _ => break,
+            }
+        })
+        .detach();
+    }
+
     pub fn set_tab(&mut self, tab: ActiveTab) {
         self.state.switch_tab(tab);
+        self.anim.set_sidebar_target(sidebar_tab_index(tab));
+        self.anim.notify_dropdown_state(None);
+        self.anim.clear_tooltip();
         self.state.save_settings();
     }
 
@@ -88,10 +141,20 @@ impl MangaRemakeApp {
 
 impl Render for MangaRemakeApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target_sb = sidebar_tab_index(self.state.active_tab) as f32;
+        if (self.anim.sidebar_tab.target - target_sb).abs() > 0.01 {
+            self.anim.sidebar_tab.set_target(target_sb);
+            self.kick_anim(cx);
+        }
+        let target_st = settings_tab_index(self.state.settings_section) as f32;
+        if (self.anim.settings_tab.target - target_st).abs() > 0.01 {
+            self.anim.settings_tab.set_target(target_st);
+            self.kick_anim(cx);
+        }
         let pal = palette_for(self.state.theme);
         let entity = cx.entity();
 
-        let sidebar = render_sidebar(&self.state, &pal, entity.clone());
+        let sidebar = render_sidebar(&self.state, &pal, &self.anim, entity.clone());
 
         let main_area = match self.state.active_tab {
             ActiveTab::Editor => {
@@ -126,7 +189,7 @@ impl Render for MangaRemakeApp {
                 .bg(rgb(pal.bg_app))
                 .overflow_hidden()
                 .flex()
-                .child(render_settings_view(&self.state, &pal, entity.clone())),
+                .child(render_settings_view(&self.state, &pal, &self.anim, entity.clone())),
             ActiveTab::Remake | ActiveTab::PatchMask => {
                 let match_list = render_match_list(
                     &self.state,

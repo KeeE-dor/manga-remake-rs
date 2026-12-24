@@ -1,11 +1,13 @@
 use crate::app::MangaRemakeApp;
 use crate::state::{ActiveTab, AppState};
+use crate::ui::anim::UiAnimations;
 pub use crate::ui::theme::{palette_for, ThemePalette};
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton, SharedString};
 
 pub fn render_sidebar(
     state: &AppState,
     pal: &ThemePalette,
+    anim: &UiAnimations,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let nav_items = [
@@ -14,16 +16,48 @@ pub fn render_sidebar(
         (ActiveTab::Settings, "设置"),
     ];
 
+    // Row height = 36px, gap = 8px -> stride = 44px.
+    // Spring-animated pill stretches subtly while sliding fast ("Q弹" feel).
+    let item_h = 36.0;
+    let stride = 44.0;
+    let pos = anim.sidebar_tab.pos;
+    let stretch = anim.sidebar_tab.stretch(1.8, 12.0);
+    let pill_top = pos * stride - stretch * 0.5;
+    let pill_h = item_h + stretch;
+    let bar_h = 16.0 + stretch * 0.7;
+
+    let sliding_pill = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(pill_top))
+        .h(px(pill_h))
+        .rounded(px(8.0))
+        .bg(rgb(pal.bg_hover))
+        .flex()
+        .items_center()
+        .px(px(8.0))
+        .child(
+            div()
+                .w(px(3.0))
+                .h(px(bar_h))
+                .rounded(px(2.0))
+                .bg(rgb(pal.accent)),
+        );
+
     let nav_list = div()
+        .relative()
         .flex()
         .flex_col()
         .gap(px(8.0))
+        .child(sliding_pill)
         .children(nav_items.iter().map(|(tab, label)| {
             let active = state.active_tab == *tab;
             let t = *tab;
             let ent = entity.clone();
             div()
-                .h(px(36.0))
+                .relative()
+                .h(px(item_h))
                 .px(px(8.0))
                 .rounded(px(8.0))
                 .cursor_pointer()
@@ -31,22 +65,8 @@ pub fn render_sidebar(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .bg(if active {
-                    rgb(pal.bg_hover)
-                } else {
-                    rgba(0x00000000)
-                })
-                .child(
-                    div()
-                        .w(px(3.0))
-                        .h(px(16.0))
-                        .rounded(px(2.0))
-                        .bg(if active {
-                            rgb(pal.accent)
-                        } else {
-                            rgba(0x00000000)
-                        }),
-                )
+                .bg(rgba(0x00000000))
+                .child(div().w(px(3.0)).h(px(16.0)))
                 .child(
                     div()
                         .text_xs()
@@ -65,6 +85,7 @@ pub fn render_sidebar(
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                     let _ = ent.update(cx, |this, cx| {
                         this.set_tab(t);
+                        this.kick_anim(cx);
                         cx.notify();
                     });
                 })

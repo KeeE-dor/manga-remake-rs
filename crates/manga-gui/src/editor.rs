@@ -64,8 +64,11 @@ pub struct EditorSession {
     pub tile_rows: u32,
     pub out_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
     pub out_tiles_dirty: Vec<bool>,
+    pub stroke_dirty_tiles: Vec<bool>,
+    pub out_image: Option<Arc<gpui::RenderImage>>,
     pub mask_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
     pub mask_tiles_dirty: Vec<bool>,
+    pub mask_image: Option<Arc<gpui::RenderImage>>,
     last_tile_flush: Option<Instant>,
     pub issue_image: Option<Arc<gpui::RenderImage>>,
     pub issue_pixel_count: usize,
@@ -103,6 +106,7 @@ impl EditorSession {
         let tile_count = (tile_cols as usize) * (tile_rows as usize);
         let mut out_tiles = vec![None; tile_count];
         let out_tiles_dirty = vec![false; tile_count];
+        let stroke_dirty_tiles = vec![false; tile_count];
         let mask_tiles = vec![None; tile_count];
         let mask_tiles_dirty = vec![true; tile_count];
         for ty in 0..tile_rows {
@@ -111,6 +115,8 @@ impl EditorSession {
                 out_tiles[tidx] = build_tile_render_image(&out_rgba, w, h, tx, ty);
             }
         }
+        let out_image =
+            RgbaImage::from_raw(w, h, out_rgba.clone()).map(crate::thumbs::rgba_to_render_image);
 
         let (issue_image, issue_pixel_count) =
             build_issue_overlay(&base, &top, &mask, review_text.as_ref());
@@ -129,8 +135,11 @@ impl EditorSession {
             tile_rows,
             out_tiles,
             out_tiles_dirty,
+            stroke_dirty_tiles,
+            out_image,
             mask_tiles,
             mask_tiles_dirty,
+            mask_image: None,
             last_tile_flush: None,
             issue_image,
             issue_pixel_count,
@@ -193,8 +202,14 @@ impl EditorSession {
     }
 
     pub fn sync_dirty_mask_tiles(&mut self) -> Vec<Arc<gpui::RenderImage>> {
-        let (w, h) = self.dimensions();
         let mut dropped = Vec::new();
+        if self.mask_image.is_none() || self.mask_tiles_dirty.iter().any(|&d| d) {
+            let next_mask = self.make_mask_render_image();
+            if let Some(old) = std::mem::replace(&mut self.mask_image, next_mask) {
+                dropped.push(old);
+            }
+        }
+        let (w, h) = self.dimensions();
         for ty in 0..self.tile_rows {
             for tx in 0..self.tile_cols {
                 let tidx = (ty * self.tile_cols + tx) as usize;
@@ -207,6 +222,24 @@ impl EditorSession {
                 }
             }
         }
+        dropped
+    }
+
+    pub fn refresh_full_images(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
+        let mut dropped = Vec::new();
+        let next_out = self.make_out_render_image();
+        if let Some(old) = std::mem::replace(&mut self.out_image, next_out) {
+            dropped.push(old);
+        }
+        if sync_mask_overlay {
+            let next_mask = self.make_mask_render_image();
+            if let Some(old) = std::mem::replace(&mut self.mask_image, next_mask) {
+                dropped.push(old);
+            }
+        } else if let Some(old) = self.mask_image.take() {
+            dropped.push(old);
+        }
+        self.stroke_dirty_tiles.fill(false);
         dropped
     }
 
@@ -283,7 +316,12 @@ impl EditorSession {
         if self.active_brush.is_some() {
             self.active_brush = None;
             self.last_img_pos = None;
+            let had_dirty = self.stroke_dirty_tiles.iter().any(|&d| d)
+                || self.has_dirty_tiles(sync_mask_overlay);
             dropped.extend(self.flush_dirty_tiles(sync_mask_overlay));
+            if had_dirty {
+                dropped.extend(self.refresh_full_images(sync_mask_overlay));
+            }
             if let Some(old_issue) = self.refresh_issue_overlay() {
                 dropped.push(old_issue);
             }
@@ -308,6 +346,7 @@ impl EditorSession {
             self.out_tiles_dirty.fill(true);
             self.mask_tiles_dirty.fill(true);
             let mut dropped = self.flush_dirty_tiles(sync_mask_overlay);
+            dropped.extend(self.refresh_full_images(sync_mask_overlay));
             self.active_brush = None;
             self.last_img_pos = None;
             self.dirty = true;
@@ -443,6 +482,7 @@ impl EditorSession {
                     let tidx = (ty * self.tile_cols + tx) as usize;
                     self.out_tiles_dirty[tidx] = true;
                     self.mask_tiles_dirty[tidx] = true;
+                    self.stroke_dirty_tiles[tidx] = true;
                 }
             }
         }

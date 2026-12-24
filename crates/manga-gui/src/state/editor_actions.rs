@@ -92,7 +92,7 @@ impl AppState {
                                     true,
                                     loaded.meta.saved_png_path.clone(),
                                 );
-                                let out_image = session.make_out_render_image();
+                                let out_image = session.out_image.clone();
                                 let mask_image = session.make_mask_render_image();
                                 let _ = worker_tx.send(WorkerEvent::PreviewFinished {
                                     seq: req.seq,
@@ -161,7 +161,7 @@ impl AppState {
                                     false,
                                     None,
                                 );
-                                let out_image = session.make_out_render_image();
+                                let out_image = session.out_image.clone();
                                 let mask_image = session.make_mask_render_image();
                                 let _ = worker_tx.send(WorkerEvent::PreviewFinished {
                                     seq: req.seq,

@@ -106,29 +106,43 @@ pub(super) fn render_editor_canvas(
                 stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
             }
         } else if let Some(ed) = editor {
-            // Render 128x128 GPU tile grid (only dirty tiles are re-uploaded on brush move!)
-            // Snap tile bounds to integer pixels with slight overlap on opaque output tiles
-            // so arbitrary zoom ratios (e.g. 175%) never expose subpixel dark hairline seams.
+            // Render the seamless full composite image underneath (zero tile seams or tearing
+            // at any zoom level or DPI scaling). During an active brush stroke, overlay only
+            // the 1-4 touched tiles using exact continuous float coordinates (no floor/ceil
+            // or +1px stretch) for instant feedback with zero shear.
+            if let Some(full_ri) = ed.out_image.clone().or_else(|| preview.out_image.clone()) {
+                stage = stage.child(div().absolute().inset_0().child(img(full_ri).w_full().h_full()));
+            }
+            if state.show_mask_overlay {
+                if let Some(full_mask) = ed.mask_image.clone() {
+                    stage = stage
+                        .child(div().absolute().inset_0().child(img(full_mask).w_full().h_full()));
+                }
+            }
+            let scale_y = if img_h > 0 {
+                stage_h / (img_h as f32)
+            } else {
+                scale
+            };
             for ty in 0..ed.tile_rows {
                 for tx in 0..ed.tile_cols {
                     let tidx = (ty * ed.tile_cols + tx) as usize;
+                    if !ed.stroke_dirty_tiles[tidx] {
+                        continue;
+                    }
                     let (x0, y0, tw, th) = ed.tile_rect(tx, ty);
-                    let lx = ((x0 as f32) * scale).floor();
-                    let ty_px = ((y0 as f32) * scale).floor();
-                    let rx = (((x0 + tw) as f32) * scale).ceil();
-                    let by = (((y0 + th) as f32) * scale).ceil();
-                    let rw = (rx - lx).max(1.0);
-                    let rh = (by - ty_px).max(1.0);
-                    let out_rw = if tx + 1 < ed.tile_cols { rw + 1.0 } else { rw };
-                    let out_rh = if ty + 1 < ed.tile_rows { rh + 1.0 } else { rh };
+                    let lx = (x0 as f32) * scale;
+                    let ty_px = (y0 as f32) * scale_y;
+                    let rw = (tw as f32) * scale;
+                    let rh = (th as f32) * scale_y;
                     if let Some(tile_ri) = ed.out_tiles[tidx].clone() {
                         stage = stage.child(
                             div()
                                 .absolute()
                                 .left(px(lx))
                                 .top(px(ty_px))
-                                .w(px(out_rw))
-                                .h(px(out_rh))
+                                .w(px(rw))
+                                .h(px(rh))
                                 .child(img(tile_ri).w_full().h_full()),
                         );
                     }
