@@ -170,7 +170,7 @@ impl Default for RemakeConfig {
             jpeg_quality: 95,
             ps_action_group: String::new(),
             ps_action_name: String::new(),
-            rename_copy: true,
+            rename_copy: false,
         }
     }
 }
