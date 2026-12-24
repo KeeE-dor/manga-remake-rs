@@ -833,20 +833,22 @@ pub fn assign_matches(
     let mut locked_by_row: Vec<Option<usize>> = vec![None; n];
     let mut used_locked_cols: HashSet<usize> = HashSet::new();
     for &(r, c) in &options.locked_assignments {
-        if r < n && c < m && locked_by_row[r].is_none() && used_locked_cols.insert(c) {
+        if r < n && c < m && locked_by_row[r].is_none() {
             locked_by_row[r] = Some(c);
+            used_locked_cols.insert(c);
         }
     }
 
     let unlocked_rows: Vec<usize> = (0..n).filter(|&r| locked_by_row[r].is_none()).collect();
     let unlocked_cols: Vec<usize> = (0..m).filter(|&c| !used_locked_cols.contains(&c)).collect();
+    let all_cols: Vec<usize> = (0..m).collect();
 
     let unlocked_pairs = match options.strategy {
         AssignmentStrategy::Hungarian => {
             solve_unlocked_hungarian(sim_matrix, &unlocked_rows, &unlocked_cols, options.threshold)
         }
         AssignmentStrategy::Greedy => {
-            solve_unlocked_greedy(sim_matrix, &unlocked_rows, &unlocked_cols, options.threshold)
+            solve_unlocked_greedy(sim_matrix, &unlocked_rows, &all_cols, options.threshold)
         }
     };
 

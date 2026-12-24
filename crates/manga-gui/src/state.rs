@@ -621,12 +621,22 @@ impl AppState {
         self.status_message = format!("正在为第 {} 页选择汉化图", row + 1);
     }
 
+    pub fn candidate_owners(&self, candidate: usize, except: usize) -> Vec<usize> {
+        let Some(target) = self.candidate_pages.get(candidate) else {
+            return Vec::new();
+        };
+        self.match_items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let p = item.match_page.as_ref()?;
+                (i != except && p.path == target.path && p.region == target.region).then_some(i)
+            })
+            .collect()
+    }
+
     pub fn candidate_owner(&self, candidate: usize, except: usize) -> Option<usize> {
-        let target = self.candidate_pages.get(candidate)?;
-        self.match_items.iter().enumerate().find_map(|(i, item)| {
-            let p = item.match_page.as_ref()?;
-            (i != except && p.path == target.path && p.region == target.region).then_some(i)
-        })
+        self.candidate_owners(candidate, except).into_iter().next()
     }
 
     pub fn candidate_order(&self, row: usize) -> Vec<(usize, Option<f32>)> {
@@ -665,6 +675,24 @@ impl AppState {
         }
         self.selected_candidate = None;
         self.override_match_row(row, cand);
+    }
+
+    pub fn confirm_reuse(&mut self, row: usize, cand: usize) {
+        if self.run_state.is_running
+            || self.selected_row != Some(row)
+            || self.selected_candidate != Some(cand)
+            || row >= self.match_items.len()
+            || cand >= self.candidate_pages.len()
+        {
+            return;
+        }
+        let prev_allow = self.allow_duplicate_manual;
+        self.allow_duplicate_manual = true;
+        self.override_match_row(row, cand);
+        self.allow_duplicate_manual = prev_allow;
+        self.selected_candidate = None;
+        let cand_name = self.candidate_pages[cand].display_name.clone();
+        self.status_message = format!("第 {} 页已复用汉化图 {}（保留原有配对）", row + 1, cand_name);
     }
 
     pub fn confirm_transfer(&mut self, row: usize, cand: usize, owner: usize) {

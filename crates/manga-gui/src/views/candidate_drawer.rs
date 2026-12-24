@@ -966,52 +966,79 @@ fn render_candidates_panel(
                 "按页序排列 · 点击汉化图配对"
             },
         ));
-    if let Some((cand, owner)) = state
-        .selected_candidate
-        .and_then(|c| state.candidate_owner(c, row).map(|o| (c, o)))
-    {
+    if let Some((cand, owners)) = state.selected_candidate.and_then(|c| {
+        let owners = state.candidate_owners(c, row);
+        (!owners.is_empty()).then_some((c, owners))
+    }) {
+        let reuse = entity.clone();
         let confirm = entity.clone();
         let cancel = entity.clone();
+        let owner = owners[0];
+        let single_owner = owners.len() == 1;
         let swap = item.match_page.is_some();
-        let hint = if swap {
-            format!("确认交换第 {} 和 {} 页的汉化图？", row + 1, owner + 1)
+        let owners_label = owners
+            .iter()
+            .map(|o| format!("#{}", o + 1))
+            .collect::<Vec<_>>()
+            .join("、");
+        let hint = if single_owner {
+            format!(
+                "此汉化图已配给第 {} 页：可直接「同时配对」复用，或{}。",
+                owner + 1,
+                if swap { "与该页交换" } else { "转移给当前页" }
+            )
         } else {
-            format!("转给第 {} 页后，第 {} 页将解除配对。", row + 1, owner + 1)
+            format!("此汉化图已配给 {owners_label}，可直接「同时配对」复用。")
         };
+        let mut actions = div().flex().gap(px(8.)).child(
+            div()
+                .cursor_pointer()
+                .rounded(px(6.))
+                .p(px(6.))
+                .bg(rgb(pal.accent))
+                .text_color(rgb(pal.accent_text))
+                .child("同时配对")
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = reuse.update(cx, |this, cx| {
+                        this.state.confirm_reuse(row, cand);
+                        cx.notify();
+                    });
+                }),
+        );
+        if single_owner {
+            actions = actions.child(
+                div()
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .p(px(6.))
+                    .bg(rgb(pal.bg_panel))
+                    .border_1()
+                    .border_color(rgb(pal.border))
+                    .text_color(rgb(pal.text_main))
+                    .child(if swap { "交换" } else { "转移" })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let _ = confirm.update(cx, |this, cx| {
+                            this.state.confirm_transfer(row, cand, owner);
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        actions = actions.child(
+            div()
+                .cursor_pointer()
+                .p(px(6.))
+                .child("取消")
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = cancel.update(cx, |this, cx| {
+                        this.state.selected_candidate = None;
+                        cx.notify();
+                    });
+                }),
+        );
         header = header
             .child(div().text_color(rgb(pal.heat_mid_text)).child(hint))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .cursor_pointer()
-                            .rounded(px(6.))
-                            .p(px(6.))
-                            .bg(rgb(pal.accent))
-                            .text_color(rgb(pal.accent_text))
-                            .child(if swap { "确认交换" } else { "确认转移" })
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = confirm.update(cx, |this, cx| {
-                                    this.state.confirm_transfer(row, cand, owner);
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        div()
-                            .cursor_pointer()
-                            .p(px(6.))
-                            .child("取消")
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = cancel.update(cx, |this, cx| {
-                                    this.state.selected_candidate = None;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-            );
+            .child(actions);
     }
     let list = gpui::uniform_list(
         SharedString::from(format!("candidates-{row}")),
@@ -1032,10 +1059,25 @@ fn render_candidates_panel(
                         .as_ref()
                         .is_some_and(|p| p.path == page.path && p.region == page.region);
                     let selected = state.selected_candidate == Some(idx) || current;
+                    let owners = state.candidate_owners(idx, row);
                     let usage = if current {
-                        "当前配对".to_owned()
-                    } else if let Some(owner) = state.candidate_owner(idx, row) {
-                        format!("已配给 #{}", owner + 1)
+                        if owners.is_empty() {
+                            "当前配对".to_owned()
+                        } else {
+                            let list = owners
+                                .iter()
+                                .map(|o| format!("#{}", o + 1))
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            format!("当前配对 · 同配 {list}")
+                        }
+                    } else if !owners.is_empty() {
+                        let list = owners
+                            .iter()
+                            .map(|o| format!("#{}", o + 1))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("已配给 {list}")
                     } else {
                         "可配对".to_owned()
                     };
