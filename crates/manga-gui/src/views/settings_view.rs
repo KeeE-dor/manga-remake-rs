@@ -320,7 +320,7 @@ fn render_export_rename_section(
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "默认（同级 *_renamed 目录）".to_string());
-    let out_tooltip = format!("批量重命名输出路径：{out_label}");
+    let out_tooltip = format!("重命名导出文件夹路径：{out_label}");
     let pick_ent = entity.clone();
     let reset_ent = entity.clone();
 
@@ -365,7 +365,7 @@ fn render_export_rename_section(
                 state,
                 pal,
                 "output_format",
-                "成图格式",
+                "图片导出格式",
                 "推荐使用无损 PNG 保留网点细节，也可选 JPG 或 WebP",
                 fmt_label,
                 false,
@@ -405,7 +405,7 @@ fn render_export_rename_section(
                 state,
                 pal,
                 "rename_output_dir",
-                "命名输出文件夹",
+                "重命名导出文件夹",
                 &out_tooltip,
                 true,
                 entity.clone(),
