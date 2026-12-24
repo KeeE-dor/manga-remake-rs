@@ -243,7 +243,7 @@ pub fn render_match_list(
                                 .bg(rgb(pal.bg_hover))
                                 .text_xs()
                                 .text_color(rgb(pal.text_main))
-                                .child("试做预览")
+                                .child("图像编辑 / 预览")
                                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                                     let _ = ent.update(cx, |this, cx| {
                                         let row = this.state.selected_row.unwrap_or(0);

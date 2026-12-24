@@ -82,4 +82,5 @@ mod registration;
 
 mod text_repair;
 mod layout_worker;
-mod overlay_quality;
+pub mod overlay_quality;
+pub mod project;

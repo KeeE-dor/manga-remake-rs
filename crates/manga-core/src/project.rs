@@ -1,0 +1,364 @@
+use crate::ort_session::CoreError;
+use crate::split::{load_page_rgb, CropRegion, PageRef};
+use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+
+const MRP_MAGIC: &[u8; 4] = b"MRP1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectMeta {
+    pub version: u32,
+    pub raw_path: PathBuf,
+    pub raw_region: CropRegion,
+    pub top_path: Option<PathBuf>,
+    pub width: u32,
+    pub height: u32,
+    pub saved_png_path: Option<PathBuf>,
+    pub edited: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedProject {
+    pub meta: ProjectMeta,
+    pub base: RgbImage,
+    pub top: RgbImage,
+    pub mask: GrayImage,
+    pub review_text: Option<GrayImage>,
+    pub flattened: RgbImage,
+}
+
+fn page_stem(raw_page: &PageRef) -> String {
+    if !raw_page.display_name.is_empty() {
+        return raw_page.display_name.clone();
+    }
+    let stem = raw_page
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("page");
+    match raw_page.region {
+        CropRegion::Full => stem.to_string(),
+        CropRegion::RightHalf => format!("{stem}_1"),
+        CropRegion::LeftHalf => format!("{stem}_2"),
+    }
+}
+
+fn rel_parent(raw_page: &PageRef) -> PathBuf {
+    if !raw_page.relative_path.as_os_str().is_empty() && raw_page.relative_path.is_relative() {
+        if let Some(parent) = raw_page.relative_path.parent() {
+            return parent.to_path_buf();
+        }
+    }
+    PathBuf::new()
+}
+
+pub fn project_path_for_page(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
+    raw_root
+        .join("remake_projects")
+        .join(rel_parent(raw_page))
+        .join(format!("{}.mrp", page_stem(raw_page)))
+}
+
+pub fn output_png_path_for_page(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
+    raw_root
+        .join("remake_output")
+        .join(rel_parent(raw_page))
+        .join(format!("{}.png", page_stem(raw_page)))
+}
+
+fn encode_gray_png(img: &GrayImage) -> Result<Vec<u8>, CoreError> {
+    let mut buf = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+    encoder.write_image(img.as_raw(), img.width(), img.height(), ColorType::L8.into())?;
+    Ok(buf)
+}
+
+fn encode_rgb_png(img: &RgbImage) -> Result<Vec<u8>, CoreError> {
+    let mut buf = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        &mut buf,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    encoder.write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        ColorType::Rgb8.into(),
+    )?;
+    Ok(buf)
+}
+
+fn decode_gray_png(bytes: &[u8]) -> Result<GrayImage, CoreError> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?;
+    Ok(img.to_luma8())
+}
+
+fn decode_rgb_png(bytes: &[u8]) -> Result<RgbImage, CoreError> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?;
+    Ok(img.to_rgb8())
+}
+
+pub fn composite_direct_overlay(base: &RgbImage, top: &RgbImage, mask: &GrayImage) -> RgbImage {
+    let (w, h) = base.dimensions();
+    let mut out = base.clone();
+    let b_raw = base.as_raw();
+    let t_raw = top.as_raw();
+    let m_raw = mask.as_raw();
+    let o_raw = out.as_mut();
+    let px_count = (w as usize) * (h as usize);
+    for i in 0..px_count {
+        if m_raw[i] >= 128 {
+            let off = i * 3;
+            o_raw[off] = t_raw[off];
+            o_raw[off + 1] = t_raw[off + 1];
+            o_raw[off + 2] = t_raw[off + 2];
+        } else {
+            let off = i * 3;
+            o_raw[off] = b_raw[off];
+            o_raw[off + 1] = b_raw[off + 1];
+            o_raw[off + 2] = b_raw[off + 2];
+        }
+    }
+    out
+}
+
+fn region_to_str(r: CropRegion) -> &'static str {
+    match r {
+        CropRegion::Full => "full",
+        CropRegion::LeftHalf => "left",
+        CropRegion::RightHalf => "right",
+    }
+}
+
+fn str_to_region(s: &str) -> CropRegion {
+    match s {
+        "left" => CropRegion::LeftHalf,
+        "right" => CropRegion::RightHalf,
+        _ => CropRegion::Full,
+    }
+}
+
+fn encode_meta(meta: &ProjectMeta) -> Vec<u8> {
+    let mut out = String::new();
+    out.push_str(&format!("version={}\n", meta.version));
+    out.push_str(&format!("raw_path={}\n", meta.raw_path.display()));
+    out.push_str(&format!("raw_region={}\n", region_to_str(meta.raw_region)));
+    if let Some(p) = &meta.top_path {
+        out.push_str(&format!("top_path={}\n", p.display()));
+    }
+    out.push_str(&format!("width={}\n", meta.width));
+    out.push_str(&format!("height={}\n", meta.height));
+    if let Some(p) = &meta.saved_png_path {
+        out.push_str(&format!("saved_png_path={}\n", p.display()));
+    }
+    out.push_str(&format!("edited={}\n", if meta.edited { 1 } else { 0 }));
+    out.into_bytes()
+}
+
+fn decode_meta(bytes: &[u8]) -> Result<ProjectMeta, CoreError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| CoreError::InvalidInput(format!("工程元数据 UTF-8 损坏: {e}")))?;
+    let mut version = 1u32;
+    let mut raw_path = PathBuf::new();
+    let mut raw_region = CropRegion::Full;
+    let mut top_path = None;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut saved_png_path = None;
+    let mut edited = false;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            match k {
+                "version" => version = v.parse().unwrap_or(1),
+                "raw_path" => raw_path = PathBuf::from(v),
+                "raw_region" => raw_region = str_to_region(v),
+                "top_path" if !v.is_empty() => top_path = Some(PathBuf::from(v)),
+                "width" => width = v.parse().unwrap_or(0),
+                "height" => height = v.parse().unwrap_or(0),
+                "saved_png_path" if !v.is_empty() => saved_png_path = Some(PathBuf::from(v)),
+                "edited" => edited = v == "1" || v == "true",
+                _ => {}
+            }
+        }
+    }
+    if raw_path.as_os_str().is_empty() || width == 0 || height == 0 {
+        return Err(CoreError::InvalidInput("工程元数据缺少必要字段".to_string()));
+    }
+    Ok(ProjectMeta {
+        version,
+        raw_path,
+        raw_region,
+        top_path,
+        width,
+        height,
+        saved_png_path,
+        edited,
+    })
+}
+
+pub fn save_lightweight_project(
+    path: &Path,
+    meta: &ProjectMeta,
+    top: &RgbImage,
+    mask: &GrayImage,
+    review_text: Option<&GrayImage>,
+) -> Result<(), CoreError> {
+    if top.dimensions() != (meta.width, meta.height)
+        || mask.dimensions() != (meta.width, meta.height)
+    {
+        return Err(CoreError::InvalidInput(
+            "轻量化工程保存失败：图层尺寸与元数据不一致".to_string(),
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let meta_bytes = encode_meta(meta);
+    let mask_bytes = encode_gray_png(mask)?;
+    let review_bytes = match review_text {
+        Some(rt) => encode_gray_png(rt)?,
+        None => Vec::new(),
+    };
+    let top_bytes = encode_rgb_png(top)?;
+
+    let tmp_path = path.with_extension("mrp.tmp");
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(MRP_MAGIC)?;
+        for chunk in [&meta_bytes, &mask_bytes, &review_bytes, &top_bytes] {
+            let len = u32::try_from(chunk.len())
+                .map_err(|_| CoreError::InvalidInput("工程块体积超过 4GB 上限".to_string()))?;
+            f.write_all(&len.to_le_bytes())?;
+            if !chunk.is_empty() {
+                f.write_all(chunk)?;
+            }
+        }
+        f.flush()?;
+    }
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+fn read_chunk<R: Read>(reader: &mut R) -> Result<Vec<u8>, CoreError> {
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf)?;
+    let len = u32::from_le_bytes(len_buf) as usize;
+    let mut data = vec![0u8; len];
+    if len > 0 {
+        reader.read_exact(&mut data)?;
+    }
+    Ok(data)
+}
+
+pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError> {
+    let bytes = fs::read(path)?;
+    if bytes.len() < 4 || &bytes[..4] != MRP_MAGIC {
+        return Err(CoreError::InvalidInput(format!(
+            "无效的轻量化工程文件头: {}",
+            path.display()
+        )));
+    }
+    let mut cursor = Cursor::new(&bytes[4..]);
+    let meta_bytes = read_chunk(&mut cursor)?;
+    let mask_bytes = read_chunk(&mut cursor)?;
+    let review_bytes = read_chunk(&mut cursor)?;
+    let top_bytes = read_chunk(&mut cursor)?;
+
+    let meta = decode_meta(&meta_bytes)?;
+    let mask = decode_gray_png(&mask_bytes)?;
+    let review_text = if review_bytes.is_empty() {
+        None
+    } else {
+        Some(decode_gray_png(&review_bytes)?)
+    };
+    let top = decode_rgb_png(&top_bytes)?;
+
+    let raw_ref = PageRef {
+        path: meta.raw_path.clone(),
+        region: meta.raw_region,
+        display_name: String::new(),
+        source_root_id: String::new(),
+        relative_path: PathBuf::new(),
+        content_fingerprint: None,
+    };
+    let base = load_page_rgb(&raw_ref)?;
+    if base.dimensions() != (meta.width, meta.height)
+        || top.dimensions() != (meta.width, meta.height)
+        || mask.dimensions() != (meta.width, meta.height)
+    {
+        return Err(CoreError::InvalidInput(
+            "轻量化工程与底图尺寸不一致（原图可能已被替换）".to_string(),
+        ));
+    }
+    let flattened = composite_direct_overlay(&base, &top, &mask);
+
+    Ok(LoadedProject {
+        meta,
+        base,
+        top,
+        mask,
+        review_text,
+        flattened,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Luma, Rgb};
+
+    #[test]
+    fn roundtrip_lightweight_mrp_project_is_pixel_exact() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mrp_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let raw_path = tmp.join("page_001.png");
+        let base = RgbImage::from_fn(32, 24, |x, y| Rgb([x as u8 * 4, y as u8 * 8, 200]));
+        base.save(&raw_path).unwrap();
+
+        let top = RgbImage::from_fn(32, 24, |x, y| Rgb([250 - x as u8 * 3, 20, y as u8 * 5]));
+        let mut mask = GrayImage::from_pixel(32, 24, Luma([0]));
+        for y in 4..16 {
+            for x in 6..22 {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+        let review = GrayImage::from_fn(32, 24, |x, _| Luma([if x > 16 { 255 } else { 0 }]));
+
+        let mrp_path = tmp.join("remake_projects").join("page_001.mrp");
+        let meta = ProjectMeta {
+            version: 1,
+            raw_path: raw_path.clone(),
+            raw_region: CropRegion::Full,
+            top_path: Some(tmp.join("top_001.png")),
+            width: 32,
+            height: 24,
+            saved_png_path: Some(tmp.join("remake_output").join("page_001.png")),
+            edited: true,
+        };
+        save_lightweight_project(&mrp_path, &meta, &top, &mask, Some(&review)).unwrap();
+        let loaded = load_lightweight_project(&mrp_path).unwrap();
+        assert_eq!(loaded.meta, meta);
+        assert_eq!(loaded.base.as_raw(), base.as_raw());
+        assert_eq!(loaded.top.as_raw(), top.as_raw());
+        assert_eq!(loaded.mask.as_raw(), mask.as_raw());
+        assert_eq!(loaded.review_text.unwrap().as_raw(), review.as_raw());
+        // Spot check pixel provenance in flattened
+        assert_eq!(loaded.flattened.get_pixel(10, 10), top.get_pixel(10, 10));
+        assert_eq!(loaded.flattened.get_pixel(1, 1), base.get_pixel(1, 1));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

@@ -4,12 +4,19 @@ use crate::views::candidate_drawer::render_candidate_drawer;
 use crate::views::match_list::render_match_list;
 use crate::views::preview_modal::render_preview_modal;
 use crate::views::sidebar::{palette_for, render_sidebar};
-use gpui::{div, prelude::*, px, rgb, rgba, Context, MouseButton, Render, Window};
+use gpui::{
+    div, prelude::*, px, rgb, rgba, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
+    Pixels, Render, Window,
+};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub struct MangaRemakeApp {
     pub state: AppState,
     pub thumb_cache: ThumbCache,
+    pub editor_focus: FocusHandle,
+    pub editor_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl MangaRemakeApp {
@@ -17,6 +24,8 @@ impl MangaRemakeApp {
         let mut app = Self {
             state,
             thumb_cache: ThumbCache::default(),
+            editor_focus: cx.focus_handle(),
+            editor_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
         };
         app.state.theme = theme;
 
@@ -502,11 +511,65 @@ impl Render for MangaRemakeApp {
             .child(workspace)
             .child(status_bar);
 
-        if let Some(modal) = render_preview_modal(&self.state, &pal, entity) {
+        if let Some(modal) = render_preview_modal(
+            &self.state,
+            &pal,
+            &mut self.thumb_cache,
+            self.editor_focus.clone(),
+            self.editor_canvas_bounds.clone(),
+            entity,
+        ) {
+            if !self.editor_focus.is_focused(_window) {
+                _window.focus(&self.editor_focus);
+            }
             root = root.child(modal);
         }
 
         root
+    }
+}
+
+pub fn handle_editor_key_down(
+    app: &mut MangaRemakeApp,
+    ev: &KeyDownEvent,
+    cx: &mut Context<MangaRemakeApp>,
+) {
+    if !app.state.preview_open {
+        return;
+    }
+    let key = ev.keystroke.key.as_str();
+    let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+    match key {
+        "[" => {
+            app.state.editor_adjust_brush(-4);
+            cx.notify();
+        }
+        "]" => {
+            app.state.editor_adjust_brush(4);
+            cx.notify();
+        }
+        "z" | "Z" if ctrl => {
+            if app.state.editor_undo() {
+                cx.notify();
+            }
+        }
+        "\\" => {
+            app.state.show_mask_overlay = !app.state.show_mask_overlay;
+            cx.notify();
+        }
+        "r" | "R" if !ctrl => {
+            app.state.show_issue_overlay = !app.state.show_issue_overlay;
+            cx.notify();
+        }
+        "v" | "V" if !ctrl => {
+            app.state.compare_raw_only = !app.state.compare_raw_only;
+            cx.notify();
+        }
+        "escape" => {
+            app.state.close_editor();
+            cx.notify();
+        }
+        _ => {}
     }
 }
 
