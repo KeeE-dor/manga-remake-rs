@@ -282,7 +282,9 @@ pub fn scan_pages_with_options(dir: &Path, opts: &ScanOptions) -> Result<ScanRes
 
         let keep_as_cover = opts.preserve_single_cover && idx == 0 && total_files > 1;
         if opts.split_spreads && !keep_as_cover {
-            let (width, height) = image::image_dimensions(&path)?;
+            let (width, height) = image::ImageReader::open(&path)?
+                .with_guessed_format()?
+                .into_dimensions()?;
             if width > height {
                 let (first_region, second_region) = match opts.reading_direction {
                     ReadingDirection::RightToLeft => (CropRegion::RightHalf, CropRegion::LeftHalf),
@@ -337,7 +339,9 @@ pub fn scan_pages(
 }
 
 pub fn load_page_rgb(page: &PageRef) -> Result<RgbImage, CoreError> {
-    let img: DynamicImage = image::open(&page.path)?;
+    let img: DynamicImage = image::ImageReader::open(&page.path)?
+        .with_guessed_format()?
+        .decode()?;
     let (w, h) = img.dimensions();
     let mid = w / 2;
     let cropped = match page.region {
