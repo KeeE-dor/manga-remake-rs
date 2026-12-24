@@ -1,7 +1,8 @@
-import sys,os
+import sys,os,gc
 from pathlib import Path
 sys.path.append(str(Path(sys.executable).parent/'Lib'/'site-packages'))
 os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',NO_ALBUMENTATIONS_UPDATE='1',RFDETR_NO_TELEMETRY='1',DO_NOT_TRACK='1',YOLO_OFFLINE='true')
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF','max_split_size_mb:128')
 
 def check_dependencies():
     import importlib
@@ -64,18 +65,32 @@ def verify_file_integrity(path, expected_size, expected_sha256):
     if actual_hex != expected_hex:
         raise ValueError(f"{p.name} SHA-256 校验失败（文件可能已损坏）")
 
+def _release_cuda():
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
 class Detector:
     def __init__(self, weights):
         verify_file_integrity(weights, WEIGHT_SIZE, WEIGHT_SHA)
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        self._on_device = self.device
         cfg = RFDETRSeg2XLargeConfig(resolution=SIDE,positional_encoding_size=160,
                                     num_classes=4,pretrain_weights=None)
         self.net = build_model_from_config(cfg)
         self.net.load_state_dict(load_file(str(weights)), strict=True)
         self.net.eval().to(self.device)
 
+    def move_to(self, target):
+        if self._on_device != target:
+            self.net.to(target)
+            self._on_device = target
+            if target == 'cpu':
+                _release_cuda()
+
     @torch.inference_mode()
     def detect(self, rgb):
+        self.move_to(self.device)
         h,w=rgb.shape[:2]
         scale=SIDE/max(w,h)
         canvas=np.full((SIDE,SIDE,3),255,np.uint8)
@@ -85,16 +100,20 @@ class Detector:
         x=((x-x.new_tensor([.485,.456,.406]))/x.new_tensor([.229,.224,.225])).permute(2,0,1).unsqueeze(0)
         with torch.autocast('cuda',dtype=torch.bfloat16,enabled=self.device=='cuda' and torch.cuda.is_bf16_supported()):
             out=self.net(x)
+        del x
         scores,labels=out['pred_logits'][0].float().sigmoid().max(-1)
         masks=out['pred_masks'][0]
         if not torch.isfinite(scores).all() or not torch.isfinite(masks).all():
+            del out, scores, labels, masks
             raise ValueError("nonfinite prediction")
+        scores_cpu=scores.cpu().tolist()
+        labels_cpu=labels.cpu().tolist()
+        order=scores.argsort(descending=True).cpu().tolist()
+        keep_indices=[i for i in order if labels_cpu[i]<4 and scores_cpu[i]>=(.35,.4,.4,.5)[labels_cpu[i]]]
+        kept_masks=[(labels_cpu[i], masks[i].float().squeeze().cpu().numpy()) for i in keep_indices]
+        del out, scores, labels, masks
         groups=[[] for _ in range(4)]
-        for i in scores.argsort(descending=True).tolist():
-            k=int(labels[i])
-            if k>=4 or float(scores[i])<(.35,.4,.4,.5)[k]:
-                continue
-            m=masks[i].float().squeeze().cpu().numpy()
+        for k, m in kept_masks:
             # Remap only the visible part of a top-left letterboxed page.
             factor=m.shape[0]/max(h,w)
             mask=cv2.warpAffine(m,np.float32([[factor,0,(factor-1)/2],[0,factor,(factor-1)/2]]),
@@ -138,6 +157,8 @@ def compose(base,top,raw,translated,prior):
         for j in range(1,len(stats)):
             if stats[j,4]>=r*r*8:
                 rooms.append(labels==j)
+    edge=cv2.morphologyEx(a,cv2.MORPH_GRADIENT,kernel)
+    edge_hi=(edge>55)&(diff>35)
     for group in (raw,translated):
         for kind in (TEXT,EFFECT):
             for glyph in group[kind]:
@@ -150,8 +171,7 @@ def compose(base,top,raw,translated,prior):
                     continue
                 text|=nearby
                 # A stroke's contrasting outline may be wider than the ink.
-                edge=cv2.morphologyEx(a,cv2.MORPH_GRADIENT,kernel)
-                outline=(edge>55)&nearby&(diff>35)
+                outline=edge_hi&nearby
                 patch=grow(glyph|outline,r+1)&grow(strong,2*r+1)
                 if inside:
                     patch&=owner|glyph
@@ -184,13 +204,24 @@ def load_roma(root):
     return _ROMA
 
 @torch.inference_mode()
-def refine(base,top,raw,root):
+def refine(base,top,raw,root,detector=None):
     h,w=base.shape[:2]
+    if detector is not None and detector.device == 'cuda':
+        detector.move_to('cpu')
     model=load_roma(root)
-    torch.set_float32_matmul_precision("highest")
-    pred=model.match(base.copy(),top.copy())
-    warp=pred['warp_AB'].float().cpu().numpy().squeeze()
-    confidence=pred['overlap_AB'].float().cpu().numpy().squeeze()
+    use_cuda = torch.cuda.is_available()
+    try:
+        if use_cuda:
+            model.to('cuda')
+        torch.set_float32_matmul_precision("highest")
+        pred=model.match(base.copy(),top.copy())
+        warp=pred['warp_AB'].float().cpu().numpy().squeeze()
+        confidence=pred['overlap_AB'].float().cpu().numpy().squeeze()
+        del pred
+    finally:
+        if use_cuda:
+            model.to('cpu')
+            _release_cuda()
     if warp.ndim!=3 or warp.shape[-1]!=2 or confidence.shape!=warp.shape[:2]:
         raise ValueError('unexpected RoMa shape')
     # Exclude lettering. A coherent residual translation per panel preserves strokes.
@@ -236,12 +267,14 @@ def serve(root,reader,writer):
         base,top,prior=receive(3),receive(3),receive(1)[:,:,0]
         raw=detector.detect(base)
         if flags&1:
-            top=refine(base,top,raw,root)
+            top=refine(base,top,raw,root,detector=detector)
         translated=detector.detect(top)
         mask,text=compose(base,top,raw,translated,prior)
         writer.write(struct.pack('<4sIII',b'KHL1',int(detector.device=='cuda'),sum(map(len,raw)),sum(map(len,translated))))
         for a in (top,mask,text): writer.write(a.tobytes())
         writer.flush()
+        del base,top,prior,raw,translated,mask,text
+        _release_cuda()
 
 if __name__=='__main__':
     with contextlib.redirect_stdout(sys.stderr):
