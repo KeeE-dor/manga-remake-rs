@@ -20,12 +20,28 @@ pub struct Detection {
     pub cuda: bool,
     pub counts: [u32; 2],
 }
-fn resolve_python_executable() -> io::Result<PathBuf> {
+fn push_unique_file(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if path.is_file() && !out.iter().any(|p| p == &path) {
+        out.push(path);
+    }
+}
+
+fn collect_conda_env_candidates(base_dir: &Path, env_name: &str, out: &mut Vec<PathBuf>) {
+    for root in [Some(base_dir), base_dir.parent()] {
+        if let Some(root) = root {
+            for rel in ["python.exe", "bin/python"] {
+                push_unique_file(out, root.join("envs").join(env_name).join(rel));
+            }
+        }
+    }
+}
+
+fn resolve_python_candidates() -> io::Result<Vec<PathBuf>> {
     let hint = "请设置环境变量 MANGA_LAYOUT_PYTHON 指向可用的 python.exe，或将运行时放置于程序目录的 python/ 或 venv/Scripts/ 下";
     if let Some(env_py) = std::env::var_os("MANGA_LAYOUT_PYTHON").filter(|v| !v.is_empty()) {
         let path = PathBuf::from(env_py);
         if path.is_file() {
-            return Ok(path);
+            return Ok(vec![path]);
         }
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -36,6 +52,8 @@ fn resolve_python_executable() -> io::Result<PathBuf> {
         ));
     }
 
+    let mut candidates = Vec::new();
+
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             for rel in [
@@ -44,10 +62,7 @@ fn resolve_python_executable() -> io::Result<PathBuf> {
                 "python/bin/python3",
                 "venv/bin/python",
             ] {
-                let candidate = exe_dir.join(rel);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
+                push_unique_file(&mut candidates, exe_dir.join(rel));
             }
         }
     }
@@ -55,10 +70,25 @@ fn resolve_python_executable() -> io::Result<PathBuf> {
     if let Some(conda_prefix) = std::env::var_os("CONDA_PREFIX").filter(|v| !v.is_empty()) {
         let prefix = PathBuf::from(conda_prefix);
         for rel in ["python.exe", "bin/python"] {
-            let candidate = prefix.join(rel);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
+            push_unique_file(&mut candidates, prefix.join(rel));
+        }
+    }
+
+    // Dynamically discover conda `manga-env` next to CONDA_EXE, ~/.conda, or PATH python/conda roots
+    // before falling back to generic base Python on PATH.
+    if let Some(conda_exe) = std::env::var_os("CONDA_EXE").filter(|v| !v.is_empty()) {
+        if let Some(dir) = PathBuf::from(conda_exe).parent() {
+            collect_conda_env_candidates(dir, "manga-env", &mut candidates);
+        }
+    }
+    for home_var in ["USERPROFILE", "HOME"] {
+        if let Some(home) = std::env::var_os(home_var).filter(|v| !v.is_empty()) {
+            collect_conda_env_candidates(&PathBuf::from(home).join(".conda"), "manga-env", &mut candidates);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            collect_conda_env_candidates(&dir, "manga-env", &mut candidates);
         }
     }
 
@@ -70,18 +100,19 @@ fn resolve_python_executable() -> io::Result<PathBuf> {
         };
         for dir in std::env::split_paths(&paths) {
             for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
+                push_unique_file(&mut candidates, dir.join(name));
             }
         }
     }
 
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("未找到可用的 Python 解释器（用于 Koharu/RoMa 布局推理）。{hint}"),
-    ))
+    if candidates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("未找到可用的 Python 解释器（用于 Koharu/RoMa 布局推理）。{hint}"),
+        ));
+    }
+
+    Ok(candidates)
 }
 
 fn format_dependency_preflight_error(
@@ -163,8 +194,28 @@ impl Worker {
         if !script.is_file() {
             return Err(io::Error::other("缺少 scripts/koharu_layout.py"));
         }
-        let python = resolve_python_executable()?;
-        preflight_python_dependencies(&python, &script)?;
+        let candidates = resolve_python_candidates()?;
+        let mut selected_python = None;
+        let mut last_err = None;
+        for candidate in candidates {
+            match preflight_python_dependencies(&candidate, &script) {
+                Ok(()) => {
+                    selected_python = Some(candidate);
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+        let python = match selected_python {
+            Some(p) => p,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    io::Error::other("未找到通过依赖预检的 Python 解释器")
+                }))
+            }
+        };
         let mut cmd = Command::new(&python);
         #[cfg(windows)]
         {
