@@ -4,25 +4,24 @@ use crate::state::AppState;
 use crate::thumbs::ThumbCache;
 use crate::views::sidebar::ThemePalette;
 use gpui::{
-    canvas, div, img, prelude::*, px, rgb, AnyElement, Bounds, Entity, FocusHandle, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, SharedString,
+    canvas, div, img, prelude::*, px, rgb, AnyElement, Bounds, CursorStyle, Entity, FocusHandle,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollWheelEvent,
+    SharedString,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 
-fn editor_stage_size(width: u32, height: u32, zoom_percent: u32, dual_mode: bool) -> (f32, f32) {
-    let max_base_w = if dual_mode { 480.0 } else { 960.0 };
-    let max_base_h = 720.0;
-    let (base_w, base_h) = if width > 0 && height > 0 {
+fn editor_base_fit_size(width: u32, height: u32, dual_mode: bool) -> (f32, f32) {
+    let max_base_w = if dual_mode { 460.0 } else { 920.0 };
+    let max_base_h = 680.0;
+    if width > 0 && height > 0 {
         let img_w = width as f32;
         let img_h = height as f32;
         let scale = (max_base_w / img_w).min(max_base_h / img_h);
-        (img_w * scale, img_h * scale)
+        ((img_w * scale).max(1.0), (img_h * scale).max(1.0))
     } else {
-        (480.0, 680.0)
-    };
-    let zoom = (zoom_percent.clamp(50, 400) as f32) / 100.0;
-    ((base_w * zoom).max(1.0), (base_h * zoom).max(1.0))
+        (460.0, 640.0)
+    }
 }
 
 fn map_window_to_image(
@@ -44,18 +43,28 @@ fn map_window_to_image(
     Some((rx * (img_w as f32), ry * (img_h as f32)))
 }
 
+fn map_slider_x_to_radius(pos_x: Pixels, bounds: Bounds<Pixels>) -> Option<u32> {
+    let bw = f32::from(bounds.size.width);
+    if bw <= 1.0 {
+        return None;
+    }
+    let ratio = ((f32::from(pos_x) - f32::from(bounds.origin.x)) / bw).clamp(0.0, 1.0);
+    let span = (MAX_BRUSH_RADIUS - MIN_BRUSH_RADIUS) as f32;
+    Some(MIN_BRUSH_RADIUS + (ratio * span).round() as u32)
+}
+
 pub fn render_editor_view(
     state: &AppState,
     pal: &ThemePalette,
     thumb_cache: &mut ThumbCache,
     editor_focus: FocusHandle,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let editable_rows = state.editable_rows();
     let queue_total = editable_rows.len();
 
-    // Pre-warm thumbnails for queue head
     for &r in editable_rows.iter().take(24) {
         if let Some(it) = state.match_items.get(r) {
             let _ = thumb_cache.request(&it.raw_page);
@@ -67,7 +76,7 @@ pub fn render_editor_view(
     let colors_q = pal.clone();
     let ent_q = entity.clone();
     let right_queue = div()
-        .w(px(240.0))
+        .w(px(236.0))
         .h_full()
         .flex_shrink_0()
         .bg(rgb(pal.bg_card))
@@ -248,7 +257,7 @@ pub fn render_editor_view(
                 div()
                     .text_xs()
                     .text_color(rgb(pal.text_muted))
-                    .child("先在「重嵌」页完成匹配或批量导出后，即可在此左右对照并用画笔修补（左键补汉化，右键恢复原图）"),
+                    .child("先在「重嵌」页完成匹配或批量导出后，即可在此左右对照并用画笔修补（左键补汉化，右键恢复原图，滚轮缩放，中键/拖左图平移）"),
             );
 
         return div()
@@ -268,20 +277,18 @@ pub fn render_editor_view(
     let editor = preview.editor.as_ref();
     let view_mode = state.editor_view_mode;
     let dual_mode = view_mode == EditorViewMode::SideBySide;
-    let (stage_w, stage_h) =
-        editor_stage_size(preview.width, preview.height, state.zoom_percent, dual_mode);
+    let (base_w, base_h) = editor_base_fit_size(preview.width, preview.height, dual_mode);
+    let zoom = state.editor_zoom.clamp(0.25, 6.0);
+    let stage_w = (base_w * zoom).max(1.0);
+    let stage_h = (base_h * zoom).max(1.0);
+    let scale = if preview.width > 0 {
+        stage_w / (preview.width as f32)
+    } else {
+        1.0
+    };
+    let (pan_x, pan_y) = state.editor_pan;
 
     let raw_ri = preview.raw_image.clone();
-    let out_ri = if state.compare_raw_only {
-        preview.raw_image.clone()
-    } else {
-        preview.out_image.clone()
-    };
-    let mask_ri = if state.show_mask_overlay && !state.compare_raw_only {
-        preview.mask_image.clone()
-    } else {
-        None
-    };
     let issue_ri = if state.show_issue_overlay && !state.compare_raw_only {
         editor.and_then(|e| e.issue_image.clone())
     } else {
@@ -297,7 +304,11 @@ pub fn render_editor_view(
 
     let img_w = preview.width;
     let img_h = preview.height;
+    let brush_r_screen = ((state.editor_brush_radius as f32) * scale).max(3.0);
+    let hover_img_pos = state.editor_hover_img_pos;
+    let active_brush = editor.and_then(|e| e.active_brush);
 
+    // Build tiled GPU editable canvas (updates ONLY the touched 512x512 tile on brush drag!)
     let build_editable_stage = || {
         let bounds_for_prepaint = canvas_bounds.clone();
         let bounds_down_l = canvas_bounds.clone();
@@ -305,12 +316,16 @@ pub fn render_editor_view(
         let bounds_move = canvas_bounds.clone();
         let ent_l = entity.clone();
         let ent_r = entity.clone();
+        let ent_mid_down = entity.clone();
+        let ent_mid_up = entity.clone();
         let ent_m = entity.clone();
         let ent_ul = entity.clone();
         let ent_ur = entity.clone();
 
-        div()
+        let mut stage = div()
             .relative()
+            .left(px(pan_x))
+            .top(px(pan_y))
             .w(px(stage_w))
             .h(px(stage_h))
             .flex_shrink_0()
@@ -318,30 +333,87 @@ pub fn render_editor_view(
             .bg(rgb(pal.bg_panel))
             .border_1()
             .border_color(rgb(pal.border))
-            .cursor_crosshair()
-            .child(
+            .cursor(CursorStyle::None);
+
+        if state.compare_raw_only {
+            if let Some(ri) = raw_ri.clone() {
+                stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+            }
+        } else if let Some(ed) = editor {
+            // Render 512x512 GPU tile grid (only dirty tiles are re-uploaded on brush move!)
+            for ty in 0..ed.tile_rows {
+                for tx in 0..ed.tile_cols {
+                    let tidx = (ty * ed.tile_cols + tx) as usize;
+                    let (x0, y0, tw, th) = ed.tile_rect(tx, ty);
+                    let lx = (x0 as f32) * scale;
+                    let ty_px = (y0 as f32) * scale;
+                    // +0.5px overlap avoids subpixel hairline seams between adjacent tiles
+                    let rw = (tw as f32) * scale + 0.5;
+                    let rh = (th as f32) * scale + 0.5;
+                    if let Some(tile_ri) = ed.out_tiles[tidx].clone() {
+                        stage = stage.child(
+                            div()
+                                .absolute()
+                                .left(px(lx))
+                                .top(px(ty_px))
+                                .w(px(rw))
+                                .h(px(rh))
+                                .child(img(tile_ri).w_full().h_full()),
+                        );
+                    }
+                    if state.show_mask_overlay {
+                        if let Some(mask_ri) = ed.mask_tiles[tidx].clone() {
+                            stage = stage.child(
+                                div()
+                                    .absolute()
+                                    .left(px(lx))
+                                    .top(px(ty_px))
+                                    .w(px(rw))
+                                    .h(px(rh))
+                                    .child(img(mask_ri).w_full().h_full()),
+                            );
+                        }
+                    }
+                }
+            }
+        } else if let Some(ri) = preview.out_image.clone() {
+            stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+        }
+
+        if let Some(ri) = issue_ri.clone() {
+            stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+        }
+
+        // Photoshop-style circular brush cursor ring (outer black + inner white high-contrast ring)
+        if let Some((hx, hy)) = hover_img_pos {
+            let cx_px = hx * scale;
+            let cy_px = hy * scale;
+            let inner_color = match active_brush {
+                Some(BrushStrokeMode::RevealTop) => 0x4ade80,   // bright green while painting overlay
+                Some(BrushStrokeMode::RestoreBase) => 0xf87171, // bright red while restoring raw
+                None => 0xffffff,
+            };
+            stage = stage.child(
                 div()
                     .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(if let Some(ri) = out_ri.clone() {
-                        img(ri).w_full().h_full().into_any_element()
-                    } else {
+                    .left(px(cx_px - brush_r_screen))
+                    .top(px(cy_px - brush_r_screen))
+                    .w(px(brush_r_screen * 2.0))
+                    .h(px(brush_r_screen * 2.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(0x000000))
+                    .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(pal.text_subtle))
-                            .child("暂无成品图")
-                            .into_any_element()
-                    }),
-            )
-            .when_some(mask_ri.clone(), |el, ri| {
-                el.child(div().absolute().inset_0().child(img(ri).w_full().h_full()))
-            })
-            .when_some(issue_ri.clone(), |el, ri| {
-                el.child(div().absolute().inset_0().child(img(ri).w_full().h_full()))
-            })
+                            .size_full()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(inner_color)),
+                    ),
+            );
+        }
+
+        stage
             .child(
                 canvas(
                     move |bounds, _win, _cx| {
@@ -357,6 +429,7 @@ pub fn render_editor_view(
                     map_window_to_image(ev.position, bounds_down_l.get(), img_w, img_h)
                 {
                     let _ = ent_l.update(cx, |this, cx| {
+                        this.state.editor_hover_img_pos = Some((ix, iy));
                         if !this.state.compare_raw_only {
                             this.state
                                 .editor_begin_stroke(BrushStrokeMode::RevealTop, ix, iy);
@@ -370,6 +443,7 @@ pub fn render_editor_view(
                     map_window_to_image(ev.position, bounds_down_r.get(), img_w, img_h)
                 {
                     let _ = ent_r.update(cx, |this, cx| {
+                        this.state.editor_hover_img_pos = Some((ix, iy));
                         if !this.state.compare_raw_only {
                             this.state
                                 .editor_begin_stroke(BrushStrokeMode::RestoreBase, ix, iy);
@@ -378,16 +452,41 @@ pub fn render_editor_view(
                     });
                 }
             })
+            .on_mouse_down(MouseButton::Middle, move |ev: &MouseDownEvent, _win, cx| {
+                let _ = ent_mid_down.update(cx, |this, cx| {
+                    this.state.editor_panning = true;
+                    this.state.editor_pan_last =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                    cx.notify();
+                });
+            })
+            .on_mouse_up(MouseButton::Middle, move |_ev, _win, cx| {
+                let _ = ent_mid_up.update(cx, |this, cx| {
+                    this.state.editor_panning = false;
+                    this.state.editor_pan_last = None;
+                    cx.notify();
+                });
+            })
             .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
-                if let Some((ix, iy)) =
-                    map_window_to_image(ev.position, bounds_move.get(), img_w, img_h)
-                {
-                    let _ = ent_m.update(cx, |this, cx| {
-                        if this.state.editor_continue_stroke(ix, iy) {
-                            cx.notify();
+                let b = bounds_move.get();
+                let pos = map_window_to_image(ev.position, b, img_w, img_h);
+                let _ = ent_m.update(cx, |this, cx| {
+                    if this.state.editor_panning {
+                        let cur = (f32::from(ev.position.x), f32::from(ev.position.y));
+                        if let Some((lx, ly)) = this.state.editor_pan_last {
+                            this.state.editor_pan.0 += cur.0 - lx;
+                            this.state.editor_pan.1 += cur.1 - ly;
                         }
-                    });
-                }
+                        this.state.editor_pan_last = Some(cur);
+                        cx.notify();
+                        return;
+                    }
+                    this.state.editor_hover_img_pos = pos;
+                    if let Some((ix, iy)) = pos {
+                        this.state.editor_continue_stroke(ix, iy);
+                    }
+                    cx.notify();
+                });
             })
             .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
                 let _ = ent_ul.update(cx, |this, cx| {
@@ -403,9 +502,90 @@ pub fn render_editor_view(
             })
     };
 
+    // Continuous brush slider (4..=120 px, 1px smooth drag)
     let brush_ratio = ((state.editor_brush_radius.saturating_sub(MIN_BRUSH_RADIUS)) as f32
         / ((MAX_BRUSH_RADIUS - MIN_BRUSH_RADIUS) as f32))
         .clamp(0.0, 1.0);
+    let slider_w = 150.0_f32;
+    let thumb_left = (brush_ratio * (slider_w - 12.0)).clamp(0.0, slider_w - 12.0);
+    let sb_prepaint = brush_slider_bounds.clone();
+    let sb_down = brush_slider_bounds.clone();
+    let sb_move = brush_slider_bounds.clone();
+    let ent_sb_down = entity.clone();
+    let ent_sb_move = entity.clone();
+    let ent_sb_up = entity.clone();
+
+    let continuous_brush_slider = div()
+        .relative()
+        .w(px(slider_w))
+        .h(px(20.0))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(pal.border))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(brush_ratio))
+                        .bg(rgb(pal.accent)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(thumb_left))
+                .top(px(4.0))
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded_full()
+                .bg(rgb(0xffffff))
+                .border_2()
+                .border_color(rgb(pal.accent)),
+        )
+        .child(
+            canvas(
+                move |bounds, _win, _cx| {
+                    sb_prepaint.set(bounds);
+                },
+                |_bounds, _state, _win, _cx| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
+            if let Some(r) = map_slider_x_to_radius(ev.position.x, sb_down.get()) {
+                let _ = ent_sb_down.update(cx, |this, cx| {
+                    this.state.brush_slider_dragging = true;
+                    this.state.editor_brush_radius = r;
+                    cx.notify();
+                });
+            }
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+            let b = sb_move.get();
+            let _ = ent_sb_move.update(cx, |this, cx| {
+                if this.state.brush_slider_dragging {
+                    if let Some(r) = map_slider_x_to_radius(ev.position.x, b) {
+                        this.state.editor_brush_radius = r;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+            let _ = ent_sb_up.update(cx, |this, cx| {
+                this.state.brush_slider_dragging = false;
+                cx.notify();
+            });
+        });
 
     let ent_dual = entity.clone();
     let ent_single = entity.clone();
@@ -417,6 +597,7 @@ pub fn render_editor_view(
     let ent_compare = entity.clone();
     let ent_zoom_out = entity.clone();
     let ent_zoom_in = entity.clone();
+    let ent_reset_view = entity.clone();
     let ent_save = entity.clone();
     let ent_prev = entity.clone();
     let ent_next = entity.clone();
@@ -552,39 +733,14 @@ pub fn render_editor_view(
                         )
                         .child(ctrl_btn(pal, "-", move |_win, cx| {
                             let _ = ent_brush_dec.update(cx, |this, cx| {
-                                this.state.editor_adjust_brush(-4);
+                                this.state.editor_adjust_brush(-2);
                                 cx.notify();
                             });
                         }))
-                        .child({
-                            let steps: [u32; 7] = [6, 12, 20, 32, 48, 72, 108];
-                            div()
-                                .w(px(108.0))
-                                .h(px(18.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(2.0))
-                                .children(steps.iter().map(|&sz| {
-                                    let active = state.editor_brush_radius >= sz;
-                                    let ent = entity.clone();
-                                    div()
-                                        .flex_1()
-                                        .h(px(8.0))
-                                        .rounded(px(2.0))
-                                        .cursor_pointer()
-                                        .bg(rgb(if active { pal.accent } else { pal.bg_card }))
-                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                            let _ = ent.update(cx, |this, cx| {
-                                                this.state.editor_brush_radius = sz;
-                                                cx.notify();
-                                            });
-                                        })
-                                }))
-                        })
+                        .child(continuous_brush_slider)
                         .child(ctrl_btn(pal, "+", move |_win, cx| {
                             let _ = ent_brush_inc.update(cx, |this, cx| {
-                                this.state.editor_adjust_brush(4);
+                                this.state.editor_adjust_brush(2);
                                 cx.notify();
                             });
                         }))
@@ -593,11 +749,7 @@ pub fn render_editor_view(
                                 .text_xs()
                                 .font_family("Consolas")
                                 .text_color(rgb(pal.text_main))
-                                .child(format!(
-                                    "{}px ({:.0}%)",
-                                    state.editor_brush_radius,
-                                    brush_ratio * 100.0
-                                )),
+                                .child(format!("{}px", state.editor_brush_radius)),
                         )
                         .child(
                             div()
@@ -651,7 +803,7 @@ pub fn render_editor_view(
                             state.show_mask_overlay,
                             move |_win, cx| {
                                 let _ = ent_mask.update(cx, |this, cx| {
-                                    this.state.show_mask_overlay = !this.state.show_mask_overlay;
+                                    this.state.editor_toggle_mask_overlay();
                                     cx.notify();
                                 });
                             },
@@ -667,10 +819,9 @@ pub fn render_editor_view(
                                 });
                             },
                         ))
-                        .child(ctrl_btn(pal, "缩放-", move |_win, cx| {
+                        .child(ctrl_btn(pal, "-", move |_win, cx| {
                             let _ = ent_zoom_out.update(cx, |this, cx| {
-                                this.state.zoom_percent =
-                                    this.state.zoom_percent.saturating_sub(25).max(50);
+                                this.state.editor_zoom_by(1.0 / 1.18);
                                 cx.notify();
                             });
                         }))
@@ -681,50 +832,141 @@ pub fn render_editor_view(
                                 .text_color(rgb(pal.text_main))
                                 .child(format!("{}%", state.zoom_percent)),
                         )
-                        .child(ctrl_btn(pal, "缩放+", move |_win, cx| {
+                        .child(ctrl_btn(pal, "+", move |_win, cx| {
                             let _ = ent_zoom_in.update(cx, |this, cx| {
-                                this.state.zoom_percent = (this.state.zoom_percent + 25).min(400);
+                                this.state.editor_zoom_by(1.18);
+                                cx.notify();
+                            });
+                        }))
+                        .child(ctrl_btn(pal, "重置(0)", move |_win, cx| {
+                            let _ = ent_reset_view.update(cx, |this, cx| {
+                                this.state.editor_reset_view();
                                 cx.notify();
                             });
                         })),
                 ),
         );
 
+    // Wheel zoom helper (shared by both panes for instant synced zoom!)
+    let ent_wheel_l = entity.clone();
+    let ent_wheel_r = entity.clone();
+    let ent_pan_l_down = entity.clone();
+    let ent_pan_l_mid = entity.clone();
+    let ent_pan_l_move = entity.clone();
+    let ent_pan_l_up = entity.clone();
+    let ent_pan_l_up_mid = entity.clone();
+
     let center_stage = if dual_mode {
         div()
             .flex_1()
             .h_full()
             .bg(rgb(pal.bg_input))
-            .id("editor-dual-scroll")
-            .overflow_scroll()
-            .p(px(12.0))
+            .p(px(10.0))
+            .flex()
+            .flex_row()
+            .gap(px(10.0))
+            .overflow_hidden()
             .child(
+                // Left 50% viewport: HD Raw (wheel zooms both, left/middle drag pans both!)
                 div()
-                    .w_full()
+                    .flex_1()
+                    .h_full()
                     .flex()
-                    .flex_row()
-                    .items_start()
-                    .justify_center()
-                    .gap(px(14.0))
+                    .flex_col()
+                    .gap(px(4.0))
+                    .overflow_hidden()
                     .child(
                         div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal.text_muted))
+                            .child("高清原图（滚轮同步缩放 · 拖动同步平移）"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .rounded(px(8.0))
+                            .bg(rgb(pal.bg_panel))
+                            .border_1()
+                            .border_color(rgb(pal.border))
+                            .overflow_hidden()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .items_center()
+                            .justify_center()
+                            .cursor_grab()
+                            .on_scroll_wheel(move |ev: &ScrollWheelEvent, _win, cx| {
+                                let dy = match ev.delta {
+                                    ScrollDelta::Lines(p) => p.y,
+                                    ScrollDelta::Pixels(p) => f32::from(p.y) / 30.0,
+                                };
+                                if dy.abs() > 1e-4 {
+                                    let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                                    let _ = ent_wheel_l.update(cx, |this, cx| {
+                                        this.state.editor_zoom_by(factor);
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Left, move |ev, _win, cx| {
+                                let _ = ent_pan_l_down.update(cx, |this, cx| {
+                                    this.state.editor_panning = true;
+                                    this.state.editor_pan_last = Some((
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                    ));
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_down(MouseButton::Middle, move |ev, _win, cx| {
+                                let _ = ent_pan_l_mid.update(cx, |this, cx| {
+                                    this.state.editor_panning = true;
+                                    this.state.editor_pan_last = Some((
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                    ));
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_move(move |ev, _win, cx| {
+                                let _ = ent_pan_l_move.update(cx, |this, cx| {
+                                    if this.state.editor_panning {
+                                        let cur = (
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        );
+                                        if let Some((lx, ly)) = this.state.editor_pan_last {
+                                            this.state.editor_pan.0 += cur.0 - lx;
+                                            this.state.editor_pan.1 += cur.1 - ly;
+                                        }
+                                        this.state.editor_pan_last = Some(cur);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+                                let _ = ent_pan_l_up.update(cx, |this, cx| {
+                                    this.state.editor_panning = false;
+                                    this.state.editor_pan_last = None;
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_up(MouseButton::Middle, move |_ev, _win, cx| {
+                                let _ = ent_pan_l_up_mid.update(cx, |this, cx| {
+                                    this.state.editor_panning = false;
+                                    this.state.editor_pan_last = None;
+                                    cx.notify();
+                                });
+                            })
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(pal.text_muted))
-                                    .child("高清原图"),
-                            )
-                            .child(
-                                div()
+                                    .relative()
+                                    .left(px(pan_x))
+                                    .top(px(pan_y))
                                     .w(px(stage_w))
                                     .h(px(stage_h))
                                     .flex_shrink_0()
                                     .overflow_hidden()
-                                    .bg(rgb(pal.bg_panel))
                                     .border_1()
                                     .border_color(rgb(pal.border))
                                     .child(if let Some(ri) = raw_ri.clone() {
@@ -733,19 +975,49 @@ pub fn render_editor_view(
                                         div().into_any_element()
                                     }),
                             ),
+                    ),
+            )
+            .child(
+                // Right 50% viewport: Editable Output (wheel zooms both, left=white, right=black, middle=pan!)
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal.accent_text_fg))
+                            .child("成品图（左键补汉化 · 右键擦回原图 · 滚轮缩放 · 中键平移）"),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .w_full()
+                            .rounded(px(8.0))
+                            .bg(rgb(pal.bg_panel))
+                            .border_1()
+                            .border_color(rgb(pal.border))
+                            .overflow_hidden()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(pal.accent_text_fg))
-                                    .child("成品图（左键涂抹补汉化 · 右键涂抹恢复原图）"),
-                            )
+                            .items_center()
+                            .justify_center()
+                            .on_scroll_wheel(move |ev: &ScrollWheelEvent, _win, cx| {
+                                let dy = match ev.delta {
+                                    ScrollDelta::Lines(p) => p.y,
+                                    ScrollDelta::Pixels(p) => f32::from(p.y) / 30.0,
+                                };
+                                if dy.abs() > 1e-4 {
+                                    let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                                    let _ = ent_wheel_r.update(cx, |this, cx| {
+                                        this.state.editor_zoom_by(factor);
+                                        cx.notify();
+                                    });
+                                }
+                            })
                             .child(build_editable_stage()),
                     ),
             )
@@ -755,16 +1027,25 @@ pub fn render_editor_view(
             .flex_1()
             .h_full()
             .bg(rgb(pal.bg_input))
-            .id("editor-single-scroll")
-            .overflow_scroll()
-            .p(px(12.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(build_editable_stage()),
-            )
+            .p(px(10.0))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll_wheel(move |ev: &ScrollWheelEvent, _win, cx| {
+                let dy = match ev.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 30.0,
+                };
+                if dy.abs() > 1e-4 {
+                    let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                    let _ = ent_wheel_r.update(cx, |this, cx| {
+                        this.state.editor_zoom_by(factor);
+                        cx.notify();
+                    });
+                }
+            })
+            .child(build_editable_stage())
             .into_any_element()
     };
 

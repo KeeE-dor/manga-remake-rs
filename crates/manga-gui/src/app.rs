@@ -18,6 +18,7 @@ pub struct MangaRemakeApp {
     pub thumb_cache: ThumbCache,
     pub editor_focus: FocusHandle,
     pub editor_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl MangaRemakeApp {
@@ -27,6 +28,7 @@ impl MangaRemakeApp {
             thumb_cache: ThumbCache::default(),
             editor_focus: cx.focus_handle(),
             editor_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            brush_slider_bounds: Rc::new(Cell::new(Bounds::default())),
         };
         app.state.theme = theme;
 
@@ -149,6 +151,7 @@ impl Render for MangaRemakeApp {
                         &mut self.thumb_cache,
                         self.editor_focus.clone(),
                         self.editor_canvas_bounds.clone(),
+                        self.brush_slider_bounds.clone(),
                         entity.clone(),
                     ))
             }
@@ -469,7 +472,11 @@ pub fn handle_editor_key_down(
             }
         }
         "\\" => {
-            app.state.show_mask_overlay = !app.state.show_mask_overlay;
+            app.state.editor_toggle_mask_overlay();
+            cx.notify();
+        }
+        "0" => {
+            app.state.editor_reset_view();
             cx.notify();
         }
         "r" | "R" if !ctrl => {

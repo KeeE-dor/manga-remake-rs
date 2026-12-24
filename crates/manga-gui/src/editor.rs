@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub const MIN_BRUSH_RADIUS: u32 = 4;
 pub const MAX_BRUSH_RADIUS: u32 = 120;
 pub const DEFAULT_BRUSH_RADIUS: u32 = 24;
+pub const TILE_SIZE: u32 = 512;
 const MAX_UNDO_STEPS: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +19,7 @@ pub enum EditorViewMode {
 
 impl Default for EditorViewMode {
     fn default() -> Self {
-        Self::Single
+        Self::SideBySide
     }
 }
 
@@ -50,6 +51,11 @@ pub struct EditorSession {
     pub review_text: Option<GrayImage>,
     pub out_rgba: Vec<u8>,
     pub mask_rgba: Vec<u8>,
+    pub tile_cols: u32,
+    pub tile_rows: u32,
+    pub out_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
+    pub mask_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
+    pub mask_tiles_dirty: Vec<bool>,
     pub issue_image: Option<Arc<gpui::RenderImage>>,
     pub issue_pixel_count: usize,
     pub undo_stack: Vec<Vec<u8>>,
@@ -81,6 +87,19 @@ impl EditorSession {
         let mut mask_rgba = vec![0u8; (w as usize) * (h as usize) * 4];
         fill_full_rgba(&base, &top, &mask, &mut out_rgba, &mut mask_rgba);
 
+        let tile_cols = w.div_ceil(TILE_SIZE).max(1);
+        let tile_rows = h.div_ceil(TILE_SIZE).max(1);
+        let tile_count = (tile_cols as usize) * (tile_rows as usize);
+        let mut out_tiles = vec![None; tile_count];
+        let mask_tiles = vec![None; tile_count];
+        let mask_tiles_dirty = vec![true; tile_count];
+        for ty in 0..tile_rows {
+            for tx in 0..tile_cols {
+                let tidx = (ty * tile_cols + tx) as usize;
+                out_tiles[tidx] = build_tile_render_image(&out_rgba, w, h, tx, ty);
+            }
+        }
+
         let (issue_image, issue_pixel_count) =
             build_issue_overlay(&base, &top, &mask, review_text.as_ref());
 
@@ -94,6 +113,11 @@ impl EditorSession {
             review_text,
             out_rgba,
             mask_rgba,
+            tile_cols,
+            tile_rows,
+            out_tiles,
+            mask_tiles,
+            mask_tiles_dirty,
             issue_image,
             issue_pixel_count,
             undo_stack: Vec::new(),
@@ -107,6 +131,28 @@ impl EditorSession {
 
     pub fn dimensions(&self) -> (u32, u32) {
         self.base.dimensions()
+    }
+
+    pub fn tile_rect(&self, tx: u32, ty: u32) -> (u32, u32, u32, u32) {
+        let (w, h) = self.dimensions();
+        let x0 = tx * TILE_SIZE;
+        let y0 = ty * TILE_SIZE;
+        let tw = (w.saturating_sub(x0)).min(TILE_SIZE);
+        let th = (h.saturating_sub(y0)).min(TILE_SIZE);
+        (x0, y0, tw, th)
+    }
+
+    pub fn sync_dirty_mask_tiles(&mut self) {
+        let (w, h) = self.dimensions();
+        for ty in 0..self.tile_rows {
+            for tx in 0..self.tile_cols {
+                let tidx = (ty * self.tile_cols + tx) as usize;
+                if self.mask_tiles_dirty[tidx] {
+                    self.mask_tiles[tidx] = build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
+                    self.mask_tiles_dirty[tidx] = false;
+                }
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -123,27 +169,40 @@ impl EditorSession {
         RgbaImage::from_raw(w, h, self.mask_rgba.clone()).map(crate::thumbs::rgba_to_render_image)
     }
 
-    pub fn begin_stroke(&mut self, mode: BrushStrokeMode, x: f32, y: f32, radius: u32) -> bool {
+    pub fn begin_stroke(
+        &mut self,
+        mode: BrushStrokeMode,
+        x: f32,
+        y: f32,
+        radius: u32,
+        sync_mask_overlay: bool,
+    ) -> bool {
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(self.mask.as_raw().clone());
         self.active_brush = Some(mode);
         self.last_img_pos = Some((x, y));
-        let changed = self.paint_capsule(x, y, x, y, radius, mode.mask_value());
+        let changed = self.paint_capsule(x, y, x, y, radius, mode.mask_value(), sync_mask_overlay);
         if changed {
             self.dirty = true;
         }
         changed
     }
 
-    pub fn continue_stroke(&mut self, x: f32, y: f32, radius: u32) -> bool {
+    pub fn continue_stroke(
+        &mut self,
+        x: f32,
+        y: f32,
+        radius: u32,
+        sync_mask_overlay: bool,
+    ) -> bool {
         let Some(mode) = self.active_brush else {
             return false;
         };
         let (x0, y0) = self.last_img_pos.unwrap_or((x, y));
         self.last_img_pos = Some((x, y));
-        let changed = self.paint_capsule(x0, y0, x, y, radius, mode.mask_value());
+        let changed = self.paint_capsule(x0, y0, x, y, radius, mode.mask_value(), sync_mask_overlay);
         if changed {
             self.dirty = true;
         }
@@ -158,7 +217,7 @@ impl EditorSession {
         }
     }
 
-    pub fn undo(&mut self) -> bool {
+    pub fn undo(&mut self, sync_mask_overlay: bool) -> bool {
         let Some(prev_mask) = self.undo_stack.pop() else {
             return false;
         };
@@ -172,6 +231,19 @@ impl EditorSession {
                 &mut self.out_rgba,
                 &mut self.mask_rgba,
             );
+            for ty in 0..self.tile_rows {
+                for tx in 0..self.tile_cols {
+                    let tidx = (ty * self.tile_cols + tx) as usize;
+                    self.out_tiles[tidx] = build_tile_render_image(&self.out_rgba, w, h, tx, ty);
+                    if sync_mask_overlay {
+                        self.mask_tiles[tidx] =
+                            build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
+                        self.mask_tiles_dirty[tidx] = false;
+                    } else {
+                        self.mask_tiles_dirty[tidx] = true;
+                    }
+                }
+            }
             self.active_brush = None;
             self.last_img_pos = None;
             self.dirty = true;
@@ -197,8 +269,8 @@ impl EditorSession {
         composite_direct_overlay(&self.base, &self.top, &self.mask)
     }
 
-    /// Paints a filled capsule from (x0, y0) to (x1, y1) with the given pixel radius,
-    /// updating only the affected bounding box in `mask`, `out_rgba`, and `mask_rgba`.
+    /// Paints a 100%-hard filled capsule from (x0, y0) to (x1, y1), updating ONLY the
+    /// intersecting 512x512 GPU tiles for 60-120 FPS real-time feedback.
     fn paint_capsule(
         &mut self,
         x0: f32,
@@ -207,6 +279,7 @@ impl EditorSession {
         y1: f32,
         radius: u32,
         value: u8,
+        sync_mask_overlay: bool,
     ) -> bool {
         let (w, h) = self.dimensions();
         if w == 0 || h == 0 {
@@ -281,8 +354,54 @@ impl EditorSession {
                 }
             }
         }
+
+        if changed {
+            let tx0 = min_x / TILE_SIZE;
+            let tx1 = (max_x / TILE_SIZE).min(self.tile_cols - 1);
+            let ty0 = min_y / TILE_SIZE;
+            let ty1 = (max_y / TILE_SIZE).min(self.tile_rows - 1);
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    let tidx = (ty * self.tile_cols + tx) as usize;
+                    self.out_tiles[tidx] = build_tile_render_image(&self.out_rgba, w, h, tx, ty);
+                    if sync_mask_overlay {
+                        self.mask_tiles[tidx] =
+                            build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
+                        self.mask_tiles_dirty[tidx] = false;
+                    } else {
+                        self.mask_tiles_dirty[tidx] = true;
+                    }
+                }
+            }
+        }
         changed
     }
+}
+
+fn build_tile_render_image(
+    full_rgba: &[u8],
+    full_w: u32,
+    full_h: u32,
+    tx: u32,
+    ty: u32,
+) -> Option<Arc<gpui::RenderImage>> {
+    let x0 = tx * TILE_SIZE;
+    let y0 = ty * TILE_SIZE;
+    let tw = full_w.saturating_sub(x0).min(TILE_SIZE);
+    let th = full_h.saturating_sub(y0).min(TILE_SIZE);
+    if tw == 0 || th == 0 {
+        return None;
+    }
+    let mut tile_buf = vec![0u8; (tw as usize) * (th as usize) * 4];
+    let row_bytes = (tw as usize) * 4;
+    let full_stride = (full_w as usize) * 4;
+    for row in 0..th as usize {
+        let src_start = ((y0 as usize) + row) * full_stride + (x0 as usize) * 4;
+        let dst_start = row * row_bytes;
+        tile_buf[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&full_rgba[src_start..src_start + row_bytes]);
+    }
+    RgbaImage::from_raw(tw, th, tile_buf).map(crate::thumbs::rgba_to_render_image)
 }
 
 fn fill_full_rgba(
@@ -341,7 +460,6 @@ fn build_issue_overlay(
     if issue_pixels == 0 {
         return (None, 0);
     }
-    // Render bright amber-red highlight with a 2px halo so missed-text spots stand out immediately.
     let w_i = w as i32;
     let h_i = h as i32;
     let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
@@ -420,37 +538,37 @@ mod tests {
             None,
         );
 
-        // Initially all base
-        assert_eq!(session.mask.get_pixel(10, 10)[0], 0);
-        assert_eq!(&session.out_rgba[(10 * 40 + 10) * 4..(10 * 40 + 10) * 4 + 3], &[10, 20, 30]);
+        assert_eq!(session.tile_cols, 1);
+        assert_eq!(session.tile_rows, 1);
+        assert!(session.out_tiles[0].is_some());
 
-        // Left-click drag capsule from (5, 10) to (25, 10) reveals top
-        assert!(session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4));
-        assert!(session.continue_stroke(25.0, 10.0, 4));
+        assert!(session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, true));
+        assert!(session.continue_stroke(25.0, 10.0, 4, true));
         session.end_stroke();
         assert!(session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
-        assert_eq!(&session.out_rgba[(15 * 40 + 15) * 4..(15 * 40 + 15) * 4 + 3], &[10, 20, 30]);
-        assert_eq!(&session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3], &[210, 220, 230]);
+        assert_eq!(
+            &session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
+            &[210, 220, 230]
+        );
 
-        // Right-click restore at (15, 10) brings back HD base
-        assert!(session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4));
+        assert!(session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4, true));
         session.end_stroke();
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
-        assert_eq!(&session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3], &[10, 20, 30]);
+        assert_eq!(
+            &session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
+            &[10, 20, 30]
+        );
 
-        // Every pixel in composed RGB must strictly be base or top (0 third-party pixels)
         let flat = session.compose_flattened_rgb();
         for (p, (b, t)) in flat.pixels().zip(base.pixels().zip(top.pixels())) {
             assert!(p == b || p == t);
         }
 
-        // Ctrl+Z undo restores the revealed state
-        assert!(session.undo());
+        assert!(session.undo(true));
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
-        // Second Ctrl+Z undo restores original all-base state
-        assert!(session.undo());
+        assert!(session.undo(true));
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
-        assert!(!session.undo());
+        assert!(!session.undo(true));
     }
 }

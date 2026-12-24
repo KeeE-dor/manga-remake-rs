@@ -63,6 +63,21 @@ impl Default for ActiveTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Models,
+    Match,
+    AlignSegment,
+    Enhance,
+    ExportRename,
+}
+
+impl Default for SettingsSection {
+    fn default() -> Self {
+        Self::Models
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawerMode {
     Params,
     Candidates,
@@ -256,6 +271,13 @@ pub struct AppState {
     pub compare_raw_only: bool,
     pub editor_view_mode: EditorViewMode,
     pub editor_brush_radius: u32,
+    pub editor_zoom: f32,
+    pub editor_pan: (f32, f32),
+    pub editor_panning: bool,
+    pub editor_pan_last: Option<(f32, f32)>,
+    pub editor_hover_img_pos: Option<(f32, f32)>,
+    pub brush_slider_dragging: bool,
+    pub settings_section: SettingsSection,
     pub editor_saved_rows: HashSet<usize>,
     pub editor_last_saved_path: Option<PathBuf>,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
@@ -319,6 +341,13 @@ impl AppState {
             compare_raw_only: false,
             editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
+            editor_zoom: 1.0,
+            editor_pan: (0.0, 0.0),
+            editor_panning: false,
+            editor_pan_last: None,
+            editor_hover_img_pos: None,
+            brush_slider_dragging: false,
+            settings_section: SettingsSection::Models,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
             editor_worker_tx: None,
@@ -1480,36 +1509,48 @@ impl AppState {
         self.editor_brush_radius = next;
     }
 
+    pub fn editor_zoom_by(&mut self, factor: f32) {
+        self.editor_zoom = (self.editor_zoom * factor).clamp(0.25, 6.0);
+        self.zoom_percent = (self.editor_zoom * 100.0).round() as u32;
+    }
+
+    pub fn editor_reset_view(&mut self) {
+        self.editor_zoom = 1.0;
+        self.zoom_percent = 100;
+        self.editor_pan = (0.0, 0.0);
+    }
+
+    pub fn editor_toggle_mask_overlay(&mut self) {
+        self.show_mask_overlay = !self.show_mask_overlay;
+        if self.show_mask_overlay {
+            if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+                editor.sync_dirty_mask_tiles();
+            }
+        }
+    }
+
     pub fn editor_begin_stroke(&mut self, mode: BrushStrokeMode, x: f32, y: f32) -> bool {
         let radius = self.editor_brush_radius;
+        let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
             return false;
         };
         let Some(editor) = preview.editor.as_mut() else {
             return false;
         };
-        let changed = editor.begin_stroke(mode, x, y, radius);
-        if changed {
-            preview.out_image = editor.make_out_render_image();
-            preview.mask_image = editor.make_mask_render_image();
-        }
-        changed
+        editor.begin_stroke(mode, x, y, radius, sync_mask)
     }
 
     pub fn editor_continue_stroke(&mut self, x: f32, y: f32) -> bool {
         let radius = self.editor_brush_radius;
+        let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
             return false;
         };
         let Some(editor) = preview.editor.as_mut() else {
             return false;
         };
-        let changed = editor.continue_stroke(x, y, radius);
-        if changed {
-            preview.out_image = editor.make_out_render_image();
-            preview.mask_image = editor.make_mask_render_image();
-        }
-        changed
+        editor.continue_stroke(x, y, radius, sync_mask)
     }
 
     pub fn editor_end_stroke(&mut self) {
@@ -1519,15 +1560,14 @@ impl AppState {
     }
 
     pub fn editor_undo(&mut self) -> bool {
+        let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
             return false;
         };
         let Some(editor) = preview.editor.as_mut() else {
             return false;
         };
-        if editor.undo() {
-            preview.out_image = editor.make_out_render_image();
-            preview.mask_image = editor.make_mask_render_image();
+        if editor.undo(sync_mask) {
             self.status_message = "已撤销上一笔修补".to_string();
             true
         } else {
@@ -3773,6 +3813,13 @@ mod tests {
             compare_raw_only: false,
             editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
+            editor_zoom: 1.0,
+            editor_pan: (0.0, 0.0),
+            editor_panning: false,
+            editor_pan_last: None,
+            editor_hover_img_pos: None,
+            brush_slider_dragging: false,
+            settings_section: SettingsSection::Models,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
             editor_worker_tx: None,

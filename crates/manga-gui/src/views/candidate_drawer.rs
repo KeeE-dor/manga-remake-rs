@@ -1,5 +1,5 @@
 use crate::app::MangaRemakeApp;
-use crate::state::{ActiveTab, AppState, DrawerMode};
+use crate::state::{ActiveTab, AppState, DrawerMode, SettingsSection};
 use crate::thumbs::ThumbCache;
 use crate::views::sidebar::ThemePalette;
 use gpui::{div, img, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton, SharedString};
@@ -266,7 +266,7 @@ pub(crate) fn render_params_panel(
         );
     }
 
-    {
+    if state.settings_section == SettingsSection::Models {
         let mut status_card = section_card(pal, "模型与设备状态");
         for st in state.model_device_statuses() {
             let (badge_bg, badge_fg) = if !st.file_ready {
@@ -350,8 +350,8 @@ pub(crate) fn render_params_panel(
         );
     }
 
-    panel = panel
-        .child(
+    if state.settings_section == SettingsSection::Match {
+        panel = panel.child(
             section_card(pal, "目录与匹配")
                 .child(switch_pill(
                     pal,
@@ -448,8 +448,10 @@ pub(crate) fn render_params_panel(
                                 }),
                         ),
                 ),
-        )
-        .child(
+        );
+    }
+    if state.settings_section == SettingsSection::AlignSegment {
+        panel = panel.child(
             section_card(pal, "对齐与分割")
                 .child(switch_pill(
                     pal,
@@ -793,8 +795,10 @@ pub(crate) fn render_params_panel(
                         this.state.config.enable_bubble_upscale = !this.state.config.enable_bubble_upscale;
                     },
                 )),
-        )
-        .child(
+        );
+    }
+    if state.settings_section == SettingsSection::Enhance {
+        panel = panel.child(
             section_card(pal, "校色与超分")
                 .child(switch_pill(
                     pal,
@@ -862,8 +866,10 @@ pub(crate) fn render_params_panel(
                             };
                     },
                 )),
-        )
-        .when(state.active_tab != ActiveTab::PatchMask, |el| el.child(
+        );
+    }
+    if state.settings_section == SettingsSection::ExportRename {
+        panel = panel.child(
             section_card(pal, "融合与输出")
                 .child(cycle_pill(
                     pal,
@@ -892,9 +898,7 @@ pub(crate) fn render_params_panel(
                         this.state.cycle_output_format();
                     },
                 )),
-        ));
-
-    {
+        );
         let pick_ent = entity.clone();
         let reset_ent = entity.clone();
         let has_custom_out = state.rename_output_dir.is_some();
