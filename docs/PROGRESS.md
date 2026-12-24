@@ -419,3 +419,9 @@
   - Release 专项测试：`psd_writer`（2/2）、`native_psd_exporter_five_layers_without_models`（1/1）、`direct_overlay_preserves_pixel_provenance_and_marks_poor_alignment`（1/1）、`test_verify_weight_against_cases`（1/1）全部通过。
 - **待人工实机项**：Photoshop 实机打开五层 PSD 并用黑白画笔涂抹 `汉化覆盖层` 蒙版；以及真实漫画样本的本地画质人工复核。
 - **版本控制状态**：`manga-remake-rs/` 已于 2026-12-24 初始化为 Git 仓库（首个基线提交 `443c6c0`，历史 T00–T12 中“无 Git 仓库”的描述为历史快照记录）；根目录 `D:\manga-remake` 亦已建立独立 Git 仓库管理旧 Python 版与启动脚本。
+
+## 2026-12-24 晚间收尾与默认直覆修复
+
+- **修复全新安装未真正进入 Koharu 高清直覆的 bug**：`crates/manga-gui/src/state.rs` 的 `AppState::load_or_default()` 在加载设置前后补充强制 `state.config.segment_model = SegmentModel::HybridTextBubble;`，并新增单测 `test_default_state_enables_koharu_direct_overlay` 验证 `cfg_v2.mask.koharu_layout == true && cfg_v2.mask.model_id == "mask.hybrid_text_bubble"`。
+- **清理中断的半成品候选目录**：删除 `dist/candidate-20261224215902329/`，保持 `dist/` 仅包含正式发布目录 `dist/manga-remaker-ui/`。
+- **同步更新发布文档**：更新 `docs/RELEASE_NOTES.md` 与 `docs/PROGRESS.md`，反映最新的三页签 UI、128px 瓦片内置编辑器、`mrp` / `psd` / `分层包` 导出模式及默认直覆行为。

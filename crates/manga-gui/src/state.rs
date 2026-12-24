@@ -382,6 +382,7 @@ impl AppState {
 
         state.config.koharu_layout = true;
         state.config.roma_refine = true;
+        state.config.segment_model = SegmentModel::HybridTextBubble;
         if let Some(path) = Self::settings_path() {
             if let Ok(text) = fs::read_to_string(&path) {
                 state.apply_loaded_settings_json(&text);
@@ -389,6 +390,7 @@ impl AppState {
         }
         state.config.koharu_layout = true;
         state.config.roma_refine = true;
+        state.config.segment_model = SegmentModel::HybridTextBubble;
         state.capabilities = probe_capabilities_with_manager(
             &state.session_manager,
             None,
@@ -4009,6 +4011,17 @@ mod tests {
         assert!(state.match_items[0].match_page.is_none());
         assert_eq!(state.match_items[0].source, MatchSource::Manual);
         assert!(state.match_items[0].similarity.is_none());
+    }
+
+    #[test]
+    fn test_default_state_enables_koharu_direct_overlay() {
+        let state = AppState::load_or_default();
+        assert!(state.config.koharu_layout);
+        assert!(state.config.roma_refine);
+        assert_eq!(state.config.segment_model, SegmentModel::HybridTextBubble);
+        let cfg_v2 = state.render_config();
+        assert!(cfg_v2.mask.koharu_layout);
+        assert_eq!(cfg_v2.mask.model_id, "mask.hybrid_text_bubble");
     }
 
     #[test]
