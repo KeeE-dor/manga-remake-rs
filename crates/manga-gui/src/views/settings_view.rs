@@ -95,7 +95,8 @@ pub fn render_settings_view(
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(960.0))
+                        .min_w_0()
+                        .pr(px(4.0))
                         .flex()
                         .flex_col()
                         .gap(px(20.0))
@@ -815,6 +816,7 @@ fn setting_row(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
@@ -831,7 +833,7 @@ fn setting_row(
                         .child(subtitle.to_string()),
                 ),
         )
-        .child(control);
+        .child(div().flex_shrink_0().child(control));
     if has_divider {
         row = row.border_b_1().border_color(rgb(pal.border));
     }
