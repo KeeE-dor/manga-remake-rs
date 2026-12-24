@@ -300,7 +300,6 @@ pub fn render_editor_view(
         None
     };
     let issue_pixels = editor.map(|e| e.issue_pixel_count).unwrap_or(0);
-    let undo_count = editor.map(|e| e.undo_stack.len()).unwrap_or(0);
     let cur_row_idx = editor.map(|e| e.row_idx);
     let is_dirty = editor.is_some_and(|e| e.dirty);
     let cur_pos_in_queue = cur_row_idx
@@ -313,7 +312,7 @@ pub fn render_editor_view(
     let hover_img_pos = state.editor_hover_img_pos;
     let active_brush = editor.and_then(|e| e.active_brush);
 
-    // Build tiled GPU editable canvas (updates ONLY the touched 512x512 tile on brush drag!)
+    // Build tiled GPU editable canvas (updates ONLY the touched 128x128 tiles on brush drag!)
     let build_editable_stage = || {
         let bounds_for_prepaint = canvas_bounds.clone();
         let bounds_down_l = canvas_bounds.clone();
@@ -345,7 +344,7 @@ pub fn render_editor_view(
                 stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
             }
         } else if let Some(ed) = editor {
-            // Render 512x512 GPU tile grid (only dirty tiles are re-uploaded on brush move!)
+            // Render 128x128 GPU tile grid (only dirty tiles are re-uploaded on brush move!)
             for ty in 0..ed.tile_rows {
                 for tx in 0..ed.tile_cols {
                     let tidx = (ty * ed.tile_cols + tx) as usize;
@@ -429,7 +428,7 @@ pub fn render_editor_view(
                 .absolute()
                 .inset_0(),
             )
-            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
+            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
                 if let Some((ix, iy)) =
                     map_window_to_image(ev.position, bounds_down_l.get(), img_w, img_h)
                 {
@@ -437,13 +436,16 @@ pub fn render_editor_view(
                         this.state.editor_hover_img_pos = Some((ix, iy));
                         if !this.state.compare_raw_only {
                             let mode = this.state.editor_brush_mode;
-                            this.state.editor_begin_stroke(mode, ix, iy);
+                            let (_, dropped) = this.state.editor_begin_stroke(mode, ix, iy);
+                            for old in dropped {
+                                let _ = win.drop_image(old);
+                            }
                             cx.notify();
                         }
                     });
                 }
             })
-            .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _win, cx| {
+            .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, win, cx| {
                 if let Some((ix, iy)) =
                     map_window_to_image(ev.position, bounds_down_r.get(), img_w, img_h)
                 {
@@ -451,7 +453,10 @@ pub fn render_editor_view(
                         this.state.editor_hover_img_pos = Some((ix, iy));
                         if !this.state.compare_raw_only {
                             let mode = this.state.editor_brush_mode.opposite();
-                            this.state.editor_begin_stroke(mode, ix, iy);
+                            let (_, dropped) = this.state.editor_begin_stroke(mode, ix, iy);
+                            for old in dropped {
+                                let _ = win.drop_image(old);
+                            }
                             cx.notify();
                         }
                     });
@@ -472,7 +477,7 @@ pub fn render_editor_view(
                     cx.notify();
                 });
             })
-            .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+            .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
                 let b = bounds_move.get();
                 let pos = map_window_to_image(ev.position, b, img_w, img_h);
                 let _ = ent_m.update(cx, |this, cx| {
@@ -486,22 +491,32 @@ pub fn render_editor_view(
                         cx.notify();
                         return;
                     }
+                    if pos.is_none() && this.state.editor_hover_img_pos.is_none() {
+                        return;
+                    }
                     this.state.editor_hover_img_pos = pos;
                     if let Some((ix, iy)) = pos {
-                        this.state.editor_continue_stroke(ix, iy);
+                        let (_, dropped) = this.state.editor_continue_stroke(ix, iy);
+                        for old in dropped {
+                            let _ = win.drop_image(old);
+                        }
                     }
                     cx.notify();
                 });
             })
-            .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+            .on_mouse_up(MouseButton::Left, move |_ev, win, cx| {
                 let _ = ent_ul.update(cx, |this, cx| {
-                    this.state.editor_end_stroke();
+                    for old in this.state.editor_end_stroke() {
+                        let _ = win.drop_image(old);
+                    }
                     cx.notify();
                 });
             })
-            .on_mouse_up(MouseButton::Right, move |_ev, _win, cx| {
+            .on_mouse_up(MouseButton::Right, move |_ev, win, cx| {
                 let _ = ent_ur.update(cx, |this, cx| {
-                    this.state.editor_end_stroke();
+                    for old in this.state.editor_end_stroke() {
+                        let _ = win.drop_image(old);
+                    }
                     cx.notify();
                 });
             })
@@ -681,7 +696,6 @@ pub fn render_editor_view(
     let ent_brush_inc = entity.clone();
     let ent_hard_dec = entity.clone();
     let ent_hard_inc = entity.clone();
-    let ent_undo = entity.clone();
     let ent_issue = entity.clone();
     let ent_mask = entity.clone();
     let ent_compare = entity.clone();
@@ -889,17 +903,7 @@ pub fn render_editor_view(
                                 .font_family("Consolas")
                                 .text_color(rgb(pal.text_main))
                                 .child(format!("{}%", state.editor_brush_hardness)),
-                        )
-                        .child(ctrl_btn(
-                            pal,
-                            if undo_count > 0 { "撤销" } else { "撤销" },
-                            move |_win, cx| {
-                                let _ = ent_undo.update(cx, |this, cx| {
-                                    this.state.editor_undo();
-                                    cx.notify();
-                                });
-                            },
-                        )),
+                        ),
                 )
                 .child(
                     div()
@@ -926,9 +930,11 @@ pub fn render_editor_view(
                             pal,
                             "蒙版 (\\)",
                             state.show_mask_overlay,
-                            move |_win, cx| {
+                            move |win, cx| {
                                 let _ = ent_mask.update(cx, |this, cx| {
-                                    this.state.editor_toggle_mask_overlay();
+                                    for old in this.state.editor_toggle_mask_overlay() {
+                                        let _ = win.drop_image(old);
+                                    }
                                     cx.notify();
                                 });
                             },
@@ -1185,9 +1191,9 @@ pub fn render_editor_view(
         .flex()
         .flex_col()
         .track_focus(&editor_focus)
-        .on_key_down(move |ev, _win, cx| {
+        .on_key_down(move |ev, win, cx| {
             let _ = ent_key.update(cx, |this, cx| {
-                handle_editor_key_down(this, ev, cx);
+                handle_editor_key_down(this, ev, win, cx);
             });
         })
         .child(top_bar)

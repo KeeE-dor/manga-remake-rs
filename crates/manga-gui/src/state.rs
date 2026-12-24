@@ -247,6 +247,7 @@ pub struct AppState {
     pub match_filter: MatchFilter,
     pub sort_scores: Option<bool>,
     pub sort_anomalies: bool,
+    pub sort_menu_open: bool,
     pub large_pairs: bool,
     excluded: std::collections::HashSet<PageId>,
     pub selected_row: Option<usize>,
@@ -321,6 +322,7 @@ impl AppState {
             match_filter: MatchFilter::All,
             sort_scores: None,
             sort_anomalies: false,
+            sort_menu_open: false,
             large_pairs: false,
             excluded: Default::default(),
             selected_row: None,
@@ -1542,13 +1544,14 @@ impl AppState {
         self.editor_pan = (0.0, 0.0);
     }
 
-    pub fn editor_toggle_mask_overlay(&mut self) {
+    pub fn editor_toggle_mask_overlay(&mut self) -> Vec<Arc<gpui::RenderImage>> {
         self.show_mask_overlay = !self.show_mask_overlay;
         if self.show_mask_overlay {
             if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
-                editor.sync_dirty_mask_tiles();
+                return editor.sync_dirty_mask_tiles();
             }
         }
+        Vec::new()
     }
 
     pub fn editor_adjust_hardness(&mut self, delta: i32) {
@@ -1556,52 +1559,58 @@ impl AppState {
         self.editor_brush_hardness = next as u32;
     }
 
-    pub fn editor_begin_stroke(&mut self, mode: BrushStrokeMode, x: f32, y: f32) -> bool {
+    pub fn editor_begin_stroke(
+        &mut self,
+        mode: BrushStrokeMode,
+        x: f32,
+        y: f32,
+    ) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let radius = self.editor_brush_radius;
         let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
-            return false;
+            return (false, Vec::new());
         };
         let Some(editor) = preview.editor.as_mut() else {
-            return false;
+            return (false, Vec::new());
         };
         editor.begin_stroke(mode, x, y, radius, hardness, sync_mask)
     }
 
-    pub fn editor_continue_stroke(&mut self, x: f32, y: f32) -> bool {
+    pub fn editor_continue_stroke(&mut self, x: f32, y: f32) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let radius = self.editor_brush_radius;
         let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
-            return false;
+            return (false, Vec::new());
         };
         let Some(editor) = preview.editor.as_mut() else {
-            return false;
+            return (false, Vec::new());
         };
         editor.continue_stroke(x, y, radius, hardness, sync_mask)
     }
 
-    pub fn editor_end_stroke(&mut self) {
+    pub fn editor_end_stroke(&mut self) -> Vec<Arc<gpui::RenderImage>> {
+        let sync_mask = self.show_mask_overlay;
         if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
-            editor.end_stroke();
+            return editor.end_stroke(sync_mask);
         }
+        Vec::new()
     }
 
-    pub fn editor_undo(&mut self) -> bool {
+    pub fn editor_undo(&mut self) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
-            return false;
+            return (false, Vec::new());
         };
         let Some(editor) = preview.editor.as_mut() else {
-            return false;
+            return (false, Vec::new());
         };
-        if editor.undo(sync_mask) {
+        let (ok, dropped) = editor.undo(sync_mask);
+        if ok {
             self.status_message = "已撤销".to_string();
-            true
-        } else {
-            false
         }
+        (ok, dropped)
     }
 
     pub fn save_current_editor_page(&mut self) -> Result<PathBuf, String> {
@@ -3853,6 +3862,7 @@ mod tests {
             match_filter: MatchFilter::All,
             sort_scores: None,
             sort_anomalies: false,
+            sort_menu_open: false,
             large_pairs: false,
             excluded: Default::default(),
             selected_row: None,

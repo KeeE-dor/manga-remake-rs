@@ -1,5 +1,5 @@
 use crate::app::MangaRemakeApp;
-use crate::state::{AppState, SettingsSection};
+use crate::state::{AppState, SettingsSection, ThemeMode};
 use crate::views::sidebar::ThemePalette;
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton};
 use manga_core::config::{AlignMode, BlendMode, MatcherModel, OutputFormat, OutputMode, SegmentModel};
@@ -10,7 +10,7 @@ pub fn render_settings_view(
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let tabs = [
-        (SettingsSection::Models, "模型与设备"),
+        (SettingsSection::Models, "常规与设备"),
         (SettingsSection::Match, "目录与匹配"),
         (SettingsSection::AlignSegment, "对齐与分割"),
         (SettingsSection::Enhance, "校色与增强"),
@@ -112,41 +112,26 @@ fn render_models_section(
     pal: &ThemePalette,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
-    let mut model_rows: Vec<AnyElement> = Vec::new();
-    let statuses = state.model_device_statuses();
-    let total = statuses.len();
-    for (idx, st) in statuses.into_iter().enumerate() {
-        let (badge_bg, badge_fg) = if !st.file_ready {
-            (pal.heat_low_bg, pal.heat_low_text)
-        } else if st.is_fallback {
-            (pal.heat_mid_bg, pal.heat_mid_text)
-        } else {
-            (pal.heat_high_bg, pal.heat_high_text)
-        };
-        let subtitle = st.device_warning.unwrap_or_else(|| {
-            if st.file_ready {
-                "权重校验正常，按需加载运行".to_string()
-            } else {
-                "模型文件缺失或校验未通过，请检查 models 目录".to_string()
-            }
-        });
-        model_rows.push(setting_row(
+    let theme_label = match state.theme {
+        ThemeMode::Dark => "深色",
+        ThemeMode::Light => "浅色",
+    };
+
+    let general_group = setting_group(
+        pal,
+        "外观",
+        vec![setting_select_row(
             pal,
-            &st.label,
-            &subtitle,
-            idx + 1 < total,
-            div()
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .bg(rgb(badge_bg))
-                .text_xs()
-                .font_family("Consolas")
-                .text_color(rgb(badge_fg))
-                .child(st.device_label)
-                .into_any_element(),
-        ));
-    }
+            "界面主题",
+            "在深色与浅色主题之间切换并自动保存配置",
+            theme_label,
+            false,
+            entity.clone(),
+            |this| {
+                this.toggle_theme();
+            },
+        )],
+    );
 
     let device_group = setting_group(
         pal,
@@ -164,14 +149,12 @@ fn render_models_section(
         )],
     );
 
-    let models_group = setting_group(pal, "已注册模型状态", model_rows);
-
     div()
         .flex()
         .flex_col()
         .gap(px(20.0))
+        .child(general_group)
         .child(device_group)
-        .child(models_group)
         .into_any_element()
 }
 

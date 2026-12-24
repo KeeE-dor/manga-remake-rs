@@ -3,11 +3,13 @@ use manga_core::overlay_quality::audit_issue_mask;
 use manga_core::project::composite_direct_overlay;
 use manga_core::split::PageRef;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const MIN_BRUSH_RADIUS: u32 = 4;
 pub const MAX_BRUSH_RADIUS: u32 = 120;
 pub const DEFAULT_BRUSH_RADIUS: u32 = 24;
-pub const TILE_SIZE: u32 = 512;
+pub const TILE_SIZE: u32 = 128;
+const STROKE_FLUSH_INTERVAL: Duration = Duration::from_millis(12);
 const MAX_UNDO_STEPS: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +63,10 @@ pub struct EditorSession {
     pub tile_cols: u32,
     pub tile_rows: u32,
     pub out_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
+    pub out_tiles_dirty: Vec<bool>,
     pub mask_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
     pub mask_tiles_dirty: Vec<bool>,
+    last_tile_flush: Option<Instant>,
     pub issue_image: Option<Arc<gpui::RenderImage>>,
     pub issue_pixel_count: usize,
     pub undo_stack: Vec<Vec<u8>>,
@@ -98,6 +102,7 @@ impl EditorSession {
         let tile_rows = h.div_ceil(TILE_SIZE).max(1);
         let tile_count = (tile_cols as usize) * (tile_rows as usize);
         let mut out_tiles = vec![None; tile_count];
+        let out_tiles_dirty = vec![false; tile_count];
         let mask_tiles = vec![None; tile_count];
         let mask_tiles_dirty = vec![true; tile_count];
         for ty in 0..tile_rows {
@@ -123,8 +128,10 @@ impl EditorSession {
             tile_cols,
             tile_rows,
             out_tiles,
+            out_tiles_dirty,
             mask_tiles,
             mask_tiles_dirty,
+            last_tile_flush: None,
             issue_image,
             issue_pixel_count,
             undo_stack: Vec::new(),
@@ -149,17 +156,58 @@ impl EditorSession {
         (x0, y0, tw, th)
     }
 
-    pub fn sync_dirty_mask_tiles(&mut self) {
+    pub fn flush_dirty_tiles(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
         let (w, h) = self.dimensions();
+        let mut dropped = Vec::new();
+        let mut flushed_any = false;
+        for ty in 0..self.tile_rows {
+            for tx in 0..self.tile_cols {
+                let tidx = (ty * self.tile_cols + tx) as usize;
+                if self.out_tiles_dirty[tidx] {
+                    let next = build_tile_render_image(&self.out_rgba, w, h, tx, ty);
+                    if let Some(old) = std::mem::replace(&mut self.out_tiles[tidx], next) {
+                        dropped.push(old);
+                    }
+                    self.out_tiles_dirty[tidx] = false;
+                    flushed_any = true;
+                }
+                if sync_mask_overlay && self.mask_tiles_dirty[tidx] {
+                    let next = build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
+                    if let Some(old) = std::mem::replace(&mut self.mask_tiles[tidx], next) {
+                        dropped.push(old);
+                    }
+                    self.mask_tiles_dirty[tidx] = false;
+                    flushed_any = true;
+                }
+            }
+        }
+        if flushed_any {
+            self.last_tile_flush = Some(Instant::now());
+        }
+        dropped
+    }
+
+    fn has_dirty_tiles(&self, sync_mask_overlay: bool) -> bool {
+        self.out_tiles_dirty.iter().any(|&d| d)
+            || (sync_mask_overlay && self.mask_tiles_dirty.iter().any(|&d| d))
+    }
+
+    pub fn sync_dirty_mask_tiles(&mut self) -> Vec<Arc<gpui::RenderImage>> {
+        let (w, h) = self.dimensions();
+        let mut dropped = Vec::new();
         for ty in 0..self.tile_rows {
             for tx in 0..self.tile_cols {
                 let tidx = (ty * self.tile_cols + tx) as usize;
                 if self.mask_tiles_dirty[tidx] {
-                    self.mask_tiles[tidx] = build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
+                    let next = build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
+                    if let Some(old) = std::mem::replace(&mut self.mask_tiles[tidx], next) {
+                        dropped.push(old);
+                    }
                     self.mask_tiles_dirty[tidx] = false;
                 }
             }
         }
+        dropped
     }
 
     pub fn can_undo(&self) -> bool {
@@ -184,27 +232,21 @@ impl EditorSession {
         radius: u32,
         hardness: f32,
         sync_mask_overlay: bool,
-    ) -> bool {
+    ) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(self.mask.as_raw().clone());
         self.active_brush = Some(mode);
         self.last_img_pos = Some((x, y));
-        let changed = self.paint_capsule(
-            x,
-            y,
-            x,
-            y,
-            radius,
-            hardness,
-            mode.mask_value(),
-            sync_mask_overlay,
-        );
-        if changed {
+        let changed = self.paint_capsule(x, y, x, y, radius, hardness, mode.mask_value());
+        let dropped = if changed {
             self.dirty = true;
-        }
-        changed
+            self.flush_dirty_tiles(sync_mask_overlay)
+        } else {
+            Vec::new()
+        };
+        (changed, dropped)
     }
 
     pub fn continue_stroke(
@@ -214,39 +256,44 @@ impl EditorSession {
         radius: u32,
         hardness: f32,
         sync_mask_overlay: bool,
-    ) -> bool {
+    ) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let Some(mode) = self.active_brush else {
-            return false;
+            return (false, Vec::new());
         };
         let (x0, y0) = self.last_img_pos.unwrap_or((x, y));
         self.last_img_pos = Some((x, y));
-        let changed = self.paint_capsule(
-            x0,
-            y0,
-            x,
-            y,
-            radius,
-            hardness,
-            mode.mask_value(),
-            sync_mask_overlay,
-        );
+        let changed = self.paint_capsule(x0, y0, x, y, radius, hardness, mode.mask_value());
         if changed {
             self.dirty = true;
         }
-        changed
+        let should_flush = self
+            .last_tile_flush
+            .map(|t| t.elapsed() >= STROKE_FLUSH_INTERVAL)
+            .unwrap_or(true);
+        let dropped = if should_flush && self.has_dirty_tiles(sync_mask_overlay) {
+            self.flush_dirty_tiles(sync_mask_overlay)
+        } else {
+            Vec::new()
+        };
+        (changed, dropped)
     }
 
-    pub fn end_stroke(&mut self) {
+    pub fn end_stroke(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
+        let mut dropped = Vec::new();
         if self.active_brush.is_some() {
             self.active_brush = None;
             self.last_img_pos = None;
-            self.refresh_issue_overlay();
+            dropped.extend(self.flush_dirty_tiles(sync_mask_overlay));
+            if let Some(old_issue) = self.refresh_issue_overlay() {
+                dropped.push(old_issue);
+            }
         }
+        dropped
     }
 
-    pub fn undo(&mut self, sync_mask_overlay: bool) -> bool {
+    pub fn undo(&mut self, sync_mask_overlay: bool) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let Some(prev_mask) = self.undo_stack.pop() else {
-            return false;
+            return (false, Vec::new());
         };
         let (w, h) = self.dimensions();
         if let Some(restored) = GrayImage::from_raw(w, h, prev_mask) {
@@ -258,38 +305,30 @@ impl EditorSession {
                 &mut self.out_rgba,
                 &mut self.mask_rgba,
             );
-            for ty in 0..self.tile_rows {
-                for tx in 0..self.tile_cols {
-                    let tidx = (ty * self.tile_cols + tx) as usize;
-                    self.out_tiles[tidx] = build_tile_render_image(&self.out_rgba, w, h, tx, ty);
-                    if sync_mask_overlay {
-                        self.mask_tiles[tidx] =
-                            build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
-                        self.mask_tiles_dirty[tidx] = false;
-                    } else {
-                        self.mask_tiles_dirty[tidx] = true;
-                    }
-                }
-            }
+            self.out_tiles_dirty.fill(true);
+            self.mask_tiles_dirty.fill(true);
+            let mut dropped = self.flush_dirty_tiles(sync_mask_overlay);
             self.active_brush = None;
             self.last_img_pos = None;
             self.dirty = true;
-            self.refresh_issue_overlay();
-            true
+            if let Some(old_issue) = self.refresh_issue_overlay() {
+                dropped.push(old_issue);
+            }
+            (true, dropped)
         } else {
-            false
+            (false, Vec::new())
         }
     }
 
-    pub fn refresh_issue_overlay(&mut self) {
+    pub fn refresh_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
         let (img, cnt) = build_issue_overlay(
             &self.base,
             &self.top,
             &self.mask,
             self.review_text.as_ref(),
         );
-        self.issue_image = img;
         self.issue_pixel_count = cnt;
+        std::mem::replace(&mut self.issue_image, img)
     }
 
     pub fn compose_flattened_rgb(&self) -> RgbImage {
@@ -297,7 +336,7 @@ impl EditorSession {
     }
 
     /// Paints a filled capsule from (x0, y0) to (x1, y1) with configurable hardness (0.0..=1.0),
-    /// updating ONLY the intersecting 512x512 GPU tiles for 60-120 FPS real-time feedback.
+    /// marking ONLY the intersecting 128x128 GPU tiles dirty for throttled GPU upload.
     #[allow(clippy::too_many_arguments)]
     fn paint_capsule(
         &mut self,
@@ -308,7 +347,6 @@ impl EditorSession {
         radius: u32,
         hardness: f32,
         value: u8,
-        sync_mask_overlay: bool,
     ) -> bool {
         let (w, h) = self.dimensions();
         if w == 0 || h == 0 {
@@ -403,14 +441,8 @@ impl EditorSession {
             for ty in ty0..=ty1 {
                 for tx in tx0..=tx1 {
                     let tidx = (ty * self.tile_cols + tx) as usize;
-                    self.out_tiles[tidx] = build_tile_render_image(&self.out_rgba, w, h, tx, ty);
-                    if sync_mask_overlay {
-                        self.mask_tiles[tidx] =
-                            build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
-                        self.mask_tiles_dirty[tidx] = false;
-                    } else {
-                        self.mask_tiles_dirty[tidx] = true;
-                    }
+                    self.out_tiles_dirty[tidx] = true;
+                    self.mask_tiles_dirty[tidx] = true;
                 }
             }
         }
@@ -605,13 +637,26 @@ mod tests {
             None,
         );
 
+        assert_eq!(TILE_SIZE, 128);
         assert_eq!(session.tile_cols, 1);
         assert_eq!(session.tile_rows, 1);
         assert!(session.out_tiles[0].is_some());
+        assert!(!session.out_tiles_dirty[0]);
 
-        assert!(session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, 1.0, true));
-        assert!(session.continue_stroke(25.0, 10.0, 4, 1.0, true));
-        session.end_stroke();
+        let (changed, dropped_begin) =
+            session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, 1.0, true);
+        assert!(changed);
+        assert_eq!(dropped_begin.len(), 1);
+
+        let (changed_cont, dropped_cont) = session.continue_stroke(25.0, 10.0, 4, 1.0, true);
+        assert!(changed_cont);
+        // Immediate follow-up within 12ms should throttle GPU tile rebuild until end_stroke.
+        assert!(dropped_cont.is_empty());
+        assert!(session.out_tiles_dirty[0]);
+
+        let dropped_end = session.end_stroke(true);
+        assert!(!dropped_end.is_empty());
+        assert!(!session.out_tiles_dirty[0]);
         assert!(session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
         assert_eq!(
@@ -619,8 +664,11 @@ mod tests {
             &[210, 220, 230]
         );
 
-        assert!(session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4, 1.0, true));
-        session.end_stroke();
+        let (changed_restore, dropped_restore) =
+            session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4, 1.0, true);
+        assert!(changed_restore);
+        assert!(!dropped_restore.is_empty());
+        let _ = session.end_stroke(true);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
         assert_eq!(
             &session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
@@ -632,10 +680,13 @@ mod tests {
             assert!(p == b || p == t);
         }
 
-        assert!(session.undo(true));
+        let (undone1, dropped_u1) = session.undo(true);
+        assert!(undone1);
+        assert!(!dropped_u1.is_empty());
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
-        assert!(session.undo(true));
+        let (undone2, _) = session.undo(true);
+        assert!(undone2);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
-        assert!(!session.undo(true));
+        assert!(!session.undo(true).0);
     }
 }

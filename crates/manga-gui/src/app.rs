@@ -78,60 +78,6 @@ impl Render for MangaRemakeApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette_for(self.state.theme);
         let entity = cx.entity();
-        let theme_label = match self.state.theme {
-            ThemeMode::Dark => "浅色",
-            ThemeMode::Light => "深色",
-        };
-
-        let top_bar = div()
-            .h(px(38.0))
-            .w_full()
-            .px(px(16.0))
-            .bg(rgb(pal.bg_chrome))
-            .border_b_1()
-            .border_color(rgb(pal.border))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(rgb(pal.accent_text_fg)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(pal.text_main))
-                            .child("manga-remaker-ui"),
-                    ),
-            )
-            .child({
-                let ent = entity.clone();
-                div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(8.0))
-                    .cursor_pointer()
-                    .bg(rgb(pal.bg_hover))
-                    .text_xs()
-                    .text_color(rgb(pal.text_main))
-                    .child(theme_label)
-                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                        let _ = ent.update(cx, |this, cx| {
-                            this.toggle_theme();
-                            cx.notify();
-                        });
-                    })
-            });
 
         let sidebar = render_sidebar(&self.state, &pal, entity.clone());
 
@@ -444,7 +390,6 @@ impl Render for MangaRemakeApp {
             .flex()
             .flex_col()
             .bg(rgb(pal.bg_app))
-            .child(top_bar)
             .child(workspace)
             .child(status_bar)
     }
@@ -453,6 +398,7 @@ impl Render for MangaRemakeApp {
 pub fn handle_editor_key_down(
     app: &mut MangaRemakeApp,
     ev: &KeyDownEvent,
+    win: &mut Window,
     cx: &mut Context<MangaRemakeApp>,
 ) {
     if app.state.active_tab != ActiveTab::Editor {
@@ -470,12 +416,18 @@ pub fn handle_editor_key_down(
             cx.notify();
         }
         "z" | "Z" if ctrl => {
-            if app.state.editor_undo() {
+            let (undone, dropped) = app.state.editor_undo();
+            for old in dropped {
+                let _ = win.drop_image(old);
+            }
+            if undone {
                 cx.notify();
             }
         }
         "\\" => {
-            app.state.editor_toggle_mask_overlay();
+            for old in app.state.editor_toggle_mask_overlay() {
+                let _ = win.drop_image(old);
+            }
             cx.notify();
         }
         "0" => {

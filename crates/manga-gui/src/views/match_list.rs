@@ -109,7 +109,6 @@ pub fn render_match_list(
     let threshold = state.config.similar_threshold;
     let ent_th_dec = entity.clone();
     let ent_th_inc = entity.clone();
-    let ent_match = entity.clone();
     let ent_name = entity.clone();
     let ent_order = entity.clone();
     let ent_batch = entity.clone();
@@ -241,23 +240,6 @@ pub fn render_match_list(
                         .bg(rgb(pal.bg_hover))
                         .text_xs()
                         .text_color(rgb(pal.text_main))
-                        .child("AI 匹配")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            let _ = ent_match.update(cx, |this, cx| {
-                                this.state.run_match_job();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
                         .child("按名字匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_name.update(cx, |this, cx| {
@@ -356,77 +338,50 @@ pub fn render_match_list(
         .iter()
         .filter(|i| state.excluded(i))
         .count();
+    let sort_label = if state.sort_anomalies {
+        "异常优先"
+    } else {
+        match state.sort_scores {
+            None => "页序",
+            Some(false) => "低分优先",
+            Some(true) => "高分优先",
+        }
+    };
+    let ent_sort_toggle = entity.clone();
     let mut tools = div()
         .flex()
         .items_center()
         .gap(px(8.))
         .px(px(12.))
         .h(px(40.))
-        .flex_shrink_0();
-    {
-        let ent = entity.clone();
-        tools = tools.child(
+        .flex_shrink_0()
+        .child(
             div()
                 .cursor_pointer()
-                .text_xs()
-                .px(px(8.))
+                .px(px(10.))
                 .py(px(4.))
                 .rounded(px(6.))
-                .bg(rgb(if state.sort_anomalies {
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(if state.sort_menu_open {
                     pal.accent
                 } else {
-                    pal.bg_hover
+                    pal.border
                 }))
-                .text_color(rgb(if state.sort_anomalies {
-                    pal.accent_text
-                } else {
-                    pal.text_main
-                }))
-                .child("异常优先")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .text_xs()
+                .text_color(rgb(pal.text_main))
+                .child(format!("{sort_label} ▾"))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    let _ = ent.update(cx, |this, cx| {
-                        this.state.sort_anomalies = !this.state.sort_anomalies;
-                        if this.state.sort_anomalies {
-                            this.state.sort_scores = None;
-                        }
+                    let _ = ent_sort_toggle.update(cx, |this, cx| {
+                        this.state.sort_menu_open = !this.state.sort_menu_open;
                         cx.notify();
                     });
                 }),
         );
-    }
-    for (name, mode) in [
-        ("页序", None),
-        ("低分优先", Some(false)),
-        ("高分优先", Some(true)),
-    ] {
-        let ent = entity.clone();
-        tools = tools.child(
-            div()
-                .cursor_pointer()
-                .text_xs()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(rgb(if !state.sort_anomalies && state.sort_scores == mode {
-                    pal.accent
-                } else {
-                    pal.bg_hover
-                }))
-                .text_color(rgb(if !state.sort_anomalies && state.sort_scores == mode {
-                    pal.accent_text
-                } else {
-                    pal.text_main
-                }))
-                .child(name)
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    let _ = ent.update(cx, |this, cx| {
-                        this.state.sort_anomalies = false;
-                        this.state.sort_scores = mode;
-                        cx.notify();
-                    });
-                }),
-        );
-    }
     let ent = entity.clone();
     tools = tools
         .child(small_btn(
@@ -806,7 +761,7 @@ pub fn render_match_list(
                 .child("在左下角选择底图与汉化文件夹后开始匹配"),
         )
         .child({
-            let ent = entity;
+            let ent = entity.clone();
             div()
                 .px(px(18.0))
                 .py(px(8.0))
@@ -816,10 +771,10 @@ pub fn render_match_list(
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(pal.accent_text))
-                .child("开始匹配")
+                .child("按名字匹配")
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                     let _ = ent.update(cx, |this, cx| {
-                        this.state.run_match_job();
+                        this.state.run_by_name_match();
                         cx.notify();
                     });
                 })
@@ -835,7 +790,62 @@ pub fn render_match_list(
     } else {
         empty_card
     };
+    let sort_dropdown = if state.sort_menu_open {
+        let sort_options = [
+            ("异常优先", true, None),
+            ("页序", false, None),
+            ("低分优先", false, Some(false)),
+            ("高分优先", false, Some(true)),
+        ];
+        Some(
+            div()
+                .absolute()
+                .top(px(38.0))
+                .left(px(12.0))
+                .w(px(124.0))
+                .py(px(4.0))
+                .rounded(px(8.0))
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(pal.border))
+                .flex()
+                .flex_col()
+                .children(sort_options.into_iter().map(|(label, anomalies, scores)| {
+                    let is_active = state.sort_anomalies == anomalies
+                        && (anomalies || state.sort_scores == scores);
+                    let ent_opt = entity.clone();
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .cursor_pointer()
+                        .bg(rgb(if is_active {
+                            pal.accent
+                        } else {
+                            pal.bg_card
+                        }))
+                        .text_xs()
+                        .text_color(rgb(if is_active {
+                            pal.accent_text
+                        } else {
+                            pal.text_main
+                        }))
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let _ = ent_opt.update(cx, |this, cx| {
+                                this.state.sort_anomalies = anomalies;
+                                this.state.sort_scores = if anomalies { None } else { scores };
+                                this.state.sort_menu_open = false;
+                                cx.notify();
+                            });
+                        })
+                })),
+        )
+    } else {
+        None
+    };
+
     let table_card = div()
+        .relative()
         .flex_1()
         .w_full()
         .bg(rgb(pal.bg_panel))
@@ -845,7 +855,8 @@ pub fn render_match_list(
         .overflow_hidden()
         .child(tools)
         .child(table_header)
-        .child(list.unwrap_or(empty_card));
+        .child(list.unwrap_or(empty_card))
+        .when_some(sort_dropdown, |el, menu| el.child(menu));
 
     div()
         .flex_1()

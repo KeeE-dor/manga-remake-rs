@@ -184,52 +184,66 @@ pub fn render_preview_modal(
                     .absolute()
                     .inset_0(),
                 )
-                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
                     if let Some((ix, iy)) =
                         map_window_to_image(ev.position, bounds_down_l.get(), img_w, img_h)
                     {
                         let _ = ent_l.update(cx, |this, cx| {
                             if !this.state.compare_raw_only {
-                                this.state
+                                let (_, dropped) = this.state
                                     .editor_begin_stroke(BrushStrokeMode::RevealTop, ix, iy);
+                                for old in dropped {
+                                    let _ = win.drop_image(old);
+                                }
                                 cx.notify();
                             }
                         });
                     }
                 })
-                .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _win, cx| {
+                .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, win, cx| {
                     if let Some((ix, iy)) =
                         map_window_to_image(ev.position, bounds_down_r.get(), img_w, img_h)
                     {
                         let _ = ent_r.update(cx, |this, cx| {
                             if !this.state.compare_raw_only {
-                                this.state
+                                let (_, dropped) = this.state
                                     .editor_begin_stroke(BrushStrokeMode::RestoreBase, ix, iy);
+                                for old in dropped {
+                                    let _ = win.drop_image(old);
+                                }
                                 cx.notify();
                             }
                         });
                     }
                 })
-                .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+                .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
                     if let Some((ix, iy)) =
                         map_window_to_image(ev.position, bounds_move.get(), img_w, img_h)
                     {
                         let _ = ent_m.update(cx, |this, cx| {
-                            if this.state.editor_continue_stroke(ix, iy) {
+                            let (changed, dropped) = this.state.editor_continue_stroke(ix, iy);
+                            for old in dropped {
+                                let _ = win.drop_image(old);
+                            }
+                            if changed {
                                 cx.notify();
                             }
                         });
                     }
                 })
-                .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+                .on_mouse_up(MouseButton::Left, move |_ev, win, cx| {
                     let _ = ent_ul.update(cx, |this, cx| {
-                        this.state.editor_end_stroke();
+                        for old in this.state.editor_end_stroke() {
+                            let _ = win.drop_image(old);
+                        }
                         cx.notify();
                     });
                 })
-                .on_mouse_up(MouseButton::Right, move |_ev, _win, cx| {
+                .on_mouse_up(MouseButton::Right, move |_ev, win, cx| {
                     let _ = ent_ur.update(cx, |this, cx| {
-                        this.state.editor_end_stroke();
+                        for old in this.state.editor_end_stroke() {
+                            let _ = win.drop_image(old);
+                        }
                         cx.notify();
                     });
                 });
@@ -473,9 +487,12 @@ pub fn render_preview_modal(
                             } else {
                                 "撤销"
                             },
-                            move |_win, cx| {
+                            move |win, cx| {
                                 let _ = ent_undo.update(cx, |this, cx| {
-                                    this.state.editor_undo();
+                                    let (_, dropped) = this.state.editor_undo();
+                                    for old in dropped {
+                                        let _ = win.drop_image(old);
+                                    }
                                     cx.notify();
                                 });
                             },
@@ -838,9 +855,9 @@ pub fn render_preview_modal(
             .justify_center()
             .p(px(14.0))
             .track_focus(&editor_focus)
-            .on_key_down(move |ev, _win, cx| {
+            .on_key_down(move |ev, win, cx| {
                 let _ = ent_key.update(cx, |this, cx| {
-                    handle_editor_key_down(this, ev, cx);
+                    handle_editor_key_down(this, ev, win, cx);
                 });
             })
             .child(
