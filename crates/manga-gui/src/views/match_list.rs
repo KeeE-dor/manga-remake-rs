@@ -1,5 +1,5 @@
 use crate::app::MangaRemakeApp;
-use crate::state::{ActiveTab, AppState, MatchFilter};
+use crate::state::{AppState, MatchFilter};
 use crate::thumbs::ThumbCache;
 use crate::views::render_vertical_scrollbar;
 use crate::views::sidebar::ThemePalette;
@@ -9,7 +9,6 @@ use gpui::{
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use manga_core::config::{AlignMode, BlendMode, OutputMode};
 use manga_core::domain::{AlignmentQualityGrade, PageOutcomeStatus};
 use manga_core::matcher::MatchSource;
 
@@ -78,42 +77,12 @@ pub fn render_match_list(
     scrollbar_dragging: Rc<Cell<bool>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
-    let raw_count = state.raw_pages.len();
-    let cand_count = state.candidate_pages.len();
     let total_count = state.match_items.len();
     let matched_count = state
         .match_items
         .iter()
         .filter(|i| i.match_page.is_some())
         .count();
-    let match_rate = if total_count > 0 {
-        (matched_count as f32 / total_count as f32) * 100.0
-    } else {
-        0.0
-    };
-
-    let raw_dir_name = state
-        .config
-        .match_to_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "未选择".to_string());
-
-    let align_short = match state.config.align_mode {
-        AlignMode::Homography => "XFeat·H",
-        AlignMode::Tps => "XFeat·TPS",
-        AlignMode::DirectResize => "Resize",
-    };
-    let blend_short = match state.effective_blend() {
-        BlendMode::Poisson => "Poisson",
-        BlendMode::SoftAlpha => "Alpha",
-    };
-    let out_short = match state.effective_output() {
-        OutputMode::DirectImage => "成图 + 轻量工程",
-        OutputMode::NativePsd => "原生 PSD",
-        OutputMode::LayeredFolder => "分层包",
-        OutputMode::PhotoshopCompat => "兼容 PS",
-    };
 
     let threshold = state.config.similar_threshold;
     let ent_th_dec = entity.clone();
@@ -955,83 +924,6 @@ pub fn render_match_list(
         .child(header_row)
         .child(table_card)
         .into_any_element()
-}
-
-fn kpi_card(
-    pal: &ThemePalette,
-    label: &'static str,
-    value: String,
-    unit: &'static str,
-    subtitle: String,
-    progress: Option<f32>,
-) -> impl IntoElement {
-    div()
-        .flex_1()
-        .h_full()
-        .p(px(16.0))
-        .bg(rgb(pal.bg_card))
-        .rounded(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(div().text_xs().text_color(rgb(pal.text_muted)).child(label))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_end()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_2xl()
-                        .line_height(px(28.0))
-                        .font_family("Consolas")
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal.text_main))
-                        .child(value),
-                )
-                .when(!unit.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .pb(px(3.0))
-                            .text_xs()
-                            .line_height(px(14.0))
-                            .text_color(rgb(pal.text_subtle))
-                            .child(unit),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_family("Consolas")
-                        .text_color(rgb(pal.text_subtle))
-                        .overflow_hidden()
-                        .child(subtitle),
-                )
-                .when_some(progress, |el, ratio| {
-                    let clamped = ratio.clamp(0.0, 1.0);
-                    el.child(
-                        div()
-                            .w_full()
-                            .h(px(2.0))
-                            .rounded(px(1.0))
-                            .bg(rgb(pal.border))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(clamped))
-                                    .bg(rgb(pal.accent)),
-                            ),
-                    )
-                }),
-        )
 }
 
 fn mini_thumb(

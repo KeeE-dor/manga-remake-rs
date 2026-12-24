@@ -1193,7 +1193,7 @@ pub fn match_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     fn dummy_page(name: &str) -> PageRef {
         let rel = std::path::PathBuf::from(format!("{name}.png"));

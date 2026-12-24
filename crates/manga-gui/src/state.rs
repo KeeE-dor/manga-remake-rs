@@ -3251,31 +3251,6 @@ fn rgb_to_rgba(img: &RgbImage) -> Vec<u8> {
     out
 }
 
-fn mask_to_overlay_rgba(mask: Option<&GrayImage>, w: u32, h: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    let Some(m) = mask else {
-        return out;
-    };
-    for y in 0..h {
-        for x in 0..w {
-            let v = if x < m.width() && y < m.height() {
-                m.get_pixel(x, y)[0]
-            } else {
-                0
-            };
-            if v > 0 {
-                let idx = ((y * w + x) * 4) as usize;
-                out[idx] = 239;
-                out[idx + 1] = 68;
-                out[idx + 2] = 68;
-                out[idx + 3] = (v as u16 * 120 / 255) as u8;
-            }
-        }
-    }
-    let _ = Luma([0u8]);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
