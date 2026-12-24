@@ -80,7 +80,6 @@ pub fn render_vertical_scrollbar(
     } else {
         pal.text_muted
     };
-    let thumb_hover_color = pal.text_main;
 
     div()
         .relative()
@@ -100,8 +99,7 @@ pub fn render_vertical_scrollbar(
                     .w(px(10.0))
                     .h(px(thumb_h))
                     .rounded(px(5.0))
-                    .bg(rgb(thumb_color))
-                    .hover(move |s| s.bg(rgb(thumb_hover_color))),
+                    .bg(rgb(thumb_color)),
             )
         })
         .child(

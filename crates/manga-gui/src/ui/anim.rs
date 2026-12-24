@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
-pub const TOOLTIP_FADE_DURATION: Duration = Duration::from_millis(280);
-pub const DROPDOWN_OPEN_DURATION: Duration = Duration::from_millis(210);
+pub const TOOLTIP_FADE_DURATION: Duration = Duration::from_millis(240);
+pub const DROPDOWN_OPEN_DURATION: Duration = Duration::from_millis(160);
 
 /// Smooth ease-out curve for dropdown pull-out and tooltip fade-in.
 #[inline]
@@ -27,9 +27,9 @@ impl Spring1D {
             pos: initial,
             vel: 0.0,
             target: initial,
-            // Near-critically damped (zeta ~= 0.95): smooth, silky glide with zero jitter/wobble.
-            stiffness: 320.0,
-            damping: 34.0,
+            // Snappy near-critically damped spring (zeta ~= 0.95): fast ~190ms glide, zero wobble.
+            stiffness: 900.0,
+            damping: 57.0,
         }
     }
 
@@ -186,14 +186,27 @@ impl UiAnimations {
         active
     }
 
-    pub fn needs_tick(&self) -> bool {
+    /// Returns `true` when an element is actively moving/fading and needs a VSync frame.
+    pub fn needs_vsync_frame(&self) -> bool {
         !self.sidebar_tab.is_settled()
             || !self.settings_tab.is_settled()
             || self
                 .dropdown_opened_at
                 .is_some_and(|t| t.elapsed() < DROPDOWN_OPEN_DURATION)
-            || self
-                .tooltip_hover_started_at
-                .is_some_and(|t| t.elapsed() < TOOLTIP_DELAY + TOOLTIP_FADE_DURATION)
+            || self.tooltip_hover_started_at.is_some_and(|t| {
+                let elapsed = t.elapsed();
+                elapsed >= TOOLTIP_DELAY && elapsed < TOOLTIP_DELAY + TOOLTIP_FADE_DURATION
+            })
+    }
+
+    /// Returns the remaining silent wait duration before a hovered tooltip begins fading in.
+    pub fn tooltip_wait_remaining(&self) -> Option<Duration> {
+        let started = self.tooltip_hover_started_at?;
+        let elapsed = started.elapsed();
+        if elapsed < TOOLTIP_DELAY {
+            Some(TOOLTIP_DELAY - elapsed)
+        } else {
+            None
+        }
     }
 }

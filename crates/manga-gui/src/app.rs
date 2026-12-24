@@ -96,30 +96,26 @@ impl MangaRemakeApp {
     }
 
     pub fn kick_anim(&mut self, cx: &mut Context<Self>) {
-        if self.anim_loop_active || !self.anim.needs_tick() {
-            return;
-        }
-        self.anim_loop_active = true;
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
-            let keep_going = this.update(cx, |this, cx| {
-                let active = this.anim.step();
-                if active {
-                    cx.notify();
-                } else {
-                    this.anim_loop_active = false;
-                    cx.notify();
-                }
-                active
-            });
-            match keep_going {
-                Ok(true) => {}
-                _ => break,
+        // Only spawn a one-shot timer when waiting out the silent 0.5s tooltip delay.
+        // Active spring / dropdown / fade animations are driven directly by VSync in `render`.
+        if let Some(wait) = self.anim.tooltip_wait_remaining() {
+            if !self.anim_loop_active {
+                self.anim_loop_active = true;
+                let expected_id = self.anim.tooltip_id;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.anim_loop_active = false;
+                        if this.anim.tooltip_id == expected_id && expected_id.is_some() {
+                            cx.notify();
+                        } else if this.anim.tooltip_wait_remaining().is_some() {
+                            this.kick_anim(cx);
+                        }
+                    });
+                })
+                .detach();
             }
-        })
-        .detach();
+        }
     }
 
     pub fn set_tab(&mut self, tab: ActiveTab) {
@@ -144,12 +140,15 @@ impl Render for MangaRemakeApp {
         let target_sb = sidebar_tab_index(self.state.active_tab) as f32;
         if (self.anim.sidebar_tab.target - target_sb).abs() > 0.01 {
             self.anim.sidebar_tab.set_target(target_sb);
-            self.kick_anim(cx);
         }
         let target_st = settings_tab_index(self.state.settings_section) as f32;
         if (self.anim.settings_tab.target - target_st).abs() > 0.01 {
             self.anim.settings_tab.set_target(target_st);
-            self.kick_anim(cx);
+        }
+        if self.anim.needs_vsync_frame() {
+            if self.anim.step() {
+                _window.request_animation_frame();
+            }
         }
         let pal = palette_for(self.state.theme);
         let entity = cx.entity();
