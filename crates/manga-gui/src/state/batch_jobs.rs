@@ -1,0 +1,747 @@
+use super::*;
+
+impl AppState {
+    pub fn cancel_running_job(&mut self) {
+        self.cancel_active_job();
+    }
+
+    pub fn cancel_active_job(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        if matches!(
+            self.batch_lifecycle,
+            BatchLifecycleState::Queued
+                | BatchLifecycleState::Running
+                | BatchLifecycleState::Pausing
+                | BatchLifecycleState::Paused
+        ) {
+            if let Ok(next) = self
+                .batch_lifecycle
+                .transition(BatchLifecycleState::Cancelling)
+            {
+                self.batch_lifecycle = next;
+            }
+        }
+        self.status_message = "取消中（等待当前安全边界结束）...".to_string();
+    }
+
+    pub fn pause_batch_job(&mut self) {
+        if self.batch_lifecycle == BatchLifecycleState::Running {
+            self.pause_flag.store(true, Ordering::Relaxed);
+            if let Ok(next) = self
+                .batch_lifecycle
+                .transition(BatchLifecycleState::Pausing)
+            {
+                self.batch_lifecycle = next;
+                self.status_message = "暂停中（等待当前页完成）...".to_string();
+            }
+        }
+    }
+
+    pub fn resume_paused_job(&mut self) {
+        if self.batch_lifecycle == BatchLifecycleState::Paused {
+            self.pause_flag.store(false, Ordering::Relaxed);
+            if let Ok(next) = self
+                .batch_lifecycle
+                .transition(BatchLifecycleState::Running)
+            {
+                self.batch_lifecycle = next;
+                self.status_message = "已恢复运行...".to_string();
+            }
+        }
+    }
+
+    pub fn failed_page_count(&self) -> usize {
+        self.page_outcomes
+            .values()
+            .filter(|o| o.status == PageOutcomeStatus::Failed && o.retryable)
+            .count()
+    }
+
+    pub fn capability_unavailable_warnings(&self) -> Vec<String> {
+        unavailable_capability_warnings_with_registry(&self.config, &self.capabilities)
+    }
+
+    pub fn retry_failed_pages(&mut self, _no_mask: bool) {
+        if self.run_state.is_running {
+            return;
+        }
+        let Some(plan) = self.last_job_plan.clone() else {
+            self.error_message = Some("没有可重试的批次任务".to_string());
+            return;
+        };
+        let outcomes: Vec<PageOutcome> = self.page_outcomes.values().cloned().collect();
+        let failed_plans = select_failed_pages_for_retry(&plan, &outcomes);
+        if failed_plans.is_empty() {
+            self.status_message = "当前没有可重试的失败页".to_string();
+            return;
+        }
+        let mut row_map: Vec<(usize, PagePlan)> = Vec::new();
+        for fp in failed_plans {
+            let pid = fp.raw.page_id();
+            let row_idx = self
+                .match_items
+                .iter()
+                .position(|it| page_id_from_ref(&it.raw_page) == pid)
+                .unwrap_or(0);
+            row_map.push((row_idx, fp));
+        }
+        if plan.config_snapshot != self.render_config() {
+            self.error_message = Some("配置已变更，请恢复原批次配置或重新提交".into());
+            return;
+        }
+        let no_mask = row_map[0].1.no_mask;
+        self.spawn_batch_pages(row_map, no_mask, true);
+    }
+
+
+    pub fn run_batch_job(&mut self, no_mask: bool) {
+        if self.run_state.is_running {
+            return;
+        }
+        if !self.match_items.iter().any(|item| self.included(item)) {
+            self.error_message = Some("没有可合成的已匹配页面".to_string());
+            return;
+        }
+        if no_mask && matches!(self.effective_output(), OutputMode::DirectImage) {
+            let msg = "空白蒙版工程（no_mask）禁止直接导出普通图片（会导出纯底图），请改用原生 PSD 或分层包导出"
+                .to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
+        let mut active=self.config.clone();
+        active.matcher_model=MatcherModel::ResNet50;
+        if no_mask {active.segment_model=SegmentModel::ResNetUNet;active.enable_bubble_upscale=false;}
+        let blockers=unavailable_capability_warnings(&active);
+        if !blockers.is_empty() {
+            let msg = format!("已阻止批量导出：{}", blockers.join("；"));
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
+
+        let indexed_pages: Vec<(usize, PagePlan)> = self
+            .match_items
+            .iter()
+            .enumerate()
+            .filter_map(|(row_idx, item)| {
+                if !self.included(item) {
+                    return None;
+                }
+                item.match_page.as_ref().map(|m| {
+                    (
+                        row_idx,
+                        PagePlan {
+                            raw: PageRecord::from_page_ref(
+                                &item.raw_page,
+                                "raw",
+                                item.raw_page.path.clone(),
+                                item.raw_page.content_fingerprint.clone(),
+                            ),
+                            matched: Some(PageRecord::from_page_ref(
+                                m,
+                                "cand",
+                                m.path.clone(),
+                                m.content_fingerprint.clone(),
+                            )),
+                            decision: item.decision.clone(),
+                            no_mask,
+                        },
+                    )
+                })
+            })
+            .collect();
+        self.spawn_batch_pages(indexed_pages, no_mask, false);
+    }
+
+    fn spawn_batch_pages(
+        &mut self,
+        indexed_pages: Vec<(usize, PagePlan)>,
+        no_mask: bool,
+        is_retry: bool,
+    ) {
+        let page_plans: Vec<PagePlan> = indexed_pages.iter().map(|(_, p)| p.clone()).collect();
+        if page_plans.iter().any(|p| {
+            !p.raw.path.starts_with(&self.config.match_to_dir)
+                || p.raw
+                    .path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        }) {
+            self.error_message = Some("输入路径与当前目录不符，请重新匹配".into());
+            return;
+        }
+        let frozen_plan =
+            match self.freeze_job_plan(if is_retry { "retry" } else { "batch" }, page_plans) {
+                Ok(p) => p,
+                Err(msg) => {
+                    self.error_message = Some(msg.clone());
+                    self.status_message = format!("错误：{msg}");
+                    return;
+                }
+            };
+        let cfg_v2 = frozen_plan.config_snapshot.clone();
+        let cfg = cfg_v2.to_legacy();
+        let persisted_path = frozen_plan.output_root.join(".manga_batch_state.json");
+        let persisted_record_init = PersistedJobRecord::from_plan(&frozen_plan);
+        self.last_batch_persisted_path = Some(persisted_path.clone());
+        if !is_retry {
+            self.last_job_plan = Some(frozen_plan.clone());
+            self.page_outcomes.clear();
+            self.page_reports.clear();
+        }
+        self.save_settings();
+        self.error_message = None;
+        self.active_job_id = self.active_job_id.wrapping_add(1);
+        let job_id = self.active_job_id;
+        self.cancel_flag.store(false, Ordering::Relaxed);
+        self.pause_flag.store(false, Ordering::Relaxed);
+        if self.batch_lifecycle.is_terminal() {
+            if let Ok(idle) = self.batch_lifecycle.transition(BatchLifecycleState::Idle) {
+                self.batch_lifecycle = idle;
+            }
+        }
+        if let Ok(queued) = self.batch_lifecycle.transition(BatchLifecycleState::Queued) {
+            self.batch_lifecycle = queued;
+        }
+        if let Ok(running) = self
+            .batch_lifecycle
+            .transition(BatchLifecycleState::Running)
+        {
+            self.batch_lifecycle = running;
+        }
+        self.run_state = RunState {
+            is_running: true,
+            progress_done: 0,
+            progress_total: indexed_pages.len(),
+            current_name: String::new(),
+            elapsed_ms: 0,
+        };
+        self.status_message = if is_retry {
+            format!("正在仅重试 {} 个失败页...", indexed_pages.len())
+        } else if no_mask {
+            "正在执行贴图蒙版批量合成...".to_string()
+        } else {
+            "正在执行自动重置批量合成...".to_string()
+        };
+
+        let tx = self.event_tx.clone();
+        let cancel = self.cancel_flag.clone();
+        let pause = self.pause_flag.clone();
+        let session_manager = Arc::clone(&self.session_manager);
+        let capabilities = self.capabilities.clone();
+        let plan_for_worker = frozen_plan;
+
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut engine =
+                match capabilities.build_render_engine(&session_manager, &cfg_v2, no_mask, None) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::JobError {
+                            job_id: Some(job_id),
+                            preview_seq: None,
+                            message: format!("渲染引擎初始化失败: {e}"),
+                            fatal: is_fatal_batch_error(&e),
+                        });
+                        return;
+                    }
+                };
+            let ctx = RunContext::with_cancel(cancel.clone());
+            let total = indexed_pages.len();
+            let mut results = Vec::with_capacity(total);
+            let mut outcomes = Vec::with_capacity(total);
+            let mut persisted = persisted_record_init;
+            let weights = if no_mask {
+                Some("blank".to_string())
+            } else {
+                manga_core::adapters::resolve_model_path("bubble_unet.onnx", None)
+                    .and_then(|p| manga_core::split::compute_file_fingerprint(&p).ok())
+            };
+            let mut files=Vec::new();
+            if !matches!(cfg.align_mode,AlignMode::DirectResize) {files.extend(["xfeat_backbone.onnx","xfeat_backbone.onnx.data"]);}
+            if !no_mask {
+                if cfg.segment_model!=SegmentModel::ResNetUNet {files.push("ctd.onnx");}
+                if cfg.enable_bubble_upscale {files.push("mangajanai_x2.onnx");}
+                if cfg.koharu_layout {files.push("koharu.safetensors");if cfg.roma_refine {files.push("roma.pt");}}
+            }
+            let optional_weights:Vec<_>=files.into_iter().map(|name|(name,
+                manga_core::adapters::resolve_model_path(name,None).and_then(|p|manga_core::split::compute_file_fingerprint(&p).ok()))).collect();
+            persisted.config_fingerprint = format!("v6:{cfg_v2:?}:{weights:?}:{optional_weights:?}");
+            if let Ok(Some(old)) =
+                manga_core::application::load_persisted_job_record(&persisted_path)
+            {
+                if old.config_fingerprint == persisted.config_fingerprint
+                    && old.algorithm_signature == persisted.algorithm_signature
+                    && weights.is_some()
+                {
+                    persisted.pages = old.pages;
+                }
+            }
+            let mut has_failed = false;
+            let exporter = manga_core::bootstrap::output_exporter(&cfg);
+            let ext = match cfg.output_format {
+                OutputFormat::Png => "png",
+                OutputFormat::Jpg => "jpg",
+                OutputFormat::Webp => "webp",
+            };
+
+            // Rendezvous channel: at most one additional page can be decoded while rendering.
+            let (sender, receiver) = flume::bounded(0);
+            let decode_ctx = RunContext::with_cancel(cancel.clone());
+            let queue = indexed_pages.clone();
+            let prior = persisted.clone();
+            let root = plan_for_worker.output_root.clone();
+            let stop = cancel.clone();
+            let paused = pause.clone();
+            std::thread::spawn(move || {
+                use manga_core::application::checkpoint::{reusable, verify_sources};
+                for (_, page) in queue {
+                    while paused.load(Ordering::Relaxed)
+                        && !stop.load(Ordering::Relaxed)
+                        && !sender.is_disconnected()
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    if stop.load(Ordering::Relaxed) || sender.is_disconnected() {
+                        break;
+                    }
+                    let decoded = verify_sources(&page).and_then(|_| {
+                        if prior.pages.iter().any(|e| reusable(&page, &root, e)) {
+                            return Ok(None);
+                        }
+                        manga_core::application::render::decode_pair(&page, &decode_ctx).map(Some)
+                    });
+                    if sender.send(decoded).is_err() {
+                        break;
+                    }
+                }
+            });
+            for (idx, (row_idx, page_plan)) in indexed_pages.iter().enumerate() {
+                while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(WorkerEvent::BatchCancelled {
+                        job_id,
+                        elapsed_ms: start.elapsed().as_millis(),
+                    });
+                    return;
+                }
+                let page_id = page_plan.raw.page_id();
+                let page_start = Instant::now();
+                let decoded = match receiver.recv() {
+                    Ok(d) => d,
+                    Err(_) if cancel.load(Ordering::Relaxed) => {
+                        let _ = tx.send(WorkerEvent::BatchCancelled {
+                            job_id,
+                            elapsed_ms: start.elapsed().as_millis(),
+                        });
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = tx.send(WorkerEvent::JobError {
+                            job_id: Some(job_id),
+                            preview_seq: None,
+                            message: "解码线程异常退出".into(),
+                            fatal: true,
+                        });
+                        return;
+                    }
+                };
+                let pair = match decoded {
+                    Ok(None) => {
+                        let entry = persisted
+                            .pages
+                            .iter()
+                            .find(|e| e.page_id == page_id)
+                            .expect("verified checkpoint");
+                        let mut outcome = entry.outcome.clone();
+                        let reports:Vec<StageReport> = entry.reports_json.as_deref()
+                            .and_then(|json|serde_json::from_str(json).ok()).unwrap_or_default();
+                        if reports.is_empty() && outcome.message.as_deref().is_some_and(|msg|msg.split("; ").any(warning_requires_review)) {
+                            outcome.status=PageOutcomeStatus::NeedsReview;
+                        }
+                        results.push(PageResult {
+                            display_name: page_plan.raw.display_name.clone(),
+                            output_path: entry.output_paths[0].clone(),
+                            elapsed_ms: 0,
+                            warning: Some("断点校验通过，已复用".into()),
+                        });
+                        outcomes.push(outcome.clone());
+                        let _ = tx.send(WorkerEvent::BatchPageFinished {
+                            job_id,
+                            row_idx: *row_idx,
+                            outcome,
+                            reports,
+                        });
+                        let _ = tx.send(WorkerEvent::BatchProgress {
+                            job_id,
+                            progress: BatchProgress {
+                                done: idx + 1,
+                                total,
+                                current_name: page_plan.raw.display_name.clone(),
+                                elapsed_ms: start.elapsed().as_millis(),
+                            },
+                        });
+                        continue;
+                    }
+                    Ok(Some(pair)) => Ok(pair),
+                    Err(e) => Err(e),
+                };
+                let layers = match pair.and_then(|(base, top)| {
+                    engine.render_page(&base, &top, page_plan, &cfg_v2, &ctx)
+                }) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let elapsed_ms = page_start.elapsed().as_millis();
+                        if e.code == ErrorCode::Cancelled {
+                            let _ = tx.send(WorkerEvent::BatchCancelled {
+                                job_id,
+                                elapsed_ms: start.elapsed().as_millis(),
+                            });
+                            return;
+                        }
+                        let fatal = is_fatal_batch_error(&e);
+                        let outcome = PageOutcome {
+                            page_id: page_id.clone(),
+                            status: PageOutcomeStatus::Failed,
+                            output_paths: Vec::new(),
+                            error_code: Some(e.code),
+                            message: Some(e.message.clone()),
+                            retryable: !fatal,
+                            elapsed_ms,
+                        };
+                        persisted.upsert_page(PersistedPageEntry {
+                            reports_json: None,
+                            page_id,
+                            input_fingerprint: resolve_page_input_fingerprint(
+                                &plan_for_worker,
+                                page_plan,
+                            ),
+                            outcome: outcome.clone(),
+                            output_paths: Vec::new(),
+                        });
+                        if let Err(err) = save_persisted_job_record(&persisted_path, &persisted) {
+                            let _ = tx.send(WorkerEvent::JobError {
+                                job_id: Some(job_id),
+                                preview_seq: None,
+                                message: err.to_string(),
+                                fatal: true,
+                            });
+                            return;
+                        }
+                        outcomes.push(outcome.clone());
+                        let _ = tx.send(WorkerEvent::BatchPageFinished {
+                            job_id,
+                            row_idx: *row_idx,
+                            outcome,
+                            reports: Vec::new(),
+                        });
+                        has_failed = true;
+                        if fatal {
+                            let _ = tx.send(WorkerEvent::JobError {
+                                job_id: Some(job_id),
+                                preview_seq: None,
+                                message: format!("整批致命错误，已停批: {e}"),
+                                fatal: true,
+                            });
+                            return;
+                        }
+                        let _ = tx.send(WorkerEvent::BatchProgress {
+                            job_id,
+                            progress: BatchProgress {
+                                done: idx + 1,
+                                total,
+                                current_name: page_plan.raw.display_name.clone(),
+                                elapsed_ms: start.elapsed().as_millis(),
+                            },
+                        });
+                        continue;
+                    }
+                };
+                let warnings: Vec<String> = layers
+                    .reports
+                    .iter()
+                    .flat_map(|r| r.warning_codes.iter().cloned())
+                    .collect();
+                let warning = if warnings.is_empty() {
+                    None
+                } else {
+                    Some(warnings.join("; "))
+                };
+
+                let display_name = &page_plan.raw.display_name;
+                let target = OutputPlan {
+                    page_id: page_id.clone(),
+                    output_root: plan_for_worker.output_root.clone(),
+                    relative_path: page_plan
+                        .raw
+                        .path
+                        .strip_prefix(&cfg.match_to_dir)
+                        .expect("validated input root")
+                        .to_owned(),
+                    format_ext: ext.into(),
+                    jpeg_quality: cfg.jpeg_quality,
+                    conflict_policy: ConflictPolicy::FailOnConflict,
+                };
+                let export_res = exporter
+                    .export(&layers, &target, &ctx)
+                    .map_err(|err| err.to_string())
+                    .and_then(|manifest| {
+                        manifest
+                            .written_files
+                            .first()
+                            .cloned()
+                            .map(|first| (first, manifest.written_files))
+                            .ok_or_else(|| "导出器未返回任何文件".to_string())
+                    });
+                match export_res {
+                    Ok((output_path, files)) => {
+                        if matches!(cfg.output_mode, OutputMode::DirectImage) {
+                            let raw_ref = PageRef {
+                                path: page_plan.raw.path.clone(),
+                                region: page_plan.raw.region,
+                                display_name: page_plan.raw.display_name.clone(),
+                                source_root_id: page_plan.raw.source_root_id.clone(),
+                                relative_path: target.relative_path.clone(),
+                                content_fingerprint: page_plan.raw.content_fingerprint.clone(),
+                            };
+                            let mrp_path = project_path_for_page(&cfg.match_to_dir, &raw_ref);
+                            let (w, h) = layers.base.dimensions();
+                            let mask_for_mrp = layers
+                                .mask
+                                .clone()
+                                .unwrap_or_else(|| GrayImage::from_pixel(w, h, Luma([0])));
+                            let meta = ProjectMeta {
+                                version: 1,
+                                raw_path: page_plan.raw.path.clone(),
+                                raw_region: page_plan.raw.region,
+                                top_path: page_plan.matched.as_ref().map(|m| m.path.clone()),
+                                width: w,
+                                height: h,
+                                saved_png_path: Some(output_path.clone()),
+                                edited: false,
+                            };
+                            let _ = save_lightweight_project(
+                                &mrp_path,
+                                &meta,
+                                &layers.top,
+                                &mask_for_mrp,
+                                layers.review_text.as_ref(),
+                            );
+                        }
+                        let elapsed_ms = page_start.elapsed().as_millis();
+                        let outcome = PageOutcome {
+                            page_id: page_id.clone(),
+                            status: if layers.reports.iter().any(|r|r.warning_codes.iter().any(|w|warning_requires_review(w)) ||
+                                r.alignment_metrics.as_ref().is_some_and(|m|m.quality_grade!=AlignmentQualityGrade::Good)) {
+                                PageOutcomeStatus::NeedsReview
+                            } else { PageOutcomeStatus::Succeeded },
+                            output_paths: files.clone(),
+                            error_code: None,
+                            message: warning.clone(),
+                            retryable: false,
+                            elapsed_ms,
+                        };
+                        persisted.upsert_page(PersistedPageEntry {
+                            reports_json: serde_json::to_string(&layers.reports).ok(),
+                            page_id,
+                            input_fingerprint: manga_core::application::checkpoint::receipt(
+                                page_plan,
+                                &plan_for_worker.output_root,
+                                &files,
+                            ),
+                            outcome: outcome.clone(),
+                            output_paths: files.clone(),
+                        });
+                        if let Err(err) = save_persisted_job_record(&persisted_path, &persisted) {
+                            let _ = tx.send(WorkerEvent::JobError {
+                                job_id: Some(job_id),
+                                preview_seq: None,
+                                message: err.to_string(),
+                                fatal: true,
+                            });
+                            return;
+                        }
+                        outcomes.push(outcome.clone());
+                        results.push(PageResult {
+                            display_name: display_name.clone(),
+                            output_path,
+                            elapsed_ms,
+                            warning,
+                        });
+                        let _ = tx.send(WorkerEvent::BatchPageFinished {
+                            job_id,
+                            row_idx: *row_idx,
+                            outcome,
+                            reports: layers.reports,
+                        });
+                        let _ = tx.send(WorkerEvent::BatchProgress {
+                            job_id,
+                            progress: BatchProgress {
+                                done: idx + 1,
+                                total,
+                                current_name: display_name.clone(),
+                                elapsed_ms: start.elapsed().as_millis(),
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        let elapsed_ms = page_start.elapsed().as_millis();
+                        let outcome = PageOutcome {
+                            page_id: page_id.clone(),
+                            status: PageOutcomeStatus::Failed,
+                            output_paths: Vec::new(),
+                            error_code: Some(ErrorCode::Io),
+                            message: Some(e.clone()),
+                            retryable: true,
+                            elapsed_ms,
+                        };
+                        persisted.upsert_page(PersistedPageEntry {
+                            reports_json: None,
+                            page_id,
+                            input_fingerprint: resolve_page_input_fingerprint(
+                                &plan_for_worker,
+                                page_plan,
+                            ),
+                            outcome: outcome.clone(),
+                            output_paths: Vec::new(),
+                        });
+                        if let Err(err) = save_persisted_job_record(&persisted_path, &persisted) {
+                            let _ = tx.send(WorkerEvent::JobError {
+                                job_id: Some(job_id),
+                                preview_seq: None,
+                                message: err.to_string(),
+                                fatal: true,
+                            });
+                            return;
+                        }
+                        outcomes.push(outcome.clone());
+                        has_failed = true;
+                        let _ = tx.send(WorkerEvent::BatchPageFinished {
+                            job_id,
+                            row_idx: *row_idx,
+                            outcome,
+                            reports: layers.reports,
+                        });
+                        let _ = tx.send(WorkerEvent::BatchProgress {
+                            job_id,
+                            progress: BatchProgress {
+                                done: idx + 1,
+                                total,
+                                current_name: display_name.clone(),
+                                elapsed_ms: start.elapsed().as_millis(),
+                            },
+                        });
+                    }
+                }
+            }
+            let final_state = if has_failed {
+                BatchLifecycleState::PartialFailed
+            } else {
+                BatchLifecycleState::Completed
+            };
+            let _ = tx.send(WorkerEvent::BatchFinished {
+                job_id,
+                results,
+                outcomes,
+                final_state,
+                elapsed_ms: start.elapsed().as_millis(),
+            });
+        });
+    }
+
+    pub fn rename_included(&self, item: &MatchItem) -> bool {
+        !self.excluded(item)
+            && (item.match_page.is_some() || (self.config.rename_copy && !item.is_locked()))
+    }
+
+    pub fn run_rename_job(&mut self) {
+        if self.run_state.is_running {
+            return;
+        }
+        let items: Vec<RenameItem> = self
+            .match_items
+            .iter()
+            .filter(|item| self.rename_included(item))
+            .map(|item| RenameItem {
+                raw: item.raw_page.clone(),
+                matched: item.match_page.clone(),
+            })
+            .collect();
+
+        if items.is_empty() {
+            self.error_message = Some("没有可重命名的页面记录".to_string());
+            return;
+        }
+        let keep_unmatched = self.config.rename_copy;
+        self.last_rename_report = None;
+        self.save_settings();
+        self.error_message = None;
+        self.run_state = RunState {
+            is_running: true,
+            progress_done: 0,
+            progress_total: items.len(),
+            current_name: "重命名整理".to_string(),
+            elapsed_ms: 0,
+        };
+        let raw_dir = self.config.match_to_dir.clone();
+        let top_dir = self.config.match_from_dir.clone();
+        let custom_output_dir = self.rename_output_dir.clone();
+        if let Some(ref custom_dir) = custom_output_dir {
+            let norm = |p: &Path| {
+                p.canonicalize()
+                    .unwrap_or_else(|_| p.to_path_buf())
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+            };
+            let target_key = norm(custom_dir);
+            if target_key == norm(&raw_dir) || target_key == norm(&top_dir) {
+                let msg = "命名输出文件夹不能与底图或上层图目录相同，请选择另一个文件夹".to_string();
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+                self.run_state.is_running = false;
+                return;
+            }
+        }
+        let tx = self.event_tx.clone();
+
+        std::thread::spawn(move || {
+            let output_root = match custom_output_dir {
+                Some(dir) => match std::fs::create_dir_all(&dir) {
+                    Ok(()) => dir,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(format!(
+                            "无法创建命名输出目录：{e}"
+                        )));
+                        return;
+                    }
+                },
+                None => match reserve_rename_dir(&raw_dir) {
+                    Ok(dir) => dir,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(format!(
+                            "无法创建命名输出目录：{e}"
+                        )));
+                        return;
+                    }
+                },
+            };
+            match execute_rename_pages(
+                &items,
+                &output_root,
+                keep_unmatched,
+                ConflictPolicy::FailOnConflict,
+            ) {
+                Ok(report) => {
+                    let _ = tx.send(WorkerEvent::RenameFinished(report));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::Error(format!("重命名失败: {e}")));
+                }
+            }
+        });
+    }
+
+}

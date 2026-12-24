@@ -1,0 +1,361 @@
+use super::*;
+
+impl AppState {
+    pub fn poll_events(&mut self) -> bool {
+        self.poll_channels()
+    }
+
+    pub fn poll_channels(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(ev) = self.event_rx.try_recv() {
+            match ev {
+                WorkerEvent::FolderPicked { raw, result } => {
+                    self.folder_pending = false;
+                    changed = true;
+                    match result {
+                        Ok(Some(folder)) if !self.run_state.is_running => {
+                            self.change_folder(folder, raw);
+                            self.save_settings();
+                            if self.active_tab == ActiveTab::Editor {
+                                self.ensure_editor_queue_from_folders();
+                                if let Some(row) = self.editable_rows().first().copied() {
+                                    self.selected_row = Some(row);
+                                    self.run_preview_job(row, false);
+                                }
+                            }
+                        }
+                        Ok(Some(_)) => self.error_message = Some("任务进行中，未更改目录".into()),
+                        Ok(None) => (),
+                        Err(e) => self.error_message = Some(e),
+                    }
+                }
+                WorkerEvent::RenameOutputFolderPicked(result) => {
+                    self.folder_pending = false;
+                    changed = true;
+                    match result {
+                        Ok(Some(folder)) if !self.run_state.is_running => {
+                            self.rename_output_dir = Some(folder.clone());
+                            self.error_message = None;
+                            self.status_message =
+                                format!("已设置命名输出文件夹：{}", folder.display());
+                        }
+                        Ok(_) => {}
+                        Err(msg) => {
+                            self.error_message = Some(msg.clone());
+                            self.status_message = format!("错误：{msg}");
+                        }
+                    }
+                }
+                WorkerEvent::EnvHealthChecked(result) => {
+                    if !self.run_state.is_running && self.error_message.is_none() {
+                        changed = true;
+                        match result {
+                            Ok(_) => {
+                                if self.status_message.starts_with("就绪") {
+                                    self.status_message =
+                                        "环境就绪 · Koharu + RoMa 可用".to_string();
+                                }
+                            }
+                            Err(msg) => {
+                                self.error_message = Some(format!("环境体检未通过：{msg}"));
+                                self.status_message = format!("环境缺失：{msg}");
+                            }
+                        }
+                    }
+                }
+                WorkerEvent::MatchProgress(prog) => {
+                    changed = true;
+                    self.run_state.progress_done = prog.done;
+                    self.run_state.progress_total = prog.total;
+                    self.run_state.current_name = prog.stage;
+                }
+                WorkerEvent::MatchFinished {
+                    raw_pages,
+                    candidate_pages,
+                    items,
+                    raw_embeddings,
+                    cand_embeddings,
+                    similarity_matrix,
+                    cache_hits,
+                    cache_total,
+                    elapsed_ms,
+                } => {
+                    changed = true;
+                    self.raw_pages = raw_pages;
+                    self.candidate_pages = candidate_pages;
+                    self.cached_raw_embeddings = Some(raw_embeddings);
+                    self.cached_cand_embeddings = Some(cand_embeddings);
+                    self.cached_similarity_matrix = Some(similarity_matrix);
+                    let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
+                    self.reset_batch_history();
+                    self.selected_candidate = None;
+                    self.match_items = items;
+                    self.match_stats = MatchStats::from_items(&self.match_items);
+                    self.selected_row = if self.match_items.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    self.run_state.is_running = false;
+                    self.run_state.elapsed_ms = elapsed_ms;
+                    self.status_message = format!(
+                        "匹配完成：{matched_cnt}/{} 页（自动 {} · 待复核 {} · 人工 {} · 缓存命中 {cache_hits}/{cache_total} · 耗时 {elapsed_ms} ms）",
+                        self.match_items.len(),
+                        self.match_stats.auto_accepted_count,
+                        self.match_stats.needs_review_count,
+                        self.match_stats.manual_count,
+                    );
+                }
+                WorkerEvent::BatchProgress { job_id, progress } => {
+                    if job_id != self.active_job_id {
+                        continue;
+                    }
+                    changed = true;
+                    self.run_state.progress_done = progress.done;
+                    self.run_state.progress_total = progress.total;
+                    self.run_state.current_name = progress.current_name;
+                    self.run_state.elapsed_ms = progress.elapsed_ms;
+                }
+                WorkerEvent::BatchPageFinished {
+                    job_id,
+                    row_idx,
+                    outcome,
+                    reports,
+                } => {
+                    if job_id != self.active_job_id {
+                        continue;
+                    }
+                    changed = true;
+                    self.page_outcomes.insert(row_idx, outcome);
+                    if !reports.is_empty() {
+                        self.page_reports.insert(row_idx, reports);
+                    }
+                }
+                WorkerEvent::BatchCancelled { job_id, elapsed_ms } => {
+                    if job_id != self.active_job_id {
+                        continue;
+                    }
+                    changed = true;
+                    if self.batch_lifecycle != BatchLifecycleState::Cancelling {
+                        if let Ok(c) = self
+                            .batch_lifecycle
+                            .transition(BatchLifecycleState::Cancelling)
+                        {
+                            self.batch_lifecycle = c;
+                        }
+                    }
+                    if let Ok(done) = self
+                        .batch_lifecycle
+                        .transition(BatchLifecycleState::Cancelled)
+                    {
+                        self.batch_lifecycle = done;
+                    }
+                    self.run_state.is_running = false;
+                    self.run_state.elapsed_ms = elapsed_ms;
+                    self.status_message = format!("任务已在安全边界取消（耗时 {elapsed_ms} ms）");
+                }
+                WorkerEvent::BatchFinished {
+                    job_id,
+                    results,
+                    outcomes,
+                    final_state,
+                    elapsed_ms,
+                } => {
+                    if job_id != self.active_job_id {
+                        continue;
+                    }
+                    changed = true;
+                    let count = results.len();
+                    let failed_cnt = outcomes
+                        .iter()
+                        .filter(|o| o.status == PageOutcomeStatus::Failed)
+                        .count();
+                    let empty = outcomes
+                        .iter()
+                        .filter(|o| o.message.as_deref().unwrap_or("").contains("自动蒙版为空"))
+                        .count();
+                    self.last_results = results;
+                    self.run_state.is_running = false;
+                    self.run_state.elapsed_ms = elapsed_ms;
+                    if let Ok(next) = self.batch_lifecycle.transition(final_state) {
+                        self.batch_lifecycle = next;
+                    } else {
+                        self.batch_lifecycle = final_state;
+                    }
+                    self.status_message = if failed_cnt > 0 {
+                        format!(
+                            "批量部分失败：成功 {count} 页 · 失败 {failed_cnt} 页（耗时 {elapsed_ms} ms）"
+                        )
+                    } else {
+                        format!("批量合成完成：{count} 页（总耗时 {elapsed_ms} ms）")
+                    };
+                    if empty > 0 {
+                        self.status_message
+                            .push_str(&format!(" · {empty} 页自动蒙版为空，保留底图，请复核"));
+                    }
+                }
+                WorkerEvent::PreviewFinished { seq, data } => {
+                    if seq != self.preview_seq {
+                        continue;
+                    }
+                    changed = true;
+                    self.run_state.is_running = false;
+                    self.run_state.elapsed_ms = data.elapsed_ms;
+                    self.status_message =
+                        format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
+                    self.preview = Some(data);
+                    self.preview_open = true;
+                }
+                WorkerEvent::RenameFinished(report) => {
+                    changed = true;
+                    self.run_state.is_running = false;
+                    self.run_state.progress_done = report.copied_count;
+                    self.last_rename_report = Some(report.clone());
+                    self.status_message = format!(
+                        "重命名完成：已复制 {} 个文件至 {}",
+                        report.copied_count,
+                        report.output_dir.display()
+                    );
+                }
+                WorkerEvent::JobError {
+                    job_id,
+                    preview_seq,
+                    message,
+                    fatal,
+                } => {
+                    if let Some(id) = job_id {
+                        if id != self.active_job_id {
+                            continue;
+                        }
+                    }
+                    if let Some(seq) = preview_seq {
+                        if seq != self.preview_seq {
+                            continue;
+                        }
+                    }
+                    changed = true;
+                    self.run_state.is_running = false;
+                    if fatal || job_id.is_some() {
+                        if let Ok(next) =
+                            self.batch_lifecycle.transition(BatchLifecycleState::Failed)
+                        {
+                            self.batch_lifecycle = next;
+                        }
+                    }
+                    self.error_message = Some(message.clone());
+                    self.status_message = format!("错误：{message}");
+                }
+                WorkerEvent::Error(msg) => {
+                    changed = true;
+                    self.run_state.is_running = false;
+                    self.error_message = Some(msg.clone());
+                    self.status_message = format!("错误：{msg}");
+                }
+            }
+        }
+        changed
+    }
+
+    pub(super) fn change_folder(&mut self, folder: PathBuf, raw: bool) {
+        if self.run_state.is_running {
+            return;
+        }
+        let slot = if raw {
+            &mut self.config.match_to_dir
+        } else {
+            &mut self.config.match_from_dir
+        };
+        if *slot == folder {
+            return;
+        }
+        *slot = folder;
+        self.raw_pages.clear();
+        self.candidate_pages.clear();
+        self.excluded.clear();
+        self.match_items.clear();
+        self.cached_raw_embeddings = None;
+        self.cached_cand_embeddings = None;
+        self.cached_similarity_matrix = None;
+        self.match_stats = MatchStats::default();
+        self.preview = None;
+        self.preview_open = false;
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        self.selected_row = None;
+        self.selected_candidate = None;
+        self.reset_batch_history();
+        self.status_message = "目录已变更，请重新匹配".into();
+    }
+
+    pub(super) fn reset_batch_history(&mut self) {
+        self.last_job_plan = None;
+        self.last_batch_persisted_path = None;
+        self.last_results.clear();
+        self.page_reports.clear();
+        self.page_outcomes.clear();
+    }
+
+    // A modal Shell dialog pumps Windows messages. Never run it inside a GPUI entity update.
+    pub(super) fn request_folder(
+        &mut self,
+        raw: bool,
+        pick: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
+        if self.folder_pending || self.run_state.is_running {
+            return;
+        }
+        self.folder_pending = true;
+        let tx = self.event_tx.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("folder-picker".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick))
+                    .map_err(|_| "无法打开文件夹选择器，请重试".to_owned());
+                let _ = tx.send(WorkerEvent::FolderPicked { raw, result });
+            })
+        {
+            self.folder_pending = false;
+            self.error_message = Some(format!("无法启动目录选择器: {err}"));
+        }
+    }
+
+    pub fn pick_folder_for_raw(&mut self) {
+        self.request_folder(true, || {
+            rfd::FileDialog::new()
+                .set_title("选择底图文件夹")
+                .pick_folder()
+        });
+    }
+
+    pub fn pick_folder_for_top(&mut self) {
+        self.request_folder(false, || {
+            rfd::FileDialog::new()
+                .set_title("选择汉化图文件夹")
+                .pick_folder()
+        });
+    }
+
+    pub fn pick_folder_for_rename_output(&mut self) {
+        if self.run_state.is_running || self.folder_pending {
+            return;
+        }
+        self.folder_pending = true;
+        self.error_message = None;
+        let tx = self.event_tx.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("folder-picker-rename".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rfd::FileDialog::new()
+                        .set_title("选择命名输出文件夹")
+                        .pick_folder()
+                }))
+                .map_err(|_| "无法打开文件夹选择器，请重试".to_owned());
+                let _ = tx.send(WorkerEvent::RenameOutputFolderPicked(result));
+            })
+        {
+            self.folder_pending = false;
+            self.error_message = Some(format!("无法启动目录选择器: {err}"));
+        }
+    }
+
+}
