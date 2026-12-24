@@ -1686,6 +1686,42 @@ impl AppState {
         self.run_preview_job(row_idx, self.blank_patch());
     }
 
+    pub fn ensure_editor_queue_from_folders(&mut self) {
+        if !self.match_items.is_empty() {
+            return;
+        }
+        if !self.config.match_to_dir.is_dir() || !self.config.match_from_dir.is_dir() {
+            return;
+        }
+        let Ok(raw_pages) =
+            scan_pages(&self.config.match_to_dir, self.config.match_from_son, true)
+        else {
+            return;
+        };
+        let Ok(candidate_pages) =
+            scan_pages(&self.config.match_from_dir, self.config.match_from_son, true)
+        else {
+            return;
+        };
+        if raw_pages.is_empty() || candidate_pages.is_empty() {
+            return;
+        }
+        // Prefer exact filename-stem matching (ignoring extension); fall back to page order
+        // only when no filenames match so users can open Editor directly from any two folders.
+        let by_name = match_by_name(&raw_pages, &candidate_pages).ok();
+        let use_items = match by_name {
+            Some(items) if items.iter().any(|i| i.match_page.is_some()) => Some(items),
+            _ => match_by_order(&raw_pages, &candidate_pages).ok(),
+        };
+        if let Some(items) = use_items {
+            self.raw_pages = raw_pages;
+            self.candidate_pages = candidate_pages;
+            self.match_items = items;
+            self.match_stats = MatchStats::from_items(&self.match_items);
+            self.selected_row = self.editable_rows().first().copied();
+        }
+    }
+
     pub fn switch_tab(&mut self, tab: ActiveTab) {
         if self.active_tab == ActiveTab::Editor && tab != ActiveTab::Editor {
             // Release warm render worker when leaving Editor so GPU VRAM/RAM is freed.
@@ -1696,6 +1732,7 @@ impl AppState {
         self.active_tab = tab;
         self.drawer_open = false;
         if tab == ActiveTab::Editor && !self.run_state.is_running {
+            self.ensure_editor_queue_from_folders();
             let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();
             if need_load {
                 let rows = self.editable_rows();
@@ -2559,6 +2596,13 @@ impl AppState {
                         Ok(Some(folder)) if !self.run_state.is_running => {
                             self.change_folder(folder, raw);
                             self.save_settings();
+                            if self.active_tab == ActiveTab::Editor {
+                                self.ensure_editor_queue_from_folders();
+                                if let Some(row) = self.editable_rows().first().copied() {
+                                    self.selected_row = Some(row);
+                                    self.run_preview_job(row, false);
+                                }
+                            }
                         }
                         Ok(Some(_)) => self.error_message = Some("任务进行中，未更改目录".into()),
                         Ok(None) => (),

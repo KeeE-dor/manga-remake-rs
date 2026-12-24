@@ -210,57 +210,6 @@ pub fn render_sidebar(
                         cx.notify();
                     });
                 })
-        })
-        .child({
-            let ent = entity.clone();
-            let gpu = state.config.use_gpu_directml;
-            div()
-                .px(px(8.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .bg(rgb(pal.bg_hover))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(if gpu {
-                                    rgb(pal.accent)
-                                } else {
-                                    rgb(pal.text_subtle)
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(pal.text_main))
-                                .child(if gpu { "DirectML" } else { "CPU" }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(pal.text_muted))
-                        .child("切换"),
-                )
-                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                    let _ = ent.update(cx, |this, cx| {
-                        this.state.config.use_gpu_directml = !this.state.config.use_gpu_directml;
-                        this.save_config();
-                        cx.notify();
-                    });
-                })
         });
 
     div()

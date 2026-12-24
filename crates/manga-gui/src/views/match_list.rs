@@ -803,73 +803,27 @@ pub fn render_match_list(
             div()
                 .text_xs()
                 .text_color(rgb(pal.text_muted))
-                .child("选择底图与上层图目录后开始匹配，或使用右侧抽屉调整参数"),
+                .child("在左下角选择底图与汉化文件夹后，点击下方开始匹配"),
         )
-        .child(
+        .child({
+            let ent = entity;
             div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .child({
-                    let ent = entity.clone();
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .border_1()
-                        .border_color(rgb(pal.border))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
-                        .child("选择底图文件夹")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            let _ = ent.update(cx, |this, cx| {
-                                this.state.pick_folder_for_raw();
-                                cx.notify();
-                            });
-                        })
+                .px(px(18.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .bg(rgb(pal.accent))
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(pal.accent_text))
+                .child("开始匹配")
+                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                    let _ = ent.update(cx, |this, cx| {
+                        this.state.run_match_job();
+                        cx.notify();
+                    });
                 })
-                .child({
-                    let ent = entity.clone();
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .border_1()
-                        .border_color(rgb(pal.border))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
-                        .child("选择上层图文件夹")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            let _ = ent.update(cx, |this, cx| {
-                                this.state.pick_folder_for_top();
-                                cx.notify();
-                            });
-                        })
-                })
-                .child({
-                    let ent = entity;
-                    div()
-                        .px(px(14.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.accent))
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal.accent_text))
-                        .child("开始匹配")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            let _ = ent.update(cx, |this, cx| {
-                                this.state.run_match_job();
-                                cx.notify();
-                            });
-                        })
-                }),
-        )
+        })
         .into_any_element();
 
     let empty_card = if !state.match_items.is_empty() && list.is_none() {
