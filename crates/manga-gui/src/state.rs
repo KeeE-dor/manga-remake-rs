@@ -289,6 +289,7 @@ pub struct AppState {
     pub hardness_slider_dragging: bool,
     pub editor_auto_save_on_switch: bool,
     pub settings_section: SettingsSection,
+    pub open_settings_dropdown: Option<&'static str>,
     pub editor_saved_rows: HashSet<usize>,
     pub editor_last_saved_path: Option<PathBuf>,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
@@ -364,6 +365,7 @@ impl AppState {
             hardness_slider_dragging: false,
             editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
+            open_settings_dropdown: None,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
             editor_worker_tx: None,
@@ -1770,6 +1772,7 @@ impl AppState {
         }
         self.active_tab = tab;
         self.drawer_open = false;
+        self.open_settings_dropdown = None;
         if tab == ActiveTab::Editor && !self.run_state.is_running {
             self.ensure_editor_queue_from_folders();
             let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();
@@ -3908,6 +3911,7 @@ mod tests {
             hardness_slider_dragging: false,
             editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
+            open_settings_dropdown: None,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
             editor_worker_tx: None,
