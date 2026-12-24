@@ -1,0 +1,99 @@
+# manga-remaker-ui (Rust) 发布说明与迁移指南
+
+版本阶段：T12（基础离线版发布与旧版迁移）  
+更新日期：2026-12-23  
+独立启动入口：`start-rust.bat`（旧版 Python 入口 `..\start.bat` 原样保留）
+
+## 2026-12-24 高清直覆
+
+- 在重制或贴图的「对齐与分割」中打开「Koharu 高清直覆」，可选「RoMa V2 分镜校准」。原有配置默认关闭新模式。贴图时选择「导出预涂 PSD」。
+- 高清模式用二值蒙版选择高清原图或对齐后的汉化图像素。跳过擦除、校色、超分、羽化与泊松融合。分镜校准只接受能降低局部误差的位移。
+- 高清预涂 PSD 固定导出五层结构（从顶到底）：`异常标记`（默认隐藏）、`检测参考`（默认隐藏）、`汉化覆盖层`（可见，含可编辑蒙版）、`汉化覆盖蒙版`（可见，`opacity=0`）、`高清原图`（可见）。`异常标记` 表示可能漏贴的高反差区域，需要人工检查。
+- 高级功能依赖本机 Python 环境（解析优先级：`MANGA_LAYOUT_PYTHON` → 程序目录 `python/` 或 `venv/` → `CONDA_PREFIX` → `PATH`）。启动推理子进程前会自动执行依赖预检（`torch`、`rfdetr`、`safetensors`、`cv2`），若缺失会直接给出中文提示；换机时请设置 `MANGA_LAYOUT_PYTHON` 指向已安装所需依赖的解释器。依赖与许可见 scripts/vision 目录。首次推理需加载权重，请等待进度更新。无需运行 Koharu.exe。
+- 命名重复导出时创建带序号的新目录，保留旧导出。
+
+## 2026-12-23 集成修复
+
+- 点击底图行的手动配对或换图，在右侧图库选择汉化图。空闲图点击即配对，已占用图需要确认交换或转移。
+
+- 新配置使用 Resize。旧配置若提示 Homography 或 TPS 不可用，请在参数中切换至 Resize。
+- 有配对即默认保留，按序和低分配对只提示复核。排除可恢复，解除配对会移除关联。切换目录会清空当前配对。
+- 批量输出按原始章节放入底图根下的 remake_output、remake_layers 或 remake_psd。重提相同批次可复用通过指纹校验的成功页。修改过的同名成品会报冲突，请保留或另存后再处理。重启后需重新匹配并提交同一配置。
+- 预览支持左右对比、缩放、滚动和蒙版叠加。预读上限为下一对图片，推理和写盘仍按页顺序执行。
+- Photoshop 脚本已更新，尚未实机验收。请先用副本验证。XFeat、GPU 加速未验证。
+
+## 1. 能力状态声明
+
+### 已完成代码实现与离线验证的基础能力
+
+以下能力已通过模块化架构重构、编译校验与离线测试（详见 `docs/PROGRESS.md`）：
+
+- **扫描、拆页与重命名**：递归扫描（跳过排除目录与环路）、自然排序、中文路径、奇数宽跨页完整拆页（`[0, mid)` / `[mid, width)`）、相对章节目录与写前冲突预检。
+- **页面匹配（ResNet50）**：使用 `matcher.resnet50`（`models/matcher_resnet50.onnx`）提取向量，支持阈值门限与双级目标匈牙利分配、手动锁定扣池、次优差距展示、本地二进制特征缓存（零推理阈值重算）及显式「按页序配对」（无虚构分数）。
+- **基础对齐（DirectResize）**：使用 `align.direct_resize`，按输入/输出尺寸契约校验，拒绝未授权静默缩放。
+- **气泡蒙版（Bubble UNet）**：使用 `mask.bubble_unet`（`models/bubble_unet.onnx`），显式区分自动蒙版、`mask.blank_project`（空白蒙版工程）与 `mask.full_top`（整页上图）。
+- **融合与导出**：精确整数 `blend.soft_alpha` 公式；统一四个导出器（`export.image`、`export.layered_dir`、`export.native_psd`、`export.photoshop`），同卷临时文件写后读回校验与不覆盖提交。原生 PSD 已通过纯 Rust `inspect_psd_bytes` 结构与像素解析校验（解析验证通过，Photoshop 实机交互待验）。
+- **批次与状态管理**：严格状态机、单页断点持久化、仅重试失败页、过期预览/批次消息过滤及按字节限制的 LRU 缩略图缓存。
+
+### 尚未验证 / 默认禁用的高级能力
+
+以下能力尚未完成真实权重或实机环境验收，在 `docs/config.example.v2.json` 与能力注册表中默认禁用或标注待验，请勿将其视为已通过：
+
+| 能力 / 环境 | 当前状态 | 说明 |
+|---|---|---|
+| `matcher.dinov2` (DINOv2) | 未验证 / 禁用 | 未提供已验证 ONNX 权重，启用时明确拦截 |
+| `align.xfeat_homography` / `align.xfeat_tps` (XFeat 真实权重) | 几何与接线已测，真实权重未验证 / 禁用 | 缺少已验证 `models/xfeat.onnx`，真实端到端推理待验 |
+| `mask.comic_text_detector` (ComicTextDetector) | 未验证 / 禁用 | 严禁用 `bubble_unet.onnx` 代替，缺少独立已验证权重 |
+| `upscale.mangajanai_2x` (MangaJaNai 气泡超分) | 未验证 / 禁用 | 缺少已验证超分模型，默认 `enable_bubble_upscale: false` |
+| DirectML GPU 实机基准 | 未验证 | 默认配置使用 CPU 模式（`use_gpu_directml: false`, `allow_cpu_fallback: true`） |
+| Photoshop 实机交互测试 | 待验 | PSD 当前状态为「解析验证通过，PS 待验」，默认推荐 `export.layered_dir` |
+
+## 2. 模型来源、校验与许可说明
+
+打包脚本 `scripts/package_release.ps1` 仅收集以下两个已核对文件到发布包 `models/` 目录：
+
+| 模型文件 | 大小 (bytes) | SHA-256 前缀 | 对应算法 ID | 来源与许可说明 |
+|---|---:|---|---|---|
+| `models/matcher_resnet50.onnx` | 93,950,654 | `sha256:5A3B21B18FEFFE13` | `matcher.resnet50` | 由工作区 `scripts/export_models.py` 导出的 ResNet50 特征提取权重；具体上游训练权重与二次分发许可请随分发渠道核对并遵守上游协议 |
+| `models/bubble_unet.onnx` | 98,046,991 | `sha256:5BA4F1B6856E73E0` | `mask.bubble_unet` | 由工作区 `scripts/export_models.py` 导出的气泡分割 UNet 权重；具体上游训练权重与二次分发许可请随分发渠道核对并遵守上游协议 |
+
+发布包同时生成 `SHA256SUMS.txt` 供离线完整性校验。
+
+## 3. 旧版配置迁移说明（`RemakeConfig` v1 → `ConfigV2` v2）
+
+- **不覆盖旧配置**：加载旧版 `RemakeConfig` JSON 时，程序在内存中迁移为 `ConfigV2`（分组为 `matching` / `align` / `mask` / `enhance` / `output` / `resource`）并记录诊断信息，不会静默重置或删除原有配置键。
+- **保留未知键**：无法映射到 v2 字段的自定义或历史键会被保存在 `unknown_fields` 中并写入 `preserved_unknown_keys` 诊断列表。
+- **首次迁移语义提示**：
+  - 旧版扁平 `no_mask` 语义现已明确拆分为两种模式：`mask.blank_project`（保留完整未融合 `top` 与全黑蒙版供画笔恢复）与 `mask.full_top`（整页上图，无蒙版）。`mask.blank_project` 默认阻止直接导出普通扁平图片，避免误导出纯底图。
+  - 若旧配置中选择了尚未验证的高级能力（如 DINOv2、ComicTextDetector、XFeat 或气泡超分），程序不会静默改写你的选择，而是在界面中给出明确警告并在执行前拦截。
+- **参考示例**：完整合法的 v2 配置文件见 `docs/config.example.v2.json`，默认输出路径独立于输入目录树。
+
+## 4. 排障指南
+
+### 中文路径与空格路径
+
+- `start-rust.bat` 已内置 `chcp 65001 >nul` 并使用引号包裹路径参数，支持包含中文或空格的解压目录与漫画目录。
+- 若遇到外部工具或命令行提示乱码，请确认使用 UTF-8 编码保存配置文件，并避免将程序解压到无写入权限的系统目录（如 `C:\Program Files\`）。
+
+### 不同启动目录导致找不到模型
+
+- 程序通过 `resolve_model_path` 按优先级解析模型：**用户配置目录 → 可执行文件同级 `models\` 目录 → 开发工作区 `models\` 目录**，不依赖进程当前工作目录（CWD）。
+- 请确保发布包中 `manga-remaker-ui.exe` 与 `models\matcher_resnet50.onnx`、`models\bubble_unet.onnx` 保持同级目录结构。
+
+### GPU 不可用与 CPU 回退
+
+- 若未安装兼容的 DirectML 运行时或显存不足，将配置中 `resource.use_gpu_directml` 设为 `false` 并保持 `resource.allow_cpu_fallback` 为 `true`。
+- 界面状态与 `StageReport` 会如实显示实际执行设备（CPU 或 GPU），不会将请求设备伪装为实际设备。
+
+### PSD 解析异常或 Photoshop 未安装
+
+- 若在第三方软件中打开 `.psd` 异常，或当前环境未安装 Photoshop，请将 `output.exporter_id` 切换为 `"export.layered_dir"`。
+- 分层目录会输出未融合的 `top.png`、`base.png`、可选 `mask.png`、`preview.png` 及 `manifest.json`，可直接拖入任何图像软件重建编辑图层，无损恢复。
+
+## 5. 回退旧版 Python 入口
+
+Rust 版本迁移验收前，上一级目录的旧版 Python 入口 **`..\start.bat`** 原样保留且未作任何修改：
+
+1. 关闭当前的 `manga-remaker-ui.exe` 窗口。
+2. 回到上一级目录 `D:\manga-remake\`，直接双击运行 `start.bat`。
+3. Rust 版的输出目录与特征缓存均独立于输入树和旧版 Python 目录，不会污染或覆盖旧版数据与配置。

@@ -1,0 +1,20 @@
+{
+  "job_id": "batch_1798006729500",
+  "config_fingerprint": "5d9752287bb7a34e",
+  "algorithm_signature": "align=align.direct_resize;mask=mask.bubble_unet;blend=blend.soft_alpha;out=export.native_psd;fmt=Png;models=[]",
+  "pages": [
+    {
+      "page_id": {"source_root_id": "raw", "relative_path": "D:\\manga-remake\\manga-remake-rs\\crates\\manga-gui\\sample\\raw\\001.png", "region": "full"},
+      "input_fingerprint": "fnv1a64:e69866411bd1c97c",
+      "output_paths": ["D:\\manga-remake\\manga-remake-rs\\crates\\manga-gui\\sample\\raw\\remake_psd\\001.psd"],
+      "outcome": {
+        "status": "succeeded",
+        "output_paths": ["D:\\manga-remake\\manga-remake-rs\\crates\\manga-gui\\sample\\raw\\remake_psd\\001.psd"],
+        "error_code": null,
+        "message": "auto_gray_applied",
+        "retryable": false,
+        "elapsed_ms": 165
+      }
+    }
+  ]
+}

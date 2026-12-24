@@ -1,0 +1,249 @@
+import sys,os
+from pathlib import Path
+sys.path.append(str(Path(sys.executable).parent/'Lib'/'site-packages'))
+os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',NO_ALBUMENTATIONS_UPDATE='1',RFDETR_NO_TELEMETRY='1',DO_NOT_TRACK='1',YOLO_OFFLINE='true')
+
+def check_dependencies():
+    import importlib
+    required = (
+        ('torch', 'torch'),
+        ('rfdetr', 'rfdetr'),
+        ('safetensors', 'safetensors'),
+        ('cv2', 'opencv-python'),
+    )
+    missing = []
+    errors = []
+    for mod, pkg in required:
+        try:
+            importlib.import_module(mod)
+        except Exception as exc:
+            missing.append(f'{mod} ({pkg})' if pkg != mod else mod)
+            errors.append(f'{mod}: {type(exc).__name__}: {exc}')
+    if missing:
+        print('MISSING_DEPS: ' + ', '.join(missing), file=sys.stderr)
+        for line in errors:
+            print(line, file=sys.stderr)
+        return 2
+    print('OK', file=sys.stdout)
+    return 0
+
+if __name__=='__main__' and '--check-deps' in sys.argv[1:]:
+    sys.exit(check_dependencies())
+
+import hashlib
+import struct
+import contextlib
+import cv2
+import numpy as np
+import torch
+import torch.nn.functional as F
+from safetensors.torch import load_file
+from rfdetr.config import RFDETRSeg2XLargeConfig
+from rfdetr.models.lwdetr import build_model_from_config
+
+WEIGHT_SHA = '03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255'
+WEIGHT_SIZE = 186458372
+ROMA_WEIGHT_SHA = '1557dec0d21b62366465f7ff4d5fdf228cc695d0582e196ad2b80e05230828b7'
+ROMA_WEIGHT_SIZE = 1095883548
+SIDE = 1920
+TEXT, EFFECT, BUBBLE, PANEL = range(4)
+
+def verify_file_integrity(path, expected_size, expected_sha256):
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"{p.name} 缺失或不存在: {p}")
+    actual_size = p.stat().st_size
+    if actual_size != expected_size:
+        raise ValueError(f"{p.name} 文件大小不符（实际 {actual_size} 字节，预期 {expected_size} 字节）")
+    digest = hashlib.sha256()
+    with p.open('rb') as f:
+        for buf in iter(lambda: f.read(1048576), b''):
+            digest.update(buf)
+    actual_hex = digest.hexdigest().lower()
+    expected_hex = expected_sha256.strip().lower()
+    if actual_hex != expected_hex:
+        raise ValueError(f"{p.name} SHA-256 校验失败（文件可能已损坏）")
+
+class Detector:
+    def __init__(self, weights):
+        verify_file_integrity(weights, WEIGHT_SIZE, WEIGHT_SHA)
+        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        cfg = RFDETRSeg2XLargeConfig(resolution=SIDE,positional_encoding_size=160,
+                                    num_classes=4,pretrain_weights=None)
+        self.net = build_model_from_config(cfg)
+        self.net.load_state_dict(load_file(str(weights)), strict=True)
+        self.net.eval().to(self.device)
+
+    @torch.inference_mode()
+    def detect(self, rgb):
+        h,w=rgb.shape[:2]
+        scale=SIDE/max(w,h)
+        canvas=np.full((SIDE,SIDE,3),255,np.uint8)
+        rw,rh=max(1,round(w*scale)),max(1,round(h*scale))
+        canvas[:rh,:rw]=cv2.resize(rgb,(rw,rh),interpolation=cv2.INTER_AREA if scale<1 else cv2.INTER_LINEAR)
+        x=torch.from_numpy(canvas).to(self.device).float()/255
+        x=((x-x.new_tensor([.485,.456,.406]))/x.new_tensor([.229,.224,.225])).permute(2,0,1).unsqueeze(0)
+        with torch.autocast('cuda',dtype=torch.bfloat16,enabled=self.device=='cuda' and torch.cuda.is_bf16_supported()):
+            out=self.net(x)
+        scores,labels=out['pred_logits'][0].float().sigmoid().max(-1)
+        masks=out['pred_masks'][0]
+        if not torch.isfinite(scores).all() or not torch.isfinite(masks).all():
+            raise ValueError("nonfinite prediction")
+        groups=[[] for _ in range(4)]
+        for i in scores.argsort(descending=True).tolist():
+            k=int(labels[i])
+            if k>=4 or float(scores[i])<(.35,.4,.4,.5)[k]:
+                continue
+            m=masks[i].float().squeeze().cpu().numpy()
+            # Remap only the visible part of a top-left letterboxed page.
+            factor=m.shape[0]/max(h,w)
+            mask=cv2.warpAffine(m,np.float32([[factor,0,(factor-1)/2],[0,factor,(factor-1)/2]]),
+                                (w,h),flags=cv2.INTER_LINEAR|cv2.WARP_INVERSE_MAP,
+                                borderMode=cv2.BORDER_REPLICATE)>0
+            if not mask.any():
+                continue
+            # Text and effect fragments are combined by pixel union downstream.
+            if k in (BUBBLE,PANEL) and any(
+                    np.count_nonzero(mask & old)>.72*np.count_nonzero(mask | old)
+                    for old in groups[k]):
+                continue
+            groups[k].append(mask)
+        return groups
+
+def grow(m,n):
+    k=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*n+1,2*n+1))
+    return cv2.dilate(m.astype(np.uint8),k)>0
+
+def compose(base,top,raw,translated,prior):
+    h,w=base.shape[:2]
+    r=max(2,min(9,round(min(h,w)/430)))
+    a=cv2.cvtColor(base,cv2.COLOR_RGB2GRAY)
+    b=cv2.cvtColor(top,cv2.COLOR_RGB2GRAY)
+    diff=cv2.absdiff(a,b)
+    kernel=np.ones((3,3),np.uint8)
+    # Demand an unmatched stroke, tolerating a one-pixel geometric offset.
+    ink=((a<110)&(cv2.erode(b,kernel)>150)) | ((b<110)&(cv2.erode(a,kernel)>150))
+    strong=ink&(diff>95)
+    text=np.zeros((h,w),bool)
+    cover=text.copy()
+    bubbles=raw[BUBBLE]+translated[BUBBLE]
+    # Ignore the narrow rim shared by both pages. Split touching balloons
+    # at narrow necks before selecting the chamber containing each glyph.
+    rim=np.zeros_like(text)
+    rooms=[]
+    for room in bubbles:
+        core=~grow(~room,r)
+        rim|=room&~core
+        _,labels,stats,_=cv2.connectedComponentsWithStats(core.astype(np.uint8))
+        for j in range(1,len(stats)):
+            if stats[j,4]>=r*r*8:
+                rooms.append(labels==j)
+    for group in (raw,translated):
+        for kind in (TEXT,EFFECT):
+            for glyph in group[kind]:
+                n=glyph.sum()
+                owner=max(rooms,key=lambda room:np.count_nonzero(glyph&room),default=None)
+                inside=owner is not None and np.count_nonzero(glyph&owner)>=.5*n
+                nearby=grow(glyph,r)
+                # Preserve unchanged effects and accept short dialogue labelled as SFX.
+                if np.count_nonzero(strong&nearby)<max(3,n*(.012 if inside or kind==TEXT else .06)):
+                    continue
+                text|=nearby
+                # A stroke's contrasting outline may be wider than the ink.
+                edge=cv2.morphologyEx(a,cv2.MORPH_GRADIENT,kernel)
+                outline=(edge>55)&nearby&(diff>35)
+                patch=grow(glyph|outline,r+1)&grow(strong,2*r+1)
+                if inside:
+                    patch&=owner|glyph
+                    light=(a>212)|(b>212)
+                    patch|=owner&light&grow(glyph,2*r)&(diff>50)
+                cover|=patch
+    # Protect shared outlines. Do not make the actual changed strokes translucent.
+    shared=(a<110)&(b<110)&(diff<28)
+    result=prior.copy()
+    result[cover&~shared]=255
+    result[shared | (rim & ~text)]=0
+    return result,text.astype(np.uint8)*255
+
+_ROMA=None
+def load_roma(root):
+    global _ROMA
+    if _ROMA is None:
+        from unittest.mock import patch
+        lib=root/'scripts/vision'
+        sys.path.insert(0,str(lib/'roma/src'))
+        from romav2 import RoMaV2
+        path=root/'models/roma.pt'
+        verify_file_integrity(path, ROMA_WEIGHT_SIZE, ROMA_WEIGHT_SHA)
+        hub_load=torch.hub.load
+        def local_backbone(*args,**kw):
+            return hub_load(str(lib/'dino'),'dinov3_vitl16',source='local',pretrained=False)
+        with patch.object(torch.hub,'load',local_backbone),patch.object(torch.hub,'load_state_dict_from_url',
+                lambda *a,**kw:torch.load(path,map_location='cpu',weights_only=True)):
+            _ROMA=RoMaV2().eval()
+    return _ROMA
+
+@torch.inference_mode()
+def refine(base,top,raw,root):
+    h,w=base.shape[:2]
+    model=load_roma(root)
+    torch.set_float32_matmul_precision("highest")
+    pred=model.match(base.copy(),top.copy())
+    warp=pred['warp_AB'].float().cpu().numpy().squeeze()
+    confidence=pred['overlap_AB'].float().cpu().numpy().squeeze()
+    if warp.ndim!=3 or warp.shape[-1]!=2 or confidence.shape!=warp.shape[:2]:
+        raise ValueError('unexpected RoMa shape')
+    # Exclude lettering. A coherent residual translation per panel preserves strokes.
+    ph,pw=confidence.shape
+    y,x=np.mgrid[:ph,:pw]
+    dx=((warp[:,:,0]+1)*.5-(x+.5)/pw)*w
+    dy=((warp[:,:,1]+1)*.5-(y+.5)/ph)*h
+    valid=(confidence>.65)&(np.hypot(dx,dy)<min(w,h)*.025)
+    for glyph in raw[TEXT]+raw[EFFECT]:
+        valid&=~cv2.resize(glyph.astype(np.uint8),(pw,ph)).astype(bool)
+    a=cv2.cvtColor(base,cv2.COLOR_RGB2GRAY)
+    b=cv2.cvtColor(top,cv2.COLOR_RGB2GRAY)
+    result=top.copy()
+    for panel in raw[PANEL] or [np.ones((h,w),bool)]:
+        sel=valid & (cv2.resize(panel.astype(np.uint8),(pw,ph))>0)
+        if sel.sum()<128: continue
+        tx,ty=np.median(dx[sel]),np.median(dy[sel])
+        if np.hypot(tx,ty)<.4: continue
+        matrix=np.float32([[1,0,-tx],[0,1,-ty]])
+        candidate=cv2.warpAffine(top,matrix,(w,h),borderMode=cv2.BORDER_REPLICATE)
+        keep=panel & (cv2.resize(valid.astype(np.uint8),(w,h))>0)
+        err=cv2.absdiff(a,b)[keep]
+        alt=cv2.absdiff(a,cv2.cvtColor(candidate,cv2.COLOR_RGB2GRAY))[keep]
+        if err.size and alt.mean()+.25<err.mean():
+            result[panel]=candidate[panel]
+    return result
+
+def read_bytes(stream,n):
+    data=stream.read(n)
+    if len(data)!=n:
+        raise EOFError()
+    return data
+
+def serve(root,reader,writer):
+    detector=Detector(root/'models/koharu.safetensors')
+    while True:
+        header=reader.read(12)
+        if not header: return
+        w,h,flags=struct.unpack('<III',header)
+        if min(w,h)<1 or w*h>100_000_000: raise ValueError('invalid geometry')
+        def receive(channels):
+            return np.frombuffer(read_bytes(reader,w*h*channels),np.uint8).reshape(h,w,channels)
+        base,top,prior=receive(3),receive(3),receive(1)[:,:,0]
+        raw=detector.detect(base)
+        if flags&1:
+            top=refine(base,top,raw,root)
+        translated=detector.detect(top)
+        mask,text=compose(base,top,raw,translated,prior)
+        writer.write(struct.pack('<4sIII',b'KHL1',int(detector.device=='cuda'),sum(map(len,raw)),sum(map(len,translated))))
+        for a in (top,mask,text): writer.write(a.tobytes())
+        writer.flush()
+
+if __name__=='__main__':
+    with contextlib.redirect_stdout(sys.stderr):
+        serve(Path(__file__).resolve().parents[1],sys.stdin.buffer,sys.__stdout__.buffer)
+

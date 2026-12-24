@@ -1,0 +1,4 @@
+Koharu Layout HighRes 68077eb09401a46e548190ff2786bd405113ea8b (Apache-2.0)
+RoMaV2 95c9968145c8906b7b59383258e9f73b02853d89 (MIT)
+DINOv3 adc254450203739c8149213a7a69d8d905b4fcfa (DINOv3 License)
+Local runtime: MANGA_LAYOUT_PYTHON, RF-DETR 1.7.0, torch 2.13.0+cu130, torchvision, safetensors, numpy, opencv, einops, rich.

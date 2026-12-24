@@ -1,0 +1,21 @@
+{
+  "architecture": "RFDETRSeg2XLarge",
+  "rfdetr_version": "1.7.0",
+  "resolution": 1920,
+  "num_select": 160,
+  "classes": {
+    "0": "text",
+    "1": "onomatopoeia",
+    "2": "bubble",
+    "3": "panel"
+  },
+  "recommended_thresholds": {
+    "text": 0.25,
+    "onomatopoeia": 0.3,
+    "bubble": 0.5,
+    "panel": 0.4
+  },
+  "checkpoint": "model.safetensors",
+  "checkpoint_sha256": "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255",
+  "source_checkpoint_sha256": "9b26d8133c079aeeccb765abd14271742dbe35d56c2ca10b825b07e00570cf92"
+}

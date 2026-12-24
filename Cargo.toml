@@ -1,0 +1,10 @@
+[workspace]
+members = [
+    "crates/manga-core",
+    "crates/manga-gui",
+]
+resolver = "2"
+
+[profile.release]
+lto = "thin"
+opt-level = 3

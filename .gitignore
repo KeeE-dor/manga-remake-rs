@@ -1,0 +1,12 @@
+/target/
+/dist/
+/models/
+/.snapshots/
+/.mcp-trash/
+/temp_*/
+*.log
+*.pdb
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
