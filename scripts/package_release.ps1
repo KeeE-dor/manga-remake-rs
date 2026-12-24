@@ -90,8 +90,21 @@ $SumsPath = Join-Path $DistRoot "SHA256SUMS.txt"
 [System.IO.File]::WriteAllLines($SumsPath, $HashLines, [System.Text.UTF8Encoding]::new($false))
 
 # Validate only the staged files. A failure leaves the active release untouched.
-& (Join-Path $DistRoot "manga-remaker-ui.exe") --check-models
-if ($LASTEXITCODE -ne 0) { throw "Packaged model smoke test failed: $LASTEXITCODE" }
+# Use Start-Process -Wait because GUI-subsystem executables return immediately under `&` in PowerShell.
+$checkOut = Join-Path ([IO.Path]::GetTempPath()) "manga-check-out-$Stamp.txt"
+$checkErr = Join-Path ([IO.Path]::GetTempPath()) "manga-check-err-$Stamp.txt"
+try {
+    $checkProc = Start-Process -FilePath (Join-Path $DistRoot "manga-remaker-ui.exe") `
+        -ArgumentList "--check-models" `
+        -Wait -PassThru -NoNewWindow `
+        -RedirectStandardOutput $checkOut `
+        -RedirectStandardError $checkErr
+    if (Test-Path -LiteralPath $checkOut) { Get-Content -LiteralPath $checkOut | Write-Host }
+    if (Test-Path -LiteralPath $checkErr) { Get-Content -LiteralPath $checkErr | Write-Host }
+    if ($checkProc.ExitCode -ne 0) { throw "Packaged model smoke test failed: $($checkProc.ExitCode)" }
+} finally {
+    Remove-Item -LiteralPath $checkOut,$checkErr -ErrorAction SilentlyContinue
+}
 $Backup = Join-Path $RepoRoot "dist\manga-remaker-ui-backup-$Stamp"
 if (Test-Path -LiteralPath $Release) {
     $existing = Get-Item -LiteralPath $Release
