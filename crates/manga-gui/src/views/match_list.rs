@@ -410,6 +410,7 @@ pub fn render_match_list(
             state.sort_anomalies, state.sort_scores, state.match_filter, state.large_pairs
         );
         let ent_sb = entity.clone();
+        let drag_flag = scrollbar_dragging.clone();
         let list_el = gpui::uniform_list(
                 SharedString::from(id),
                 indices.len(),
@@ -418,6 +419,7 @@ pub fn render_match_list(
                     let state = &app.state;
                     let thumb_cache = &app.thumb_cache;
                     let pal = &colors;
+                    let is_dragging = drag_flag.get();
 
                     let threshold = state.config.similar_threshold;
                     range
@@ -429,11 +431,18 @@ pub fn render_match_list(
                             let kept = item.is_locked() && paired && !excluded;
 
                             let selected = state.selected_row == Some(idx);
-                            let raw_thumb = thumb_cache.request(&item.raw_page);
-                            let top_thumb = item
-                                .match_page
-                                .as_ref()
-                                .and_then(|m| thumb_cache.request(m));
+                            let raw_thumb = if is_dragging {
+                                thumb_cache.get(&crate::thumbs::ThumbKey::from_page(&item.raw_page))
+                            } else {
+                                thumb_cache.request(&item.raw_page)
+                            };
+                            let top_thumb = item.match_page.as_ref().and_then(|m| {
+                                if is_dragging {
+                                    thumb_cache.get(&crate::thumbs::ThumbKey::from_page(m))
+                                } else {
+                                    thumb_cache.request(m)
+                                }
+                            });
 
                             let raw_name: SharedString = item.raw_page.display_name.clone().into();
                             let top_name: SharedString = item

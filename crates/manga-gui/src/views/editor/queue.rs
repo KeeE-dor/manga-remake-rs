@@ -57,6 +57,7 @@ pub(super) fn render_editor_queue(
                 .child("暂无页面")
                 .into_any_element()
         } else {
+            let drag_flag = queue_scrollbar_dragging.clone();
             let list_el = gpui::uniform_list(
                 SharedString::from("editor-page-queue"),
                 queue_rows.len(),
@@ -65,6 +66,7 @@ pub(super) fn render_editor_queue(
                     let st = &app.state;
                     let pal = &colors_q;
                     let tc = &app.thumb_cache;
+                    let is_dragging = drag_flag.get();
                     let active_row = st
                         .preview
                         .as_ref()
@@ -89,7 +91,11 @@ pub(super) fn render_editor_queue(
                             } else {
                                 ("待修补", pal.bg_panel, pal.text_subtle)
                             };
-                            let thumb = tc.request(&item.raw_page);
+                            let thumb = if is_dragging {
+                                tc.get(&crate::thumbs::ThumbKey::from_page(&item.raw_page))
+                            } else {
+                                tc.request(&item.raw_page)
+                            };
                             let ent_click = ent_q.clone();
                             Some(
                                 div()
