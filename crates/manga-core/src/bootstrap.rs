@@ -4,7 +4,7 @@ use crate::adapters::onnx::{
     ManagedSession, SessionManager,
 };
 use crate::adapters::{
-    ImageExporter, LayeredDirExporter, MaskPredictorAdapter, NativePsdExporter, PhotoshopExporter,
+    ImageExporter, LayeredDirExporter, MaskPredictorAdapter, NativePsdExporter,
 };
 use crate::application::{DirectResizeAligner, RenderEngine};
 use crate::domain::{ids, ConfigV2, EngineError, ErrorCode, PipelineStage};
@@ -348,13 +348,15 @@ impl CapabilityRegistry {
 
     /// Constructs a unified `Exporter` implementation from the capability registry and config.
     pub fn build_exporter(&self, config: &ConfigV2) -> Result<Box<dyn Exporter>, EngineError> {
-        let exporter_id = config.output.exporter_id.as_str();
+        let exporter_id = match config.output.exporter_id.as_str() {
+            "export.photoshop" => ids::EXPORT_NATIVE_PSD,
+            other => other,
+        };
         self.ensure_available(exporter_id, PipelineStage::Export)?;
         match exporter_id {
             ids::EXPORT_IMAGE => Ok(Box::new(ImageExporter::new())),
             ids::EXPORT_LAYERED_DIR => Ok(Box::new(LayeredDirExporter::new())),
             ids::EXPORT_NATIVE_PSD => Ok(Box::new(NativePsdExporter::new())),
-            ids::EXPORT_PHOTOSHOP => Ok(Box::new(PhotoshopExporter::new(config.to_legacy()))),
             other => Err(EngineError::new(
                 PipelineStage::Export,
                 ErrorCode::InvalidConfig,
@@ -583,11 +585,6 @@ pub fn probe_capabilities_with_manager(
             "原生 PSD 导出",
             PipelineStage::Export,
         ),
-        builtin_available(
-            ids::EXPORT_PHOTOSHOP,
-            "Photoshop 兼容导出",
-            PipelineStage::Export,
-        ),
     ];
 
     CapabilityRegistry::new(capabilities)
@@ -631,12 +628,11 @@ mod tests {
 }
 
 pub fn output_exporter(cfg: &crate::config::RemakeConfig) -> Box<dyn crate::ports::Exporter> {
-    use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter, PhotoshopExporter};
+    use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter};
     use crate::config::OutputMode;
     match cfg.output_mode {
         OutputMode::DirectImage => Box::new(ImageExporter::new()),
         OutputMode::LayeredFolder => Box::new(LayeredDirExporter::new()),
         OutputMode::NativePsd => Box::new(NativePsdExporter::new()),
-        OutputMode::PhotoshopCompat => Box::new(PhotoshopExporter::new(cfg.clone())),
     }
 }

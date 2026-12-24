@@ -1,6 +1,4 @@
-use crate::adapters::{
-    ImageExporter, LayeredDirExporter, NativePsdExporter, PhotoshopExporter,
-};
+use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter};
 use crate::application::RenderEngine;
 use crate::config::{OutputFormat, OutputMode, RemakeConfig};
 use crate::domain::{
@@ -206,7 +204,6 @@ where
         OutputMode::DirectImage => Box::new(ImageExporter::new()),
         OutputMode::NativePsd => Box::new(NativePsdExporter::new()),
         OutputMode::LayeredFolder => Box::new(LayeredDirExporter::new()),
-        OutputMode::PhotoshopCompat => Box::new(PhotoshopExporter::new(config.clone())),
     };
 
     for (idx, task) in tasks.iter().enumerate() {
@@ -236,7 +233,7 @@ where
                 };
                 (raw_dir.join("remake_output"), ext.to_string())
             }
-            OutputMode::NativePsd | OutputMode::PhotoshopCompat => {
+            OutputMode::NativePsd => {
                 (raw_dir.join("remake_psd"), "psd".to_string())
             }
             OutputMode::LayeredFolder => (raw_dir.join("remake_layers"), "png".to_string()),

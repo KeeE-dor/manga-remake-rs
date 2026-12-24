@@ -1,10 +1,7 @@
-use crate::config::RemakeConfig;
 use crate::domain::{
     ids, ConflictPolicy, EngineError, ErrorCode, PageId, PageLayers, PipelineStage,
 };
-use crate::ort_session::CoreError;
 use crate::ports::{Exporter, OutputManifest, OutputPlan, RunContext};
-use crate::ps_bridge::export_via_photoshop;
 use crate::psd_writer::{inspect_psd_bytes, write_layered_psd};
 use crate::split::CropRegion;
 use image::codecs::jpeg::JpegEncoder;
@@ -14,11 +11,9 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
-static PS_COM_LOCK: Mutex<()> = Mutex::new(());
 
 fn next_nonce() -> String {
     let seq = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
@@ -438,58 +433,6 @@ fn verify_png_gray_exact(
             PipelineStage::Export,
             ErrorCode::Other,
             format!("蒙版 PNG 读回像素一致性校验失败: {}", path.display()),
-        )
-        .with_page_id(page_id.clone()));
-    }
-    Ok(())
-}
-
-fn verify_psd_header(
-    path: &Path,
-    expected_dim: (u32, u32),
-    page_id: &PageId,
-) -> Result<(), EngineError> {
-    let bytes = fs::read(path).map_err(|e| {
-        EngineError::new(
-            PipelineStage::Export,
-            ErrorCode::Io,
-            format!("读回校验 PSD 失败 {}: {e}", path.display()),
-        )
-        .with_page_id(page_id.clone())
-        .with_source(e.to_string())
-    })?;
-
-    if bytes.len() < 26 {
-        return Err(EngineError::new(
-            PipelineStage::Export,
-            ErrorCode::InvalidShape,
-            format!("PSD 文件头不完整：仅 {} 字节", bytes.len()),
-        )
-        .with_page_id(page_id.clone()));
-    }
-    if &bytes[0..4] != b"8BPS" {
-        return Err(EngineError::new(
-            PipelineStage::Export,
-            ErrorCode::InvalidShape,
-            "PSD 魔数校验失败（期望 8BPS）",
-        )
-        .with_page_id(page_id.clone()));
-    }
-    let version = u16::from_be_bytes([bytes[4], bytes[5]]);
-    let channels = u16::from_be_bytes([bytes[12], bytes[13]]);
-    let height = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
-    let width = u32::from_be_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
-    let depth = u16::from_be_bytes([bytes[22], bytes[23]]);
-    let mode = u16::from_be_bytes([bytes[24], bytes[25]]);
-
-    if version != 1 || channels != 3 || depth != 8 || mode != 3 || (width, height) != expected_dim {
-        return Err(EngineError::new(
-            PipelineStage::Export,
-            ErrorCode::InvalidShape,
-            format!(
-                "PSD 文件头参数异常: version={version}, channels={channels}, size={}x{}, depth={depth}, mode={mode} (期望 {}x{})",
-                width, height, expected_dim.0, expected_dim.1
-            ),
         )
         .with_page_id(page_id.clone()));
     }
@@ -1162,144 +1105,6 @@ impl Exporter for NativePsdExporter {
     }
 }
 
-pub type PsBridgeFn =
-    Arc<dyn Fn(&Path, &Path, Option<&Path>, &Path, &RemakeConfig) -> Result<(), CoreError> + Send + Sync>;
-
-/// Exporter 4: serializes calls to external Photoshop COM via a process-level mutex,
-/// stages unblended PNGs inside a task-owned temp directory, cleans up only that temp dir,
-/// and commits the resulting `.psd` according to `ConflictPolicy`.
-#[derive(Clone)]
-pub struct PhotoshopExporter {
-    config: RemakeConfig,
-    bridge: PsBridgeFn,
-}
-
-impl PhotoshopExporter {
-    pub fn new(config: RemakeConfig) -> Self {
-        Self {
-            config,
-            bridge: Arc::new(export_via_photoshop),
-        }
-    }
-
-    pub fn with_bridge(config: RemakeConfig, bridge: PsBridgeFn) -> Self {
-        Self { config, bridge }
-    }
-}
-
-impl Exporter for PhotoshopExporter {
-    fn id(&self) -> &str {
-        ids::EXPORT_PHOTOSHOP
-    }
-
-    fn export(
-        &self,
-        layers: &PageLayers,
-        target: &OutputPlan,
-        ctx: &RunContext,
-    ) -> Result<OutputManifest, EngineError> {
-        ctx.check_cancelled(PipelineStage::Export)?;
-        layers.validate_geometry().map_err(|mut e| {
-            e.page_id = Some(target.page_id.clone());
-            e
-        })?;
-
-        let stem = relative_output_stem(target);
-        let desired = append_extension(&stem, "psd");
-        let final_path =
-            resolve_target_path(&desired, target.conflict_policy, false, &target.page_id)?;
-        let parent = ensure_parent_dir(&final_path, &target.page_id)?;
-        let final_name = final_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("output.psd");
-
-        // Force serial access to external Photoshop COM across threads.
-        let _ps_guard = PS_COM_LOCK.lock().map_err(|e| {
-            EngineError::new(
-                PipelineStage::Export,
-                ErrorCode::ExternalToolFailed,
-                format!("Photoshop 串行互斥锁异常: {e}"),
-            )
-            .with_page_id(target.page_id.clone())
-        })?;
-
-        let tmp_dir = make_same_volume_temp_path(&parent, &job_tag(&target.page_id), "ps_stage");
-        fs::create_dir_all(&tmp_dir).map_err(|e| {
-            EngineError::new(
-                PipelineStage::Export,
-                ErrorCode::Io,
-                format!("创建 Photoshop 临时目录失败: {e}"),
-            )
-            .with_page_id(target.page_id.clone())
-            .with_source(e.to_string())
-        })?;
-        let dir_guard = TempPathGuard::dir(tmp_dir.clone());
-
-        let base_tmp = tmp_dir.join("base.png");
-        let top_tmp = tmp_dir.join("top.png");
-        let mask_tmp = tmp_dir.join("mask.png");
-        layers
-            .base
-            .save_with_format(&base_tmp, ImageFormat::Png)
-            .map_err(|e| {
-                EngineError::new(PipelineStage::Export, ErrorCode::Io, format!("写入 PS 临时底图失败: {e}"))
-                    .with_page_id(target.page_id.clone())
-                    .with_source(e.to_string())
-            })?;
-        layers
-            .top
-            .save_with_format(&top_tmp, ImageFormat::Png)
-            .map_err(|e| {
-                EngineError::new(PipelineStage::Export, ErrorCode::Io, format!("写入 PS 临时上层失败: {e}"))
-                    .with_page_id(target.page_id.clone())
-                    .with_source(e.to_string())
-            })?;
-        let mask_arg = if let Some(ref mask) = layers.mask {
-            mask.save_with_format(&mask_tmp, ImageFormat::Png)
-                .map_err(|e| {
-                    EngineError::new(
-                        PipelineStage::Export,
-                        ErrorCode::Io,
-                        format!("写入 PS 临时蒙版失败: {e}"),
-                    )
-                    .with_page_id(target.page_id.clone())
-                    .with_source(e.to_string())
-                })?;
-            Some(mask_tmp.as_path())
-        } else {
-            None
-        };
-
-        let tmp_psd = make_same_volume_temp_path(&parent, &job_tag(&target.page_id), final_name);
-        let mut psd_guard = TempPathGuard::file(tmp_psd.clone());
-
-        (self.bridge)(&base_tmp, &top_tmp, mask_arg, &tmp_psd, &self.config).map_err(|e| {
-            EngineError::new(
-                PipelineStage::Export,
-                ErrorCode::ExternalToolFailed,
-                format!("Photoshop 导出失败: {e}"),
-            )
-            .with_page_id(target.page_id.clone())
-            .with_source(e.to_string())
-        })?;
-
-        ctx.check_cancelled(PipelineStage::Export)?;
-        verify_psd_header(&tmp_psd, layers.base.dimensions(), &target.page_id)?;
-
-        commit_temp_path(&mut psd_guard, &final_path, target.conflict_policy, &target.page_id)?;
-        // Explicit drop cleans only this task's staging temp dir.
-        drop(dir_guard);
-
-        Ok(OutputManifest {
-            page_id: target.page_id.clone(),
-            exporter_id: self.id().to_string(),
-            written_files: vec![final_path],
-            warnings: collect_report_warnings(layers),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,50 +1366,6 @@ mod tests {
             .filter_map(|e| e.ok())
             .collect();
         assert_eq!(entries.len(), 2);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_photoshop_exporter_temp_isolation_and_cleanup_on_failure() {
-        let dir = make_temp_dir("ps_fail");
-        let existing_file = dir.join("user_existing.psd");
-        let sentinel = b"USER_EXISTING_FILE".to_vec();
-        fs::write(&existing_file, &sentinel).expect("write existing");
-
-        let layers = make_sample_layers();
-        let captured_temp_dirs = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
-        let cap_clone = Arc::clone(&captured_temp_dirs);
-        let failing_bridge: PsBridgeFn = Arc::new(move |bg, top, mask, _psd, _cfg| {
-            assert!(bg.is_file());
-            assert!(top.is_file());
-            assert!(mask.is_some_and(|m| m.is_file()));
-            if let Some(parent) = bg.parent() {
-                cap_clone.lock().expect("lock").push(parent.to_path_buf());
-            }
-            Err(CoreError::Ort("simulated Photoshop COM failure".to_string()))
-        });
-
-        let exporter = PhotoshopExporter::with_bridge(RemakeConfig::default(), failing_bridge);
-        let plan = OutputPlan {
-            page_id: make_page_id("01.png"),
-            output_root: dir.clone(),
-            relative_path: PathBuf::from("01.png"),
-            format_ext: "psd".to_string(),
-            jpeg_quality: 95,
-            conflict_policy: ConflictPolicy::FailOnConflict,
-        };
-        let err = exporter
-            .export(&layers, &plan, &RunContext::new())
-            .expect_err("ps failure must propagate");
-        assert_eq!(err.code, ErrorCode::ExternalToolFailed);
-
-        // Only this task's staging temp dir was removed; existing files remain intact
-        let dirs = captured_temp_dirs.lock().expect("lock");
-        assert_eq!(dirs.len(), 1);
-        assert!(!dirs[0].exists(), "staging temp dir must be cleaned up");
-        assert_eq!(fs::read(&existing_file).expect("read existing"), sentinel);
-        assert!(!has_temp_entries(&dir));
 
         let _ = fs::remove_dir_all(&dir);
     }

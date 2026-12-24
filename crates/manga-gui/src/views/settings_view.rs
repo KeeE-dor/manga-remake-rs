@@ -336,7 +336,6 @@ fn render_export_rename_section(
         OutputMode::DirectImage => "mrp",
         OutputMode::NativePsd => "psd",
         OutputMode::LayeredFolder => "分层包",
-        OutputMode::PhotoshopCompat => "psd",
     };
     let fmt_label = match state.config.output_format {
         OutputFormat::Png => "PNG",

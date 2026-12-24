@@ -559,7 +559,7 @@ impl AppState {
                 .join(match self.effective_output() {
                     OutputMode::DirectImage => "remake_output",
                     OutputMode::LayeredFolder => "remake_layers",
-                    OutputMode::NativePsd | OutputMode::PhotoshopCompat => "remake_psd",
+                    OutputMode::NativePsd => "remake_psd",
                 })
         });
         Ok(JobPlan::new(
@@ -3009,7 +3009,7 @@ impl AppState {
         self.config.output_mode = match self.config.output_mode {
             OutputMode::DirectImage => OutputMode::NativePsd,
             OutputMode::NativePsd => OutputMode::LayeredFolder,
-            OutputMode::LayeredFolder | OutputMode::PhotoshopCompat => OutputMode::DirectImage,
+            OutputMode::LayeredFolder => OutputMode::DirectImage,
         };
         self.save_settings();
     }

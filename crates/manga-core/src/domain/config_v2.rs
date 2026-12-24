@@ -33,7 +33,6 @@ pub mod ids {
     pub const EXPORT_IMAGE: &str = "export.image";
     pub const EXPORT_LAYERED_DIR: &str = "export.layered_dir";
     pub const EXPORT_NATIVE_PSD: &str = "export.native_psd";
-    pub const EXPORT_PHOTOSHOP: &str = "export.photoshop";
 }
 
 /// Pure serde JSON-compatible value tree so `manga-core` does not depend on `serde_json`.
@@ -97,11 +96,24 @@ pub struct EnhanceConfig {
     pub usm_filter: UsmFilterConfig,
 }
 
+fn deserialize_exporter_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    if raw == "export.photoshop" {
+        Ok(ids::EXPORT_NATIVE_PSD.to_string())
+    } else {
+        Ok(raw)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputConfig {
     pub output_root: Option<PathBuf>,
     pub blend_id: String,
+    #[serde(deserialize_with = "deserialize_exporter_id")]
     pub exporter_id: String,
     pub output_format: OutputFormat,
     pub jpeg_quality: u8,
@@ -285,7 +297,6 @@ impl ConfigV2 {
             OutputMode::DirectImage => ids::EXPORT_IMAGE,
             OutputMode::NativePsd => ids::EXPORT_NATIVE_PSD,
             OutputMode::LayeredFolder => ids::EXPORT_LAYERED_DIR,
-            OutputMode::PhotoshopCompat => ids::EXPORT_PHOTOSHOP,
         }
         .to_string();
 
@@ -369,9 +380,8 @@ impl ConfigV2 {
             _ => BlendMode::SoftAlpha,
         };
         let output_mode = match self.output.exporter_id.as_str() {
-            ids::EXPORT_NATIVE_PSD => OutputMode::NativePsd,
+            ids::EXPORT_NATIVE_PSD | "export.photoshop" => OutputMode::NativePsd,
             ids::EXPORT_LAYERED_DIR => OutputMode::LayeredFolder,
-            ids::EXPORT_PHOTOSHOP => OutputMode::PhotoshopCompat,
             _ => OutputMode::DirectImage,
         };
 

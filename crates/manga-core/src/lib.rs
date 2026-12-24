@@ -13,7 +13,6 @@ pub mod nonrigid;
 pub mod ort_session;
 pub mod poisson;
 pub mod ports;
-pub mod ps_bridge;
 pub mod psd_writer;
 pub mod rename;
 pub mod segment;
@@ -32,7 +31,7 @@ pub use application::{
 pub use adapters::{
     json_escape, resolve_layered_dir_base_image, CacheLookup, CacheMetrics,
     CachedFeatureExtractor, FeatureCacheConfig, FeatureCacheKey, FeatureCacheStore, ImageExporter,
-    LayeredDirExporter, NativePsdExporter, PhotoshopExporter, PsBridgeFn, TempPathGuard,
+    LayeredDirExporter, NativePsdExporter, TempPathGuard,
 };
 pub use align::{
     align_image, evaluate_homography_quality, evaluate_tps_quality, match_descriptors_mnn,
@@ -60,7 +59,6 @@ pub use matcher::{
 pub use ort_session::{build_session, CoreError};
 pub use nonrigid::{refine_local_mesh, NonRigidRefineResult};
 pub use poisson::poisson_blend;
-pub use ps_bridge::export_via_photoshop;
 pub use psd_writer::{
     inspect_psd_bytes, write_layered_psd, write_layered_psd_with_preview, PsdInspectedLayer,
     PsdInspection,

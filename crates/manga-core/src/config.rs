@@ -30,9 +30,9 @@ pub enum BlendMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputMode {
     DirectImage,
+    #[serde(alias = "PhotoshopCompat")]
     NativePsd,
     LayeredFolder,
-    PhotoshopCompat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

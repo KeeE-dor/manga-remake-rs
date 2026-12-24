@@ -9,7 +9,7 @@ pub use cache::{
 
 pub use export::{
     json_escape, resolve_layered_dir_base_image, ImageExporter, LayeredDirExporter,
-    NativePsdExporter, PhotoshopExporter, PsBridgeFn, TempPathGuard,
+    NativePsdExporter, TempPathGuard,
 };
 pub use onnx::{
     bubble_unet_descriptor, descriptor_for_id, matcher_resnet50_descriptor, resolve_model_path,
