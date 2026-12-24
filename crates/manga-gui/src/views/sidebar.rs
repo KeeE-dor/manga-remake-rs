@@ -17,14 +17,12 @@ pub fn render_sidebar(
     ];
 
     // Row height = 36px, gap = 8px -> stride = 44px.
-    // Spring-animated pill stretches subtly while sliding fast ("Q弹" feel).
+    // Smooth near-critically damped sliding pill (no wobble/jitter).
     let item_h = 36.0;
     let stride = 44.0;
-    let pos = anim.sidebar_tab.pos;
-    let stretch = anim.sidebar_tab.stretch(1.8, 12.0);
-    let pill_top = pos * stride - stretch * 0.5;
-    let pill_h = item_h + stretch;
-    let bar_h = 16.0 + stretch * 0.7;
+    let pill_top = anim.sidebar_tab.pos * stride;
+    let pill_h = item_h;
+    let bar_h = 16.0;
 
     let sliding_pill = div()
         .absolute()

@@ -4,19 +4,11 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 pub const TOOLTIP_FADE_DURATION: Duration = Duration::from_millis(280);
 pub const DROPDOWN_OPEN_DURATION: Duration = Duration::from_millis(210);
 
+/// Smooth ease-out curve for dropdown pull-out and tooltip fade-in.
 #[inline]
 pub fn ease_out_cubic(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
-}
-
-/// Smooth overshoot curve (`c1` controls bounce intensity; ~1.15 gives a refined Q-bounce).
-#[inline]
-pub fn ease_out_back(t: f32, overshoot: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    let c3 = overshoot + 1.0;
-    let u = x - 1.0;
-    1.0 + c3 * u * u * u + overshoot * u * u
 }
 
 /// Underdamped 1D spring for tactile, interruptible, bouncy ("Q弹") UI transitions.
@@ -35,10 +27,9 @@ impl Spring1D {
             pos: initial,
             vel: 0.0,
             target: initial,
-            // Damping ratio zeta = c / (2 * sqrt(k)) = 20 / (2 * sqrt(360)) ~= 0.53
-            // Produces a crisp ~13% overshoot and settles cleanly in ~360ms.
-            stiffness: 360.0,
-            damping: 20.0,
+            // Near-critically damped (zeta ~= 0.95): smooth, silky glide with zero jitter/wobble.
+            stiffness: 320.0,
+            damping: 34.0,
         }
     }
 
@@ -47,7 +38,7 @@ impl Spring1D {
     }
 
     pub fn is_settled(&self) -> bool {
-        (self.target - self.pos).abs() < 0.002 && self.vel.abs() < 0.015
+        (self.target - self.pos).abs() < 0.004 && self.vel.abs() < 0.03
     }
 
     /// Advances the spring using 4 substeps for unconditional numerical stability.
@@ -72,11 +63,6 @@ impl Spring1D {
         } else {
             true
         }
-    }
-
-    /// Subtle elastic stretch while travelling fast across tabs.
-    pub fn stretch(&self, gain: f32, max_stretch: f32) -> f32 {
-        (self.vel.abs() * gain).clamp(0.0, max_stretch)
     }
 }
 

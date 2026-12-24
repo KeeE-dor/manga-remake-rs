@@ -1,6 +1,6 @@
 use crate::app::{settings_tab_index, MangaRemakeApp};
 use crate::state::{AppState, SettingsSection, ThemeMode};
-use crate::ui::anim::{ease_out_back, ease_out_cubic, UiAnimations};
+use crate::ui::anim::{ease_out_cubic, UiAnimations};
 use crate::ui::controls::stepper_control;
 use crate::views::sidebar::ThemePalette;
 use gpui::{div, prelude::*, px, rgb, AnyElement, Entity, MouseButton};
@@ -22,12 +22,10 @@ pub fn render_settings_view(
         (SettingsSection::ExportRename, "导出与命名"),
     ];
 
-    // Spring-animated sliding underline indicator with subtle elastic stretch ("Q弹" feel).
+    // Smooth near-critically damped sliding underline indicator (no wobble/jitter).
     let tab_stride = SETTINGS_TAB_WIDTH + SETTINGS_TAB_GAP;
-    let pos = anim.settings_tab.pos;
-    let stretch = anim.settings_tab.stretch(3.2, 24.0);
-    let ind_w = 28.0 + stretch;
-    let ind_left = pos * tab_stride + (SETTINGS_TAB_WIDTH - ind_w) * 0.5;
+    let ind_w = 28.0;
+    let ind_left = anim.settings_tab.pos * tab_stride + (SETTINGS_TAB_WIDTH - ind_w) * 0.5;
 
     let sliding_underline = div()
         .absolute()
@@ -731,11 +729,11 @@ fn setting_select_row(
     } else {
         0.0
     };
-    let eased_move = ease_out_back(open_t, 1.15);
-    let eased_opacity = ease_out_cubic(open_t).clamp(0.0, 1.0);
-    let slide_y = -10.0 * (1.0 - eased_move);
+    let eased = ease_out_cubic(open_t);
+    let eased_opacity = eased.clamp(0.0, 1.0);
+    let slide_y = -8.0 * (1.0 - eased);
     let full_menu_h = (options.len() as f32) * 32.0 + 10.0;
-    let menu_max_h = (full_menu_h * ease_out_cubic(open_t).max(0.2)).max(12.0);
+    let menu_max_h = (full_menu_h * eased.max(0.2)).max(12.0);
 
     let ent_toggle = entity.clone();
     let ent_menu = entity.clone();
