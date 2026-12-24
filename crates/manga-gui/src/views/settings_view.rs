@@ -2,7 +2,7 @@ use crate::app::MangaRemakeApp;
 use crate::state::{AppState, SettingsSection, ThemeMode};
 use crate::views::sidebar::ThemePalette;
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton};
-use manga_core::config::{AlignMode, OutputFormat, OutputMode};
+use manga_core::config::{AlignMode, MatcherModel, OutputFormat, OutputMode};
 
 pub fn render_settings_view(
     state: &AppState,
@@ -216,6 +216,10 @@ fn render_koharu_align_section(
     pal: &ThemePalette,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
+    let matcher_label = match state.config.matcher_model {
+        MatcherModel::ResNet50 => "ResNet50",
+        MatcherModel::Dinov2 => "DINOv2",
+    };
     let align_label = match state.config.align_mode {
         AlignMode::Homography => "XFeat 透视",
         AlignMode::Tps => "XFeat TPS",
@@ -227,8 +231,34 @@ fn render_koharu_align_section(
 
     setting_group(
         pal,
-        "Koharu 高清直覆",
+        "匹配与对齐",
         vec![
+            setting_select_row(
+                state,
+                pal,
+                "matcher_model",
+                "匹配模型",
+                "ResNet50 速度快、通用稳定（默认）；DINOv2 对裁边、水印和画质差异更鲁棒",
+                matcher_label,
+                true,
+                entity.clone(),
+                vec![
+                    (
+                        "ResNet50",
+                        state.config.matcher_model == MatcherModel::ResNet50,
+                        Box::new(|this| {
+                            this.state.config.matcher_model = MatcherModel::ResNet50;
+                        }),
+                    ),
+                    (
+                        "DINOv2",
+                        state.config.matcher_model == MatcherModel::Dinov2,
+                        Box::new(|this| {
+                            this.state.config.matcher_model = MatcherModel::Dinov2;
+                        }),
+                    ),
+                ],
+            ),
             setting_select_row(
                 state,
                 pal,
