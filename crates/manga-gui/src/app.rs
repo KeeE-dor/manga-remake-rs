@@ -1,12 +1,13 @@
-use crate::state::{ActiveTab, AppState, DrawerMode, MatchFilter, ThemeMode};
+use crate::state::{ActiveTab, AppState, DrawerMode, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::views::candidate_drawer::render_candidate_drawer;
+use crate::views::editor_view::render_editor_view;
 use crate::views::match_list::render_match_list;
-use crate::views::preview_modal::render_preview_modal;
+use crate::views::settings_view::render_settings_view;
 use crate::views::sidebar::{palette_for, render_sidebar};
 use gpui::{
-    div, prelude::*, px, rgb, rgba, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
-    Pixels, Render, Window,
+    div, prelude::*, px, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels,
+    Render, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -56,7 +57,7 @@ impl MangaRemakeApp {
     }
 
     pub fn set_tab(&mut self, tab: ActiveTab) {
-        self.state.active_tab = tab;
+        self.state.switch_tab(tab);
         self.state.save_settings();
     }
 
@@ -78,27 +79,8 @@ impl Render for MangaRemakeApp {
             ThemeMode::Light => "深色",
         };
 
-        let workspace_label = if self.state.config.match_to_dir.as_os_str().is_empty() {
-            "未选工作区".to_string()
-        } else {
-            self.state
-                .config
-                .match_to_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| self.state.config.match_to_dir.display().to_string())
-        };
-
-        let filters = [
-            (MatchFilter::All, "全部"),
-            (MatchFilter::Matched, "已匹配"),
-            (MatchFilter::Unmatched, "未匹配"),
-            (MatchFilter::Review, "待复核"),
-            (MatchFilter::Excluded, "已排除"),
-        ];
-
         let top_bar = div()
-            .h(px(40.0))
+            .h(px(38.0))
             .w_full()
             .px(px(16.0))
             .bg(rgb(pal.bg_chrome))
@@ -128,132 +110,81 @@ impl Render for MangaRemakeApp {
                             .child("manga-remaker-ui"),
                     ),
             )
-            .child(
+            .child({
+                let ent = entity.clone();
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(pal.bg_panel))
-                            .text_xs()
-                            .text_color(rgb(pal.text_muted))
-                            .child(workspace_label),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .p(px(2.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(pal.bg_panel))
-                            .children(filters.iter().map(|(f, label)| {
-                                let active = self.state.match_filter == *f;
-                                let target = *f;
-                                let ent = entity.clone();
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(if active {
-                                        rgb(pal.bg_hover)
-                                    } else {
-                                        rgba(0x00000000)
-                                    })
-                                    .text_color(if active {
-                                        rgb(pal.text_main)
-                                    } else {
-                                        rgb(pal.text_muted)
-                                    })
-                                    .child(*label)
-                                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                        let _ = ent.update(cx, |this, cx| {
-                                            this.state.match_filter = target;
-                                            this.state.show_all_matches =
-                                                target != MatchFilter::Matched;
-                                            cx.notify();
-                                        });
-                                    })
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child({
-                        let ent = entity.clone();
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(rgb(pal.bg_hover))
-                            .text_xs()
-                            .text_color(rgb(pal.text_main))
-                            .child(theme_label)
-                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent.update(cx, |this, cx| {
-                                    this.toggle_theme();
-                                    cx.notify();
-                                });
-                            })
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .bg(rgb(pal.bg_hover))
+                    .text_xs()
+                    .text_color(rgb(pal.text_main))
+                    .child(theme_label)
+                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                        let _ = ent.update(cx, |this, cx| {
+                            this.toggle_theme();
+                            cx.notify();
+                        });
                     })
-                    .child({
-                        let ent = entity.clone();
-                        let open = self.state.drawer_open;
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(rgb(pal.bg_hover))
-                            .text_xs()
-                            .text_color(if open {
-                                rgb(pal.accent_text_fg)
-                            } else {
-                                rgb(pal.text_main)
-                            })
-                            .child(if open { "收起检视" } else { "检视抽屉" })
-                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent.update(cx, |this, cx| {
-                                    this.state.drawer_open = !this.state.drawer_open;
-                                    this.save_config();
-                                    cx.notify();
-                                });
-                            })
-                    }),
-            );
+            });
 
         let sidebar = render_sidebar(&self.state, &pal, entity.clone());
-        let match_list =
-            render_match_list(&self.state, &pal, &mut self.thumb_cache, entity.clone());
 
-        let mut center_and_drawer = div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_row()
-            .gap(px(16.0))
-            .p(px(20.0))
-            .bg(rgb(pal.bg_app))
-            .overflow_hidden()
-            .child(match_list);
-
-        if self.state.drawer_open {
-            let drawer =
-                render_candidate_drawer(&self.state, &pal, &mut self.thumb_cache, entity.clone());
-            center_and_drawer = center_and_drawer.child(drawer);
-        }
+        let main_area = match self.state.active_tab {
+            ActiveTab::Editor => {
+                if !self.editor_focus.is_focused(_window) {
+                    _window.focus(&self.editor_focus);
+                }
+                div()
+                    .flex_1()
+                    .h_full()
+                    .p(px(12.0))
+                    .bg(rgb(pal.bg_app))
+                    .overflow_hidden()
+                    .flex()
+                    .child(render_editor_view(
+                        &self.state,
+                        &pal,
+                        &mut self.thumb_cache,
+                        self.editor_focus.clone(),
+                        self.editor_canvas_bounds.clone(),
+                        entity.clone(),
+                    ))
+            }
+            ActiveTab::Settings => div()
+                .flex_1()
+                .h_full()
+                .p(px(20.0))
+                .bg(rgb(pal.bg_app))
+                .overflow_hidden()
+                .flex()
+                .child(render_settings_view(&self.state, &pal, entity.clone())),
+            ActiveTab::Remake | ActiveTab::PatchMask => {
+                let match_list =
+                    render_match_list(&self.state, &pal, &mut self.thumb_cache, entity.clone());
+                let mut area = div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .gap(px(16.0))
+                    .p(px(16.0))
+                    .bg(rgb(pal.bg_app))
+                    .overflow_hidden()
+                    .child(match_list);
+                if self.state.drawer_open {
+                    let drawer = render_candidate_drawer(
+                        &self.state,
+                        &pal,
+                        &mut self.thumb_cache,
+                        entity.clone(),
+                    );
+                    area = area.child(drawer);
+                }
+                area
+            }
+        };
 
         let workspace = div()
             .flex_1()
@@ -262,7 +193,7 @@ impl Render for MangaRemakeApp {
             .flex_row()
             .overflow_hidden()
             .child(sidebar)
-            .child(center_and_drawer);
+            .child(main_area);
 
         let ratio = if self.state.run_state.progress_total > 0 {
             (self.state.run_state.progress_done as f32 / self.state.run_state.progress_total as f32)
@@ -500,7 +431,7 @@ impl Render for MangaRemakeApp {
                     }),
             );
 
-        let mut root = div()
+        div()
             .relative()
             .size_full()
             .font_family("Microsoft YaHei UI")
@@ -509,23 +440,7 @@ impl Render for MangaRemakeApp {
             .bg(rgb(pal.bg_app))
             .child(top_bar)
             .child(workspace)
-            .child(status_bar);
-
-        if let Some(modal) = render_preview_modal(
-            &self.state,
-            &pal,
-            &mut self.thumb_cache,
-            self.editor_focus.clone(),
-            self.editor_canvas_bounds.clone(),
-            entity,
-        ) {
-            if !self.editor_focus.is_focused(_window) {
-                _window.focus(&self.editor_focus);
-            }
-            root = root.child(modal);
-        }
-
-        root
+            .child(status_bar)
     }
 }
 
@@ -534,7 +449,7 @@ pub fn handle_editor_key_down(
     ev: &KeyDownEvent,
     cx: &mut Context<MangaRemakeApp>,
 ) {
-    if !app.state.preview_open {
+    if app.state.active_tab != ActiveTab::Editor {
         return;
     }
     let key = ev.keystroke.key.as_str();

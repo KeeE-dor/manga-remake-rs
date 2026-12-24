@@ -49,15 +49,16 @@ use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActiveTab {
-    Match,
-    AutoRemake,
+    #[serde(alias = "Match", alias = "AutoRemake", alias = "BatchRename")]
+    Remake,
+    Editor,
+    Settings,
     PatchMask,
-    BatchRename,
 }
 
 impl Default for ActiveTab {
     fn default() -> Self {
-        Self::Match
+        Self::Remake
     }
 }
 
@@ -274,7 +275,7 @@ impl AppState {
             patch_prepaint: true,
             patch_layers: false,
             config: RemakeConfig::default(),
-            active_tab: ActiveTab::Match,
+            active_tab: ActiveTab::Remake,
             theme: ThemeMode::Dark,
             raw_pages: Vec::new(),
             candidate_pages: Vec::new(),
@@ -292,8 +293,8 @@ impl AppState {
             excluded: Default::default(),
             selected_row: None,
             selected_candidate: None,
-            drawer_open: true,
-            drawer_mode: DrawerMode::Params,
+            drawer_open: false,
+            drawer_mode: DrawerMode::Candidates,
             folder_pending: false,
             run_state: RunState::default(),
             active_job_id: 0,
@@ -316,7 +317,7 @@ impl AppState {
             show_mask_overlay: false,
             show_issue_overlay: false,
             compare_raw_only: false,
-            editor_view_mode: EditorViewMode::Single,
+            editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
@@ -1636,12 +1637,49 @@ impl AppState {
         self.editor_navigate_to(target_row, true);
     }
 
+    pub fn open_editor_for_row(&mut self, row_idx: usize) {
+        self.active_tab = ActiveTab::Editor;
+        self.drawer_open = false;
+        self.selected_row = Some(row_idx);
+        self.selected_candidate = None;
+        self.compare_raw_only = false;
+        self.run_preview_job(row_idx, self.blank_patch());
+    }
+
+    pub fn switch_tab(&mut self, tab: ActiveTab) {
+        if self.active_tab == ActiveTab::Editor && tab != ActiveTab::Editor {
+            // Release warm render worker when leaving Editor so GPU VRAM/RAM is freed.
+            self.editor_worker_tx = None;
+            self.editor_worker_cfg_key = None;
+            self.compare_raw_only = false;
+        }
+        self.active_tab = tab;
+        self.drawer_open = false;
+        if tab == ActiveTab::Editor && !self.run_state.is_running {
+            let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();
+            if need_load {
+                let rows = self.editable_rows();
+                let target = self
+                    .selected_row
+                    .filter(|r| rows.contains(r))
+                    .or_else(|| rows.first().copied());
+                if let Some(row) = target {
+                    self.selected_row = Some(row);
+                    self.run_preview_job(row, false);
+                }
+            }
+        }
+    }
+
     pub fn close_editor(&mut self) {
         self.preview_open = false;
         self.preview = None;
         self.compare_raw_only = false;
         self.editor_worker_tx = None;
         self.editor_worker_cfg_key = None;
+        if self.active_tab == ActiveTab::Editor {
+            self.active_tab = ActiveTab::Remake;
+        }
     }
 
     pub fn excluded(&self, item: &MatchItem) -> bool {
@@ -3174,7 +3212,7 @@ mod tests {
         st.patch_layers = true;
         assert!(st.blank_patch());
         assert!(matches!(st.effective_output(), OutputMode::LayeredFolder));
-        st.active_tab = ActiveTab::AutoRemake;
+        st.active_tab = ActiveTab::Remake;
         assert!(!st.blank_patch());
         assert!(matches!(st.effective_output(), OutputMode::DirectImage));
         assert!(matches!(st.effective_blend(), BlendMode::Poisson));
@@ -3687,7 +3725,7 @@ mod tests {
             patch_prepaint: true,
             patch_layers: false,
             config: RemakeConfig::default(),
-            active_tab: ActiveTab::Match,
+            active_tab: ActiveTab::Remake,
             theme: ThemeMode::Dark,
             raw_pages: Vec::new(),
             candidate_pages: Vec::new(),
@@ -3705,8 +3743,8 @@ mod tests {
             excluded: Default::default(),
             selected_row: None,
             selected_candidate: None,
-            drawer_open: true,
-            drawer_mode: DrawerMode::Params,
+            drawer_open: false,
+            drawer_mode: DrawerMode::Candidates,
             folder_pending: false,
             run_state: RunState::default(),
             active_job_id: 0,
@@ -3733,7 +3771,7 @@ mod tests {
             show_mask_overlay: false,
             show_issue_overlay: false,
             compare_raw_only: false,
-            editor_view_mode: EditorViewMode::Single,
+            editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
@@ -3760,7 +3798,7 @@ mod tests {
         state.apply_loaded_settings(PersistedSettings {
             config: cfg.clone(),
             theme: ThemeMode::Dark,
-            active_tab: ActiveTab::Match,
+            active_tab: ActiveTab::Remake,
             show_all_matches: true,
             drawer_open: true,
         });

@@ -11,39 +11,21 @@ pub fn render_candidate_drawer(
     thumb_cache: &mut ThumbCache,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
-    let mode_bar = div()
+    let header_bar = div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .px(px(10.0))
-        .py(px(8.0))
+        .px(px(12.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(rgb(pal.border))
         .child(
             div()
-                .flex()
-                .flex_row()
-                .gap(px(2.0))
-                .p(px(2.0))
-                .rounded(px(6.0))
-                .bg(rgb(pal.bg_input))
-                .border_1()
-                .border_color(rgb(pal.border))
-                .child(mode_pill(
-                    pal,
-                    "参数配置",
-                    state.drawer_mode == DrawerMode::Params,
-                    entity.clone(),
-                    DrawerMode::Params,
-                ))
-                .child(mode_pill(
-                    pal,
-                    "候选图库",
-                    state.drawer_mode == DrawerMode::Candidates,
-                    entity.clone(),
-                    DrawerMode::Candidates,
-                )),
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(pal.text_main))
+                .child("候选图库（手动配对 / 换图）"),
         )
         .child({
             let ent = entity.clone();
@@ -64,10 +46,7 @@ pub fn render_candidate_drawer(
                 })
         });
 
-    let body: AnyElement = match state.drawer_mode {
-        DrawerMode::Params => render_params_panel(state, pal, entity),
-        DrawerMode::Candidates => render_candidates_panel(state, pal, thumb_cache, entity),
-    };
+    let body = render_candidates_panel(state, pal, thumb_cache, entity);
 
     div()
         .w(px(320.0))
@@ -78,7 +57,7 @@ pub fn render_candidate_drawer(
         .bg(rgb(pal.bg_card))
         .rounded(px(14.0))
         .overflow_hidden()
-        .child(mode_bar)
+        .child(header_bar)
         .child(body)
         .into_any_element()
 }
@@ -220,7 +199,7 @@ fn cycle_pill(
         )
 }
 
-fn render_params_panel(
+pub(crate) fn render_params_panel(
     state: &AppState,
     pal: &ThemePalette,
     entity: Entity<MangaRemakeApp>,
@@ -915,7 +894,7 @@ fn render_params_panel(
                 )),
         ));
 
-    if state.active_tab == ActiveTab::BatchRename {
+    {
         let pick_ent = entity.clone();
         let reset_ent = entity.clone();
         let has_custom_out = state.rename_output_dir.is_some();

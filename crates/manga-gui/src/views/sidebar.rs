@@ -81,9 +81,9 @@ pub fn render_sidebar(
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let nav_items = [
-        (ActiveTab::Match, "匹配"),
-        (ActiveTab::AutoRemake, "重制"),
-        (ActiveTab::BatchRename, "命名"),
+        (ActiveTab::Remake, "重嵌"),
+        (ActiveTab::Editor, "编辑"),
+        (ActiveTab::Settings, "设置"),
     ];
 
     let nav_list = div()

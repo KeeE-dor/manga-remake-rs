@@ -106,29 +106,101 @@ pub fn render_match_list(
         OutputMode::PhotoshopCompat => "兼容 PS",
     };
 
-    let (page_title, primary_label) = match state.active_tab {
-        ActiveTab::Match => ("匹配", "开始匹配"),
-        ActiveTab::AutoRemake => ("重制", "批量导出（成图 + 工程）"),
-        ActiveTab::PatchMask => ("贴图", match (state.patch_prepaint, state.patch_layers) {
-            (true, false) => "导出预涂 PSD",
-            (false, false) => "导出空白蒙版 PSD",
-            (true, true) => "导出预涂分层包",
-            (false, true) => "导出空白分层包",
-        }),
-        ActiveTab::BatchRename => ("命名", "重命名上层图并导出"),
-    };
+    let threshold = state.config.similar_threshold;
+    let ent_th_dec = entity.clone();
+    let ent_th_inc = entity.clone();
+    let ent_match = entity.clone();
+    let ent_name = entity.clone();
+    let ent_order = entity.clone();
+    let ent_batch = entity.clone();
+    let ent_rename = entity.clone();
 
     let header_row = div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
+        .gap(px(12.0))
         .child(
             div()
-                .text_xl()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(pal.text_main))
-                .child(page_title),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(pal.text_main))
+                        .child("重嵌"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(pal.bg_panel))
+                        .border_1()
+                        .border_color(rgb(pal.border))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(pal.text_muted))
+                                .child("匹配阈值"),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .bg(rgb(pal.bg_hover))
+                                .text_xs()
+                                .text_color(rgb(pal.text_main))
+                                .child("-")
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = ent_th_dec.update(cx, |this, cx| {
+                                        this.state.config.similar_threshold =
+                                            (this.state.config.similar_threshold - 0.05)
+                                                .clamp(0.10, 0.99);
+                                        this.save_config();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family("Consolas")
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal.text_main))
+                                .child(format!("{threshold:.2}")),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .bg(rgb(pal.bg_hover))
+                                .text_xs()
+                                .text_color(rgb(pal.text_main))
+                                .child("+")
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = ent_th_inc.update(cx, |this, cx| {
+                                        this.state.config.similar_threshold =
+                                            (this.state.config.similar_threshold + 0.05)
+                                                .clamp(0.10, 0.99);
+                                        this.save_config();
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                ),
         )
         .child(
             div()
@@ -137,16 +209,14 @@ pub fn render_match_list(
                 .items_center()
                 .gap(px(8.0))
                 .when(
-                    matches!(state.active_tab, ActiveTab::AutoRemake | ActiveTab::PatchMask)
-                        && !state.run_state.is_running && state.failed_page_count() > 0,
+                    !state.run_state.is_running && state.failed_page_count() > 0,
                     |el| {
                         let ent = entity.clone();
                         let count = state.failed_page_count();
-                        let force_no_mask = state.blank_patch();
                         el.child(
                             div()
-                                .px(px(12.0))
-                                .py(px(8.0))
+                                .px(px(10.0))
+                                .py(px(7.0))
                                 .rounded(px(8.0))
                                 .cursor_pointer()
                                 .bg(rgb(pal.heat_low_bg))
@@ -155,191 +225,100 @@ pub fn render_match_list(
                                 .child(format!("仅重试失败页 ({count})"))
                                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                                     let _ = ent.update(cx, |this, cx| {
-                                        this.state.retry_failed_pages(force_no_mask);
+                                        this.state.retry_failed_pages(false);
                                         cx.notify();
                                     });
                                 }),
                         )
                     },
                 )
-                .when(state.active_tab == ActiveTab::Match, |el| {
-                    let ent_name = entity.clone();
-                    let ent_order = entity.clone();
-                    el.child(
-                        div()
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(rgb(pal.bg_hover))
-                            .text_xs()
-                            .text_color(rgb(pal.text_main))
-                            .child("按名字匹配")
-                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent_name.update(cx, |this, cx| {
-                                    this.state.run_by_name_match();
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        div()
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(rgb(pal.bg_hover))
-                            .text_xs()
-                            .text_color(rgb(pal.text_main))
-                            .child("按页序配对")
-                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent_order.update(cx, |this, cx| {
-                                    this.state.run_by_order_match();
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-                .when(
-                    matches!(state.active_tab, ActiveTab::AutoRemake | ActiveTab::PatchMask)
-                        && !state.blank_patch(),
-                    |el| {
-                        let ent = entity.clone();
-                        let on = state.config.extract_non_white_text_alpha;
-                        el.child(div()
-                            .px(px(12.0)).py(px(8.0)).rounded(px(8.0)).cursor_pointer()
-                            .bg(rgb(if on { pal.accent } else { pal.bg_hover }))
-                            .text_xs().text_color(rgb(if on { pal.accent_text } else { pal.text_main }))
-                            .child(if on { "补齐框外文字 · 开" } else { "补齐框外文字 · 关" })
-                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent.update(cx, |this, cx| {
-                                    if this.state.run_state.is_running { return; }
-                                    this.state.config.extract_non_white_text_alpha = !on;
-                                    this.state.status_message = if on {
-                                        "已关闭框外补检".into()
-                                    } else {
-                                        "已开启框外补检，请重新试做预览".into()
-                                    };
-                                    this.save_config();
-                                    cx.notify();
-                                });
-                            }))
-                    },
-                )
-                .when(
-                    matches!(
-                        state.active_tab,
-                        ActiveTab::AutoRemake | ActiveTab::PatchMask
-                    ),
-                    |el| {
-                        let ent = entity.clone();
-                        let force_no_mask = state.blank_patch();
-                        el.child(
-                            div()
-                                .px(px(16.0))
-                                .py(px(8.0))
-                                .rounded(px(8.0))
-                                .cursor_pointer()
-                                .bg(rgb(pal.bg_hover))
-                                .text_xs()
-                                .text_color(rgb(pal.text_main))
-                                .child("图像编辑 / 预览")
-                                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                    let _ = ent.update(cx, |this, cx| {
-                                        let row = this.state.selected_row.unwrap_or(0);
-                                        this.state.run_preview_job(row, force_no_mask);
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                    },
-                )
-                .child({
-                    let ent = entity.clone();
-                    let tab = state.active_tab;
+                .child(
                     div()
-                        .px(px(16.0))
-                        .py(px(8.0))
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("AI 匹配")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_match.update(cx, |this, cx| {
+                                this.state.run_match_job();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("按名字匹配")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_name.update(cx, |this, cx| {
+                                this.state.run_by_name_match();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("按页序配对")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_order.update(cx, |this, cx| {
+                                this.state.run_by_order_match();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("重命名导出")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_rename.update(cx, |this, cx| {
+                                this.state.run_rename_job();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(7.0))
                         .rounded(px(8.0))
                         .cursor_pointer()
                         .bg(rgb(pal.accent))
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.accent_text))
-                        .child(primary_label)
+                        .child("批量重制导出（成图 + 工程）")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            let _ = ent.update(cx, |this, cx| {
-                                match tab {
-                                    ActiveTab::Match => this.state.run_match_job(),
-                                    ActiveTab::AutoRemake => this.state.run_batch_job(false),
-                                    ActiveTab::PatchMask => this.state.run_batch_job(this.state.blank_patch()),
-                                    ActiveTab::BatchRename => this.state.run_rename_job(),
-                                }
+                            let _ = ent_batch.update(cx, |this, cx| {
+                                this.state.run_batch_job(false);
                                 cx.notify();
                             });
-                        })
-                }),
+                        }),
+                ),
         );
-
-    let kpi_strip = div()
-        .min_h(px(112.0))
-        .w_full()
-        .flex()
-        .flex_row()
-        .gap(px(16.0))
-        .child(kpi_card(
-            pal,
-            "底图",
-            format!("{raw_count}"),
-            "页",
-            raw_dir_name,
-            None,
-        ))
-        .child(kpi_card(
-            pal,
-            "汉化",
-            format!("{cand_count}"),
-            "页",
-            if state.config.match_from_son {
-                "含子目录".to_string()
-            } else {
-                "单层目录".to_string()
-            },
-            None,
-        ))
-        .child(kpi_card(
-            pal,
-            "匹配率",
-            format!("{match_rate:.1}"),
-            "%",
-            format!("{matched_count} / {total_count}"),
-            Some((match_rate / 100.0).clamp(0.0, 1.0)),
-        ))
-        .child(kpi_card(
-            pal,
-            "对齐融合",
-            align_short.to_string(),
-            "",
-            format!("{blend_short} · {out_short}"),
-            None,
-        ))
-        .child(kpi_card(
-            pal,
-            "推理引擎",
-            if state.config.use_gpu_directml {
-                "DirectML".to_string()
-            } else {
-                "CPU".to_string()
-            },
-            "",
-            format!(
-                "{}/{} · {} ms",
-                state.run_state.progress_done,
-                state.run_state.progress_total,
-                state.run_state.elapsed_ms
-            ),
-            None,
-        ));
 
     let table_header = div()
         .h(px(36.0))
@@ -370,10 +349,7 @@ pub fn render_match_list(
     let kept = state
         .match_items
         .iter()
-        .filter(|i| match state.active_tab {
-            ActiveTab::BatchRename => state.rename_included(i),
-            _ => state.included(i),
-        })
+        .filter(|i| state.included(i))
         .count();
     let rejected = state
         .match_items
@@ -471,11 +447,7 @@ pub fn render_match_list(
             div()
                 .text_xs()
                 .text_color(rgb(pal.text_subtle))
-                .child(if state.active_tab == ActiveTab::BatchRename {
-                    format!("导出 {kept} 页 · 已排除 {rejected} · 已有目录自动加序号")
-                } else {
-                    format!("将处理 {kept} · 已排除 {rejected}")
-                }),
+                .child(format!("已配对 {matched_count}/{total_count} · 将处理 {kept} · 已排除 {rejected}")),
         );
     let list = if indices.is_empty() {
         None
@@ -771,16 +743,10 @@ pub fn render_match_list(
                                             .when(paired, |el| {
                                                 el.child(small_btn(
                                                     pal,
-                                                    "预览",
+                                                    "编辑",
                                                     move |_win, cx| {
                                                         let _ = ent_prev.update(cx, |this, cx| {
-                                                            if this.state.selected_row != Some(idx)
-                                                            {
-                                                                this.state.selected_candidate =
-                                                                    None;
-                                                            }
-                                                            this.state.selected_row = Some(idx);
-                                                            this.state.run_preview_job(idx, this.state.blank_patch());
+                                                            this.state.open_editor_for_row(idx);
                                                             cx.notify();
                                                         });
                                                     },
@@ -932,10 +898,9 @@ pub fn render_match_list(
         .h_full()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(px(12.0))
         .overflow_hidden()
         .child(header_row)
-        .child(kpi_strip)
         .child(table_card)
         .into_any_element()
 }
