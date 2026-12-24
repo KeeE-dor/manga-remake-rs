@@ -381,11 +381,14 @@ impl AppState {
         };
 
         state.config.koharu_layout = true;
+        state.config.roma_refine = true;
         if let Some(path) = Self::settings_path() {
             if let Ok(text) = fs::read_to_string(&path) {
                 state.apply_loaded_settings_json(&text);
             }
         }
+        state.config.koharu_layout = true;
+        state.config.roma_refine = true;
         state.capabilities = probe_capabilities_with_manager(
             &state.session_manager,
             None,

@@ -229,19 +229,6 @@ fn render_koharu_align_section(
         pal,
         "Koharu 高清直覆",
         vec![
-            setting_toggle_row(
-                state,
-                pal,
-                "roma_refine",
-                "RoMa V2 分镜校准",
-                "对每个分镜独立计算残余微移，仅在误差真实降低时生效",
-                state.config.roma_refine,
-                true,
-                entity.clone(),
-                |this| {
-                    this.state.config.roma_refine = !this.state.config.roma_refine;
-                },
-            ),
             setting_select_row(
                 state,
                 pal,
@@ -580,7 +567,7 @@ fn setting_row(
             let tooltip = div()
                 .absolute()
                 .left(px(18.0))
-                .top(px(42.0))
+                .top(px(-30.0))
                 .max_w(px(440.0))
                 .px(px(10.0))
                 .py(px(6.0))
