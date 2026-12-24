@@ -149,6 +149,7 @@ pub enum WorkerEvent {
         result: Result<Option<PathBuf>, String>,
     },
     RenameOutputFolderPicked(Result<Option<PathBuf>, String>),
+    EnvHealthChecked(Result<PathBuf, String>),
     MatchProgress(MatchProgress),
     MatchFinished {
         raw_pages: Vec<PageRef>,
@@ -397,6 +398,14 @@ impl AppState {
             state.config.use_gpu_directml,
             false,
         );
+        // Run non-blocking startup environment self-check (weights + Python deps).
+        let health_tx = state.event_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("env-health-check".into())
+            .spawn(move || {
+                let res = manga_core::layout_worker::check_environment_health();
+                let _ = health_tx.send(WorkerEvent::EnvHealthChecked(res));
+            });
         state
     }
 
@@ -2673,6 +2682,23 @@ impl AppState {
                         Err(msg) => {
                             self.error_message = Some(msg.clone());
                             self.status_message = format!("错误：{msg}");
+                        }
+                    }
+                }
+                WorkerEvent::EnvHealthChecked(result) => {
+                    if !self.run_state.is_running && self.error_message.is_none() {
+                        changed = true;
+                        match result {
+                            Ok(_) => {
+                                if self.status_message.starts_with("就绪") {
+                                    self.status_message =
+                                        "环境就绪 · Koharu + RoMa 可用".to_string();
+                                }
+                            }
+                            Err(msg) => {
+                                self.error_message = Some(format!("环境体检未通过：{msg}"));
+                                self.status_message = format!("环境缺失：{msg}");
+                            }
                         }
                     }
                 }

@@ -181,6 +181,34 @@ fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()>
     Ok(())
 }
 
+/// Runs a non-invasive startup self-check for Koharu/RoMa weights, script, and Python deps.
+pub fn check_environment_health() -> Result<PathBuf, String> {
+    let weights = crate::adapters::resolve_model_path("koharu.safetensors", None)
+        .ok_or_else(|| "缺少 models/koharu.safetensors".to_string())?;
+    if crate::adapters::resolve_model_path("roma.pt", None).is_none() {
+        return Err("缺少 models/roma.pt".to_string());
+    }
+    let root = weights
+        .parent()
+        .and_then(|v| v.parent())
+        .ok_or_else(|| "模型目录结构异常".to_string())?
+        .canonicalize()
+        .map_err(|e| format!("无法解析程序根目录: {e}"))?;
+    let script = root.join("scripts/koharu_layout.py");
+    if !script.is_file() {
+        return Err("缺少 scripts/koharu_layout.py".to_string());
+    }
+    let candidates = resolve_python_candidates().map_err(|e| e.to_string())?;
+    let mut last_err = None;
+    for candidate in candidates {
+        match preflight_python_dependencies(&candidate, &script) {
+            Ok(()) => return Ok(candidate),
+            Err(err) => last_err = Some(err.to_string()),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "未找到通过依赖预检的 Python 解释器".to_string()))
+}
+
 impl Worker {
     pub fn start() -> io::Result<Self> {
         let weights = crate::adapters::resolve_model_path("koharu.safetensors", None)
