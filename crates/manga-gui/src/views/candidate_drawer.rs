@@ -916,15 +916,83 @@ fn render_params_panel(
         ));
 
     if state.active_tab == ActiveTab::BatchRename {
-        panel = panel.child(section_card(pal, "批量命名").child(switch_pill(
-            pal,
-            "保留未匹配底图",
-            state.config.rename_copy,
-            entity,
-            |this| {
-                this.state.config.rename_copy = !this.state.config.rename_copy;
-            },
-        )));
+        let pick_ent = entity.clone();
+        let reset_ent = entity.clone();
+        let has_custom_out = state.rename_output_dir.is_some();
+        let out_label = state
+            .rename_output_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "自动（底图同级 *_renamed 新文件夹）".to_string());
+        panel = panel.child(
+            section_card(pal, "批量命名（上层图改名为底图名）")
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(pal.text_subtle))
+                        .child("将已配对的上层图改为对应底图的文件名（保留上层图后缀），复制到输出文件夹"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(format!("输出目录：{out_label}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(rgb(pal.accent))
+                                .text_xs()
+                                .text_color(rgb(pal.accent_text))
+                                .child("选择输出文件夹")
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = pick_ent.update(cx, |this, cx| {
+                                        this.state.pick_folder_for_rename_output();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .when(has_custom_out, |el| {
+                            el.child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(pal.bg_hover))
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_main))
+                                    .child("恢复默认")
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let _ = reset_ent.update(cx, |this, cx| {
+                                            this.state.rename_output_dir = None;
+                                            this.state.status_message =
+                                                "已恢复默认命名输出目录".to_string();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
+                )
+                .child(switch_pill(
+                    pal,
+                    "同时复制未匹配底图",
+                    state.config.rename_copy,
+                    entity,
+                    |this| {
+                        this.state.config.rename_copy = !this.state.config.rename_copy;
+                    },
+                )),
+        );
     }
 
     panel.into_any_element()

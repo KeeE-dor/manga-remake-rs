@@ -15,7 +15,7 @@ use ort::value::Tensor;
 use pathfinding::kuhn_munkres::kuhn_munkres;
 use pathfinding::matrix::Matrix;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -974,6 +974,103 @@ pub fn decisions_to_match_items(
         .collect()
 }
 
+fn page_name_stem_key(page: &PageRef) -> String {
+    let stem = page
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&page.display_name);
+    let base = match page.region {
+        crate::split::CropRegion::Full => stem.to_string(),
+        crate::split::CropRegion::RightHalf => format!("{stem}_1"),
+        crate::split::CropRegion::LeftHalf => format!("{stem}_2"),
+    };
+    base.to_ascii_lowercase()
+}
+
+fn page_relative_parent_key(page: &PageRef) -> String {
+    if !page.relative_path.as_os_str().is_empty() && page.relative_path.is_relative() {
+        if let Some(parent) = page.relative_path.parent() {
+            return parent.to_string_lossy().to_ascii_lowercase();
+        }
+    }
+    String::new()
+}
+
+/// Deterministic filename-stem matching (ignoring file extensions).
+/// Only matches when raw and candidate share the exact same filename stem (case-insensitive).
+/// Unmatched raw pages remain unmatched and are never force-paired.
+pub fn match_by_name(
+    raw_pages: &[PageRef],
+    candidate_pages: &[PageRef],
+) -> Result<Vec<MatchItem>, CoreError> {
+    if raw_pages.is_empty() {
+        return Ok(Vec::new());
+    }
+    if candidate_pages.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "候选目录为空，无法执行按名字匹配".to_string(),
+        ));
+    }
+
+    let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, cand) in candidate_pages.iter().enumerate() {
+        by_stem
+            .entry(page_name_stem_key(cand))
+            .or_default()
+            .push(idx);
+    }
+
+    let mut items = Vec::with_capacity(raw_pages.len());
+    for raw_page in raw_pages {
+        let raw_id = page_id_from_ref(raw_page);
+        let key = page_name_stem_key(raw_page);
+        let raw_parent = page_relative_parent_key(raw_page);
+        let chosen = by_stem.get(&key).and_then(|indices| {
+            indices
+                .iter()
+                .copied()
+                .find(|&idx| page_relative_parent_key(&candidate_pages[idx]) == raw_parent)
+                .or_else(|| indices.first().copied())
+        });
+
+        if let Some(cand_idx) = chosen {
+            let cand = candidate_pages[cand_idx].clone();
+            let cand_id = page_id_from_ref(&cand);
+            let decision = MatchDecision::manual(
+                raw_id,
+                Some(cand_id),
+                MatchStatus::Confirmed,
+                Some("按文件名匹配（忽略后缀）".to_string()),
+            );
+            items.push(MatchItem {
+                raw_page: raw_page.clone(),
+                match_page: Some(cand),
+                similarity: None,
+                source: MatchSource::Manual,
+                decision: Some(decision),
+            });
+        } else {
+            let decision = MatchDecision::manual(
+                raw_id,
+                None,
+                MatchStatus::Unmatched,
+                Some("未找到同名上层图".to_string()),
+            );
+            items.push(MatchItem {
+                raw_page: raw_page.clone(),
+                match_page: None,
+                similarity: None,
+                source: MatchSource::Manual,
+                decision: Some(decision),
+            });
+        }
+    }
+
+    Ok(items)
+}
+
 /// Explicit position-based pairing requested by the user.
 /// Never fabricates similarity scores (`similarity` is always `None`).
 pub fn match_by_order(
@@ -1096,7 +1193,7 @@ pub fn match_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     fn dummy_page(name: &str) -> PageRef {
         let rel = std::path::PathBuf::from(format!("{name}.png"));
@@ -1372,6 +1469,47 @@ mod tests {
         assert_eq!(stats_bo.auto_accepted_count, 0);
         assert_eq!(stats_bo.by_order_count, 1);
         assert_eq!(stats_bo.auto_coverage, 0.0);
+    }
+
+    #[test]
+    fn test_match_by_name_ignores_extension_and_skips_unmatched() {
+        let make = |path: &str, rel: &str| PageRef {
+            path: std::path::PathBuf::from(path),
+            relative_path: std::path::PathBuf::from(rel),
+            region: crate::split::CropRegion::Full,
+            display_name: std::path::Path::new(rel)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(rel)
+                .to_string(),
+            content_fingerprint: None,
+            source_root_id: String::new(),
+        };
+        let raws = vec![
+            make("raw/001.png", "001.png"),
+            make("raw/002.WEBP", "002.WEBP"),
+            make("raw/003.png", "003.png"),
+        ];
+        let cands = vec![
+            make("top/002.jpg", "002.jpg"),
+            make("top/001.jpeg", "001.jpeg"),
+            make("top/999.png", "999.png"),
+        ];
+        let items = match_by_name(&raws, &cands).expect("match_by_name should succeed");
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0].match_page.as_ref().map(|p| p.path.as_path()),
+            Some(std::path::Path::new("top/001.jpeg"))
+        );
+        assert_eq!(
+            items[1].match_page.as_ref().map(|p| p.path.as_path()),
+            Some(std::path::Path::new("top/002.jpg"))
+        );
+        assert!(items[2].match_page.is_none());
+        assert_eq!(
+            items[2].decision.as_ref().map(|d| d.status),
+            Some(MatchStatus::Unmatched)
+        );
     }
 
     #[test]

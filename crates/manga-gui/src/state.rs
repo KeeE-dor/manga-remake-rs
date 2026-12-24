@@ -21,7 +21,8 @@ use manga_core::domain::{
     WARN_MASK_EXCESSIVE_DIFF,
 };
 use manga_core::matcher::{
-    assign_matches, compute_similarity_matrix, decisions_to_match_items, match_by_order,
+    assign_matches, compute_similarity_matrix, decisions_to_match_items, match_by_name,
+    match_by_order,
     AssignmentOptions, AssignmentStrategy, MatchItem, MatchProgress, MatchSource, MatchStats,
     ResNet50FeatureExtractor,
 };
@@ -109,6 +110,7 @@ pub enum WorkerEvent {
         raw: bool,
         result: Result<Option<PathBuf>, String>,
     },
+    RenameOutputFolderPicked(Result<Option<PathBuf>, String>),
     MatchProgress(MatchProgress),
     MatchFinished {
         raw_pages: Vec<PageRef>,
@@ -230,6 +232,7 @@ pub struct AppState {
     pub zoom_percent: u32,
     pub last_results: Vec<PageResult>,
     pub last_rename_report: Option<RenameReport>,
+    pub rename_output_dir: Option<PathBuf>,
     pub event_tx: Sender<WorkerEvent>,
     pub event_rx: Receiver<WorkerEvent>,
 }
@@ -284,6 +287,7 @@ impl AppState {
             zoom_percent: 100,
             last_results: Vec::new(),
             last_rename_report: None,
+            rename_output_dir: None,
             event_tx,
             event_rx,
         };
@@ -939,6 +943,64 @@ impl AppState {
             }
             Err(e) => {
                 let msg = format!("按页序配对失败: {e}");
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+            }
+        }
+    }
+
+    pub fn run_by_name_match(&mut self) {
+        if self.run_state.is_running {
+            return;
+        }
+        self.error_message = None;
+        let raw_pages =
+            match scan_pages(&self.config.match_to_dir, self.config.match_from_son, true) {
+                Ok(p) => p,
+                Err(e) => {
+                    let msg = format!("底图扫描失败: {e}");
+                    self.error_message = Some(msg.clone());
+                    self.status_message = format!("错误：{msg}");
+                    return;
+                }
+            };
+        let candidate_pages = match scan_pages(
+            &self.config.match_from_dir,
+            self.config.match_from_son,
+            true,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("上层图扫描失败: {e}");
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+                return;
+            }
+        };
+        match match_by_name(&raw_pages, &candidate_pages) {
+            Ok(items) => {
+                let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
+                let total = items.len();
+                self.raw_pages = raw_pages;
+                self.candidate_pages = candidate_pages;
+                self.reset_batch_history();
+                self.selected_candidate = None;
+                self.match_items = items;
+                self.cached_raw_embeddings = None;
+                self.cached_cand_embeddings = None;
+                self.cached_similarity_matrix = None;
+                self.match_stats = MatchStats::from_items(&self.match_items);
+                self.selected_row = if self.match_items.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                };
+                self.status_message = format!(
+                    "按名字匹配完成：{matched_cnt}/{total} 页（仅匹配同名文件，忽略后缀）"
+                );
+            }
+            Err(e) => {
+                let msg = format!("按名字匹配失败: {e}");
                 self.error_message = Some(msg.clone());
                 self.status_message = format!("错误：{msg}");
             }
@@ -1998,15 +2060,46 @@ impl AppState {
             elapsed_ms: 0,
         };
         let raw_dir = self.config.match_to_dir.clone();
+        let top_dir = self.config.match_from_dir.clone();
+        let custom_output_dir = self.rename_output_dir.clone();
+        if let Some(ref custom_dir) = custom_output_dir {
+            let norm = |p: &Path| {
+                p.canonicalize()
+                    .unwrap_or_else(|_| p.to_path_buf())
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+            };
+            let target_key = norm(custom_dir);
+            if target_key == norm(&raw_dir) || target_key == norm(&top_dir) {
+                let msg = "命名输出文件夹不能与底图或上层图目录相同，请选择另一个文件夹".to_string();
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+                self.run_state.is_running = false;
+                return;
+            }
+        }
         let tx = self.event_tx.clone();
 
         std::thread::spawn(move || {
-            let output_root = match reserve_rename_dir(&raw_dir) {
-                Ok(dir) => dir,
-                Err(e) => {
-                    let _ = tx.send(WorkerEvent::Error(format!("无法创建命名输出目录：{e}")));
-                    return;
-                }
+            let output_root = match custom_output_dir {
+                Some(dir) => match std::fs::create_dir_all(&dir) {
+                    Ok(()) => dir,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(format!(
+                            "无法创建命名输出目录：{e}"
+                        )));
+                        return;
+                    }
+                },
+                None => match reserve_rename_dir(&raw_dir) {
+                    Ok(dir) => dir,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(format!(
+                            "无法创建命名输出目录：{e}"
+                        )));
+                        return;
+                    }
+                },
             };
             match execute_rename_pages(
                 &items,
@@ -2043,6 +2136,23 @@ impl AppState {
                         Ok(Some(_)) => self.error_message = Some("任务进行中，未更改目录".into()),
                         Ok(None) => (),
                         Err(e) => self.error_message = Some(e),
+                    }
+                }
+                WorkerEvent::RenameOutputFolderPicked(result) => {
+                    self.folder_pending = false;
+                    changed = true;
+                    match result {
+                        Ok(Some(folder)) if !self.run_state.is_running => {
+                            self.rename_output_dir = Some(folder.clone());
+                            self.error_message = None;
+                            self.status_message =
+                                format!("已设置命名输出文件夹：{}", folder.display());
+                        }
+                        Ok(_) => {}
+                        Err(msg) => {
+                            self.error_message = Some(msg.clone());
+                            self.status_message = format!("错误：{msg}");
+                        }
                     }
                 }
                 WorkerEvent::MatchProgress(prog) => {
@@ -2314,6 +2424,30 @@ impl AppState {
                 .set_title("选择汉化图文件夹")
                 .pick_folder()
         });
+    }
+
+    pub fn pick_folder_for_rename_output(&mut self) {
+        if self.run_state.is_running || self.folder_pending {
+            return;
+        }
+        self.folder_pending = true;
+        self.error_message = None;
+        let tx = self.event_tx.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("folder-picker-rename".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rfd::FileDialog::new()
+                        .set_title("选择命名输出文件夹")
+                        .pick_folder()
+                }))
+                .map_err(|_| "无法打开文件夹选择器，请重试".to_owned());
+                let _ = tx.send(WorkerEvent::RenameOutputFolderPicked(result));
+            })
+        {
+            self.folder_pending = false;
+            self.error_message = Some(format!("无法启动目录选择器: {err}"));
+        }
     }
 
     pub fn cycle_blend_mode(&mut self) {
@@ -3251,6 +3385,7 @@ mod tests {
             zoom_percent: 100,
             last_results: Vec::new(),
             last_rename_report: None,
+            rename_output_dir: None,
             event_tx,
             event_rx,
         }

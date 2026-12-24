@@ -115,7 +115,7 @@ pub fn render_match_list(
             (true, true) => "导出预涂分层包",
             (false, true) => "导出空白分层包",
         }),
-        ActiveTab::BatchRename => ("命名", "导出到新文件夹"),
+        ActiveTab::BatchRename => ("命名", "重命名上层图并导出"),
     };
 
     let header_row = div()
@@ -163,8 +163,26 @@ pub fn render_match_list(
                     },
                 )
                 .when(state.active_tab == ActiveTab::Match, |el| {
-                    let ent = entity.clone();
+                    let ent_name = entity.clone();
+                    let ent_order = entity.clone();
                     el.child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .bg(rgb(pal.bg_hover))
+                            .text_xs()
+                            .text_color(rgb(pal.text_main))
+                            .child("按名字匹配")
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                let _ = ent_name.update(cx, |this, cx| {
+                                    this.state.run_by_name_match();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
                         div()
                             .px(px(12.0))
                             .py(px(8.0))
@@ -175,7 +193,7 @@ pub fn render_match_list(
                             .text_color(rgb(pal.text_main))
                             .child("按页序配对")
                             .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent.update(cx, |this, cx| {
+                                let _ = ent_order.update(cx, |this, cx| {
                                     this.state.run_by_order_match();
                                     cx.notify();
                                 });
