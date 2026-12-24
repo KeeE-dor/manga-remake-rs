@@ -2,11 +2,12 @@ use crate::app::{handle_editor_key_down, MangaRemakeApp};
 use crate::editor::{BrushStrokeMode, EditorViewMode, MAX_BRUSH_RADIUS, MIN_BRUSH_RADIUS};
 use crate::state::AppState;
 use crate::thumbs::ThumbCache;
+use crate::views::render_vertical_scrollbar;
 use crate::views::sidebar::ThemePalette;
 use gpui::{
     canvas, div, img, prelude::*, px, rgb, AnyElement, Bounds, CursorStyle, Entity, FocusHandle,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollWheelEvent,
-    SharedString,
+    SharedString, UniformListScrollHandle,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -70,6 +71,9 @@ pub fn render_editor_view(
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    queue_scroll: UniformListScrollHandle,
+    queue_scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
+    queue_scrollbar_dragging: Rc<Cell<bool>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let editable_rows = state.editable_rows();
@@ -122,7 +126,7 @@ pub fn render_editor_view(
                 .child("暂无页面")
                 .into_any_element()
         } else {
-            gpui::uniform_list(
+            let list_el = gpui::uniform_list(
                 SharedString::from("editor-page-queue"),
                 queue_rows.len(),
                 move |range, _win, cx| {
@@ -230,8 +234,25 @@ pub fn render_editor_view(
                         .collect()
                 },
             )
+            .track_scroll(queue_scroll.clone())
             .flex_1()
-            .into_any_element()
+            .h_full();
+            let sb = render_vertical_scrollbar(
+                queue_scroll,
+                queue_scrollbar_bounds,
+                queue_scrollbar_dragging,
+                pal,
+                entity.clone(),
+            );
+            div()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .flex()
+                .flex_row()
+                .child(list_el)
+                .child(sb)
+                .into_any_element()
         });
 
     let ent_key = entity.clone();

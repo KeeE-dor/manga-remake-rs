@@ -1,8 +1,14 @@
 use crate::app::MangaRemakeApp;
 use crate::state::{ActiveTab, AppState, MatchFilter};
 use crate::thumbs::ThumbCache;
+use crate::views::render_vertical_scrollbar;
 use crate::views::sidebar::ThemePalette;
-use gpui::{div, img, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton, SharedString};
+use gpui::{
+    div, img, prelude::*, px, rgb, rgba, AnyElement, Bounds, Entity, MouseButton, Pixels,
+    SharedString, UniformListScrollHandle,
+};
+use std::cell::Cell;
+use std::rc::Rc;
 use manga_core::config::{AlignMode, BlendMode, OutputMode};
 use manga_core::domain::{AlignmentQualityGrade, PageOutcomeStatus};
 use manga_core::matcher::MatchSource;
@@ -67,6 +73,9 @@ pub fn render_match_list(
     state: &AppState,
     pal: &ThemePalette,
     _thumb_cache: &mut ThumbCache,
+    scroll_handle: UniformListScrollHandle,
+    scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
+    scrollbar_dragging: Rc<Cell<bool>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let raw_count = state.raw_pages.len();
@@ -241,7 +250,7 @@ pub fn render_match_list(
                         .bg(rgb(pal.bg_hover))
                         .text_xs()
                         .text_color(rgb(pal.text_main))
-                        .child("图像匹配")
+                        .child("匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_match.update(cx, |this, cx| {
                                 this.state.run_match_job();
@@ -275,7 +284,7 @@ pub fn render_match_list(
                         .bg(rgb(pal.bg_hover))
                         .text_xs()
                         .text_color(rgb(pal.text_main))
-                        .child("按页序配对")
+                        .child("按页数匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_order.update(cx, |this, cx| {
                                 this.state.run_by_order_match();
@@ -431,8 +440,8 @@ pub fn render_match_list(
             "pairs-{}-{:?}-{:?}-{}",
             state.sort_anomalies, state.sort_scores, state.match_filter, state.large_pairs
         );
-        Some(
-            gpui::uniform_list(
+        let ent_sb = entity.clone();
+        let list_el = gpui::uniform_list(
                 SharedString::from(id),
                 indices.len(),
                 move |range, _, cx| {
@@ -752,9 +761,26 @@ pub fn render_match_list(
                         .collect()
                 },
             )
+            .track_scroll(scroll_handle.clone())
             .flex_1()
-            .w_full()
-            .into_any_element(),
+            .h_full();
+        let sb = render_vertical_scrollbar(
+            scroll_handle,
+            scrollbar_bounds,
+            scrollbar_dragging,
+            pal,
+            ent_sb,
+        );
+        Some(
+            div()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .flex()
+                .flex_row()
+                .child(list_el)
+                .child(sb)
+                .into_any_element(),
         )
     };
     let empty_card = div()
@@ -779,23 +805,66 @@ pub fn render_match_list(
                 .child("在左下角选择底图与汉化文件夹后开始匹配"),
         )
         .child({
-            let ent = entity.clone();
+            let ent_m = entity.clone();
+            let ent_o = entity.clone();
+            let ent_n = entity.clone();
             div()
-                .px(px(18.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .bg(rgb(pal.accent))
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(pal.accent_text))
-                .child("开始匹配")
-                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                    let _ = ent.update(cx, |this, cx| {
-                        this.state.run_match_job();
-                        cx.notify();
-                    });
-                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .px(px(18.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.accent))
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal.accent_text))
+                        .child("匹配")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_m.update(cx, |this, cx| {
+                                this.state.run_match_job();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("按页数匹配")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_o.update(cx, |this, cx| {
+                                this.state.run_by_order_match();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgb(pal.bg_hover))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child("按名字匹配")
+                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            let _ = ent_n.update(cx, |this, cx| {
+                                this.state.run_by_name_match();
+                                cx.notify();
+                            });
+                        }),
+                )
         })
         .into_any_element();
 

@@ -7,7 +7,7 @@ use crate::views::settings_view::render_settings_view;
 use crate::views::sidebar::{palette_for, render_sidebar};
 use gpui::{
     div, prelude::*, px, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels,
-    Render, Window,
+    Render, UniformListScrollHandle, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,6 +20,12 @@ pub struct MangaRemakeApp {
     pub editor_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub match_list_scroll: UniformListScrollHandle,
+    pub match_scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub match_scrollbar_dragging: Rc<Cell<bool>>,
+    pub editor_queue_scroll: UniformListScrollHandle,
+    pub editor_scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub editor_scrollbar_dragging: Rc<Cell<bool>>,
 }
 
 impl MangaRemakeApp {
@@ -31,6 +37,12 @@ impl MangaRemakeApp {
             editor_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             brush_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             hardness_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            match_list_scroll: UniformListScrollHandle::new(),
+            match_scrollbar_bounds: Rc::new(Cell::new(Bounds::default())),
+            match_scrollbar_dragging: Rc::new(Cell::new(false)),
+            editor_queue_scroll: UniformListScrollHandle::new(),
+            editor_scrollbar_bounds: Rc::new(Cell::new(Bounds::default())),
+            editor_scrollbar_dragging: Rc::new(Cell::new(false)),
         };
         app.state.theme = theme;
 
@@ -101,6 +113,9 @@ impl Render for MangaRemakeApp {
                         self.editor_canvas_bounds.clone(),
                         self.brush_slider_bounds.clone(),
                         self.hardness_slider_bounds.clone(),
+                        self.editor_queue_scroll.clone(),
+                        self.editor_scrollbar_bounds.clone(),
+                        self.editor_scrollbar_dragging.clone(),
                         entity.clone(),
                     ))
             }
@@ -113,8 +128,15 @@ impl Render for MangaRemakeApp {
                 .flex()
                 .child(render_settings_view(&self.state, &pal, entity.clone())),
             ActiveTab::Remake | ActiveTab::PatchMask => {
-                let match_list =
-                    render_match_list(&self.state, &pal, &mut self.thumb_cache, entity.clone());
+                let match_list = render_match_list(
+                    &self.state,
+                    &pal,
+                    &mut self.thumb_cache,
+                    self.match_list_scroll.clone(),
+                    self.match_scrollbar_bounds.clone(),
+                    self.match_scrollbar_dragging.clone(),
+                    entity.clone(),
+                );
                 let mut area = div()
                     .flex_1()
                     .h_full()
