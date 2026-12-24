@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use gpui::{px, size, AppContext, Application, Bounds, WindowBounds, WindowOptions};
 use manga_remaker_ui::app::MangaRemakeApp;
 use manga_remaker_ui::state::AppState;
