@@ -4,6 +4,17 @@
 更新日期：2026-12-24  
 独立启动入口：`start-rust.bat`（旧版 Python 入口 `..\start.bat` 原样保留）
 
+## 2026-12-24 深夜更新
+
+- **架构模块化拆分与清理**：移除废弃代码（旧 `preview_modal.rs`、`ps_bridge.rs`、`PhotoshopCompat`），拆分 `state/`、`ui/`、`views/editor/`、`adapters/export/`、`application/render/` 与 `align/`；`settings.json` 改为原子写入。
+- **编辑器缩放割裂修复**：静止/缩放/悬停时渲染单张完整合成图，仅涂抹瞬间叠加精确浮点坐标的脏瓦片，彻底消除 `175%` / `231%` 等非整数缩放下的黑线与错位割裂。
+- **滚动条与交互流畅度优化**：
+  - 滚动条加粗至 `16px`（滑块 `10px`），仅按住拖动时高亮；修复移出轨道粘连拖动；大幅度拖动时暂停中间页缩略图解码并做节流。
+  - 侧边栏与设置页签切换改用原生 VSync 驱动的近临界阻尼丝滑过渡（无抖动、空载 0% CPU）。
+  - 设置下拉框与弹出菜单严格对齐宽度（`168px`）并带 `160ms` 缓出展开动画。
+  - 设置悬停提示改为仅悬停名称文字触发，延时 `0.5s` 后原地纯透明度渐变显现。
+- **示例配置同步**：`docs/config.example.v2.json` 已更新为当前默认流程（`align.xfeat_homography` + `mask.hybrid_text_bubble` + `koharu_layout: true` + `roma_refine: true` + `export.image` + PNG）。
+
 ## 2026-12-24 晚间更新
 
 - **默认强制开启 Koharu 高清直覆**：启动时与读取旧配置后均自动启用 `koharu_layout = true`、`roma_refine = true` 与 `segment_model = HybridTextBubble`，确保全新安装直接走 Koharu + RoMa V2 原像素直覆流程（不再误落回旧 ResNetUNet）。

@@ -381,17 +381,12 @@ impl AppState {
             event_rx,
         };
 
-        state.config.koharu_layout = true;
-        state.config.roma_refine = true;
-        state.config.segment_model = SegmentModel::HybridTextBubble;
         if let Some(path) = Self::settings_path() {
             if let Ok(text) = fs::read_to_string(&path) {
                 state.apply_loaded_settings_json(&text);
             }
         }
-        state.config.koharu_layout = true;
-        state.config.roma_refine = true;
-        state.config.segment_model = SegmentModel::HybridTextBubble;
+        apply_product_defaults(&mut state.config);
         state.capabilities = probe_capabilities_with_manager(
             &state.session_manager,
             None,
@@ -409,6 +404,14 @@ impl AppState {
         state
     }
 
+}
+
+/// Enforces the current product-default pipeline (Koharu HighRes + RoMa V2 + Hybrid mask)
+/// after loading persisted settings.
+fn apply_product_defaults(config: &mut RemakeConfig) {
+    config.koharu_layout = true;
+    config.roma_refine = true;
+    config.segment_model = SegmentModel::HybridTextBubble;
 }
 
 mod batch_jobs;

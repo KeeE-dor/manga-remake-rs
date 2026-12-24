@@ -1199,12 +1199,19 @@
         );
         assert_eq!(
             report.config.align.algorithm_id,
-            manga_core::domain::config_v2::ids::ALIGN_DIRECT_RESIZE
+            manga_core::domain::config_v2::ids::ALIGN_XFEAT_HOMOGRAPHY
         );
         assert_eq!(
             report.config.mask.model_id,
-            manga_core::domain::config_v2::ids::MASK_BUBBLE_UNET
+            manga_core::domain::config_v2::ids::MASK_HYBRID_TEXT_BUBBLE
         );
+        assert!(report.config.mask.koharu_layout);
+        assert!(report.config.mask.roma_refine);
+        assert_eq!(
+            report.config.output.exporter_id,
+            manga_core::domain::config_v2::ids::EXPORT_IMAGE
+        );
+        assert!(!report.config.output.rename_copy);
         assert!(!report.config.enhance.enable_bubble_upscale);
         assert_eq!(report.config.enhance.upscale_model_id, None);
         assert!(!report.config.resource.use_gpu_directml);

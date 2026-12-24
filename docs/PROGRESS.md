@@ -425,3 +425,17 @@
 - **修复全新安装未真正进入 Koharu 高清直覆的 bug**：`crates/manga-gui/src/state.rs` 的 `AppState::load_or_default()` 在加载设置前后补充强制 `state.config.segment_model = SegmentModel::HybridTextBubble;`，并新增单测 `test_default_state_enables_koharu_direct_overlay` 验证 `cfg_v2.mask.koharu_layout == true && cfg_v2.mask.model_id == "mask.hybrid_text_bubble"`。
 - **清理中断的半成品候选目录**：删除 `dist/candidate-20261224215902329/`，保持 `dist/` 仅包含正式发布目录 `dist/manga-remaker-ui/`。
 - **同步更新发布文档**：更新 `docs/RELEASE_NOTES.md` 与 `docs/PROGRESS.md`，反映最新的三页签 UI、128px 瓦片内置编辑器、`mrp` / `psd` / `分层包` 导出模式及默认直覆行为。
+
+## 2026-12-24 深夜：结构拆分去屎山化与交互打磨
+
+- **Phase 1A–4 结构重构**（`9371f75`–`da57b4b`）：
+  - 移除废弃代码（`preview_modal.rs`、`ps_bridge.rs`、`OutputMode::PhotoshopCompat` 及冗余参数抽屉），保留旧 JSON 向 `NativePsd` 的兼容迁移。
+  - GUI 拆分：`ui/{mod,theme,scrollbar,controls,anim}.rs`、`views/editor/{mod,toolbar,canvas,queue}.rs`、`state/{mod,settings,matching,editor_actions,batch_jobs,events,tests}.rs`。
+  - Core 拆分：`adapters/export/`、`application/render/`、`align/`；加固 `settings.json` 原子写入与文件夹选择器去重。
+- **滚动条体验优化**（`85d396d`、`78e1823`、`7c2617f`）：修复移出轨道粘连拖动；加粗至 `16px/10px`；拖动期间 `16ms` 节流并暂停飞过页的后台缩略图解码；改为仅按住拖动时高亮。
+- **缩放割裂根治**（`3dd8692`）：静态/缩放/悬停改渲染单张完整合成图（`EditorSession.out_image` / `mask_image`），仅在涂抹时以精确浮点坐标叠加 1~4 块脏瓦片，彻底消除 175%/231% 等非整数缩放下的黑线与错位割裂。
+- **原生 VSync 动画与设置微交互**（`3dd8692`、`b42645a`、`7c2617f`、`83948ec`）：
+  - 侧边栏胶囊与设置底线改用近临界阻尼滑入（`stiffness=900, damping=57`，无抖动），由 `window.request_animation_frame()` 跟随显示器刷新率逐帧驱动（空载 0% CPU）。
+  - 下拉菜单固定宽 `168px` 与触发框严格对齐，展开采用 `ease_out_cubic`（`160ms`）。
+  - 设置提示仅在悬停**设置名称文字**上触发，等待 `0.5s` 后原地纯渐变淡入（`240ms`）。
+- **文档与配置默认值收敛**：收敛 `apply_product_defaults(&mut state.config)` 单点调用；更新 `docs/config.example.v2.json` 与对应回归测试至当前产品默认（`align.xfeat_homography` + `mask.hybrid_text_bubble` + `koharu_layout: true` + `roma_refine: true` + `export.image`）。

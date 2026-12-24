@@ -9,14 +9,16 @@
     "matcher_id": "matcher.resnet50"
   },
   "align": {
-    "algorithm_id": "align.direct_resize"
+    "algorithm_id": "align.xfeat_homography"
   },
   "mask": {
-    "model_id": "mask.bubble_unet",
+    "model_id": "mask.hybrid_text_bubble",
     "tiled_inference": false,
     "tile_size": 1024,
     "tile_overlap": 128,
     "extract_non_white_text_alpha": false,
+    "roma_refine": true,
+    "koharu_layout": true,
     "selection_contract": 0,
     "selection_feather": 0.0
   },
@@ -43,13 +45,13 @@
   "output": {
     "output_root": "D:\\manga-data\\output_v2",
     "blend_id": "blend.soft_alpha",
-    "exporter_id": "export.layered_dir",
+    "exporter_id": "export.image",
     "output_format": "Png",
     "jpeg_quality": 95,
     "conflict_policy": "FailOnConflict",
     "ps_action_group": "",
     "ps_action_name": "",
-    "rename_copy": true
+    "rename_copy": false
   },
   "resource": {
     "use_gpu_directml": false,
