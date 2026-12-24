@@ -345,23 +345,28 @@ pub fn render_editor_view(
             }
         } else if let Some(ed) = editor {
             // Render 128x128 GPU tile grid (only dirty tiles are re-uploaded on brush move!)
+            // Snap tile bounds to integer pixels with slight overlap on opaque output tiles
+            // so arbitrary zoom ratios (e.g. 175%) never expose subpixel dark hairline seams.
             for ty in 0..ed.tile_rows {
                 for tx in 0..ed.tile_cols {
                     let tidx = (ty * ed.tile_cols + tx) as usize;
                     let (x0, y0, tw, th) = ed.tile_rect(tx, ty);
-                    let lx = (x0 as f32) * scale;
-                    let ty_px = (y0 as f32) * scale;
-                    // +0.5px overlap avoids subpixel hairline seams between adjacent tiles
-                    let rw = (tw as f32) * scale + 0.5;
-                    let rh = (th as f32) * scale + 0.5;
+                    let lx = ((x0 as f32) * scale).floor();
+                    let ty_px = ((y0 as f32) * scale).floor();
+                    let rx = (((x0 + tw) as f32) * scale).ceil();
+                    let by = (((y0 + th) as f32) * scale).ceil();
+                    let rw = (rx - lx).max(1.0);
+                    let rh = (by - ty_px).max(1.0);
+                    let out_rw = if tx + 1 < ed.tile_cols { rw + 1.0 } else { rw };
+                    let out_rh = if ty + 1 < ed.tile_rows { rh + 1.0 } else { rh };
                     if let Some(tile_ri) = ed.out_tiles[tidx].clone() {
                         stage = stage.child(
                             div()
                                 .absolute()
                                 .left(px(lx))
                                 .top(px(ty_px))
-                                .w(px(rw))
-                                .h(px(rh))
+                                .w(px(out_rw))
+                                .h(px(out_rh))
                                 .child(img(tile_ri).w_full().h_full()),
                         );
                     }
