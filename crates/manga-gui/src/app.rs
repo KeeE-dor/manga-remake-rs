@@ -19,6 +19,7 @@ pub struct MangaRemakeApp {
     pub editor_focus: FocusHandle,
     pub editor_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl MangaRemakeApp {
@@ -29,6 +30,7 @@ impl MangaRemakeApp {
             editor_focus: cx.focus_handle(),
             editor_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             brush_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            hardness_slider_bounds: Rc::new(Cell::new(Bounds::default())),
         };
         app.state.theme = theme;
 
@@ -152,6 +154,7 @@ impl Render for MangaRemakeApp {
                         self.editor_focus.clone(),
                         self.editor_canvas_bounds.clone(),
                         self.brush_slider_bounds.clone(),
+                        self.hardness_slider_bounds.clone(),
                         entity.clone(),
                     ))
             }

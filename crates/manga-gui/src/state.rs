@@ -205,6 +205,10 @@ pub struct RunState {
     pub elapsed_ms: u128,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct PersistedSettings {
     config: RemakeConfig,
@@ -212,6 +216,8 @@ struct PersistedSettings {
     active_tab: ActiveTab,
     show_all_matches: bool,
     drawer_open: bool,
+    #[serde(default = "default_true")]
+    editor_auto_save_on_switch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -270,13 +276,17 @@ pub struct AppState {
     pub show_issue_overlay: bool,
     pub compare_raw_only: bool,
     pub editor_view_mode: EditorViewMode,
+    pub editor_brush_mode: BrushStrokeMode,
     pub editor_brush_radius: u32,
+    pub editor_brush_hardness: u32,
     pub editor_zoom: f32,
     pub editor_pan: (f32, f32),
     pub editor_panning: bool,
     pub editor_pan_last: Option<(f32, f32)>,
     pub editor_hover_img_pos: Option<(f32, f32)>,
     pub brush_slider_dragging: bool,
+    pub hardness_slider_dragging: bool,
+    pub editor_auto_save_on_switch: bool,
     pub settings_section: SettingsSection,
     pub editor_saved_rows: HashSet<usize>,
     pub editor_last_saved_path: Option<PathBuf>,
@@ -340,13 +350,17 @@ impl AppState {
             show_issue_overlay: false,
             compare_raw_only: false,
             editor_view_mode: EditorViewMode::SideBySide,
+            editor_brush_mode: BrushStrokeMode::RevealTop,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
+            editor_brush_hardness: 100,
             editor_zoom: 1.0,
             editor_pan: (0.0, 0.0),
             editor_panning: false,
             editor_pan_last: None,
             editor_hover_img_pos: None,
             brush_slider_dragging: false,
+            hardness_slider_dragging: false,
+            editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
@@ -399,6 +413,12 @@ impl AppState {
         }
         if let Some(v) = obj.get("drawer_open").and_then(|v| v.as_bool()) {
             self.drawer_open = v;
+        }
+        if let Some(v) = obj
+            .get("editor_auto_save_on_switch")
+            .and_then(|v| v.as_bool())
+        {
+            self.editor_auto_save_on_switch = v;
         }
 
         let cfg_raw = if let Some(cfg_val) = obj.get("config") {
@@ -454,6 +474,7 @@ impl AppState {
         self.active_tab = saved.active_tab;
         self.show_all_matches = saved.show_all_matches;
         self.drawer_open = saved.drawer_open;
+        self.editor_auto_save_on_switch = saved.editor_auto_save_on_switch;
 
         let warnings = unavailable_capability_warnings(&self.config);
         if !warnings.is_empty() {
@@ -561,6 +582,7 @@ impl AppState {
             active_tab: self.active_tab,
             show_all_matches: self.show_all_matches,
             drawer_open: self.drawer_open,
+            editor_auto_save_on_switch: self.editor_auto_save_on_switch,
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = fs::write(path, json);
@@ -1377,7 +1399,7 @@ impl AppState {
                                         mask_image,
                                         width: w,
                                         height: h,
-                                        warning: Some("已从轻量工程秒开 (.mrp)".to_string()),
+                                        warning: None,
                                         elapsed_ms: start.elapsed().as_millis(),
                                         page_reports: Vec::new(),
                                         editor: Some(session),
@@ -1529,8 +1551,14 @@ impl AppState {
         }
     }
 
+    pub fn editor_adjust_hardness(&mut self, delta: i32) {
+        let next = (self.editor_brush_hardness as i32 + delta).clamp(0, 100);
+        self.editor_brush_hardness = next as u32;
+    }
+
     pub fn editor_begin_stroke(&mut self, mode: BrushStrokeMode, x: f32, y: f32) -> bool {
         let radius = self.editor_brush_radius;
+        let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
             return false;
@@ -1538,11 +1566,12 @@ impl AppState {
         let Some(editor) = preview.editor.as_mut() else {
             return false;
         };
-        editor.begin_stroke(mode, x, y, radius, sync_mask)
+        editor.begin_stroke(mode, x, y, radius, hardness, sync_mask)
     }
 
     pub fn editor_continue_stroke(&mut self, x: f32, y: f32) -> bool {
         let radius = self.editor_brush_radius;
+        let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
         let Some(preview) = self.preview.as_mut() else {
             return false;
@@ -1550,7 +1579,7 @@ impl AppState {
         let Some(editor) = preview.editor.as_mut() else {
             return false;
         };
-        editor.continue_stroke(x, y, radius, sync_mask)
+        editor.continue_stroke(x, y, radius, hardness, sync_mask)
     }
 
     pub fn editor_end_stroke(&mut self) {
@@ -1568,7 +1597,7 @@ impl AppState {
             return false;
         };
         if editor.undo(sync_mask) {
-            self.status_message = "已撤销上一笔修补".to_string();
+            self.status_message = "已撤销".to_string();
             true
         } else {
             false
@@ -1623,7 +1652,7 @@ impl AppState {
         self.editor_saved_rows.insert(row_idx);
         self.editor_last_saved_path = Some(png_path.clone());
         self.error_message = None;
-        self.status_message = format!("已覆盖保存成图 + 更新轻量工程：{}", png_path.display());
+        self.status_message = format!("已保存：{}", png_path.display());
         Ok(png_path)
     }
 
@@ -1674,7 +1703,8 @@ impl AppState {
             return;
         };
         let target_row = rows[next_pos];
-        self.editor_navigate_to(target_row, true);
+        let auto_save = self.editor_auto_save_on_switch;
+        self.editor_navigate_to(target_row, auto_save);
     }
 
     pub fn open_editor_for_row(&mut self, row_idx: usize) {
@@ -3856,13 +3886,17 @@ mod tests {
             show_issue_overlay: false,
             compare_raw_only: false,
             editor_view_mode: EditorViewMode::SideBySide,
+            editor_brush_mode: BrushStrokeMode::RevealTop,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
+            editor_brush_hardness: 100,
             editor_zoom: 1.0,
             editor_pan: (0.0, 0.0),
             editor_panning: false,
             editor_pan_last: None,
             editor_hover_img_pos: None,
             brush_slider_dragging: false,
+            hardness_slider_dragging: false,
+            editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
@@ -3892,6 +3926,7 @@ mod tests {
             active_tab: ActiveTab::Remake,
             show_all_matches: true,
             drawer_open: true,
+            editor_auto_save_on_switch: true,
         });
 
         assert_eq!(state.config.matcher_model, MatcherModel::Dinov2);

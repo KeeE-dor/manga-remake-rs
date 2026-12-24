@@ -647,9 +647,25 @@ fn render_export_rename_section(
         .rename_output_dir
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "自动（底图同级 *_renamed 新文件夹）".to_string());
+        .unwrap_or_else(|| "默认（同级 *_renamed 目录）".to_string());
     let pick_ent = entity.clone();
     let reset_ent = entity.clone();
+
+    let editor_group = setting_group(
+        pal,
+        "编辑",
+        vec![setting_toggle_row(
+            pal,
+            "切页自动保存",
+            "切换页面时自动保存当前修改并更新成图",
+            state.editor_auto_save_on_switch,
+            false,
+            entity.clone(),
+            |this| {
+                this.state.editor_auto_save_on_switch = !this.state.editor_auto_save_on_switch;
+            },
+        )],
+    );
 
     let export_group = setting_group(
         pal,
@@ -658,7 +674,7 @@ fn render_export_rename_section(
             setting_select_row(
                 pal,
                 "导出模式",
-                "默认同时导出无损成图（remake_output）与轻量化工程（remake_projects/.mrp）",
+                "同时输出无损成图与工程文件",
                 out_mode_label,
                 true,
                 entity.clone(),
@@ -669,7 +685,7 @@ fn render_export_rename_section(
             setting_select_row(
                 pal,
                 "成图格式",
-                "推荐使用无损 PNG 保留原图全部网点细节",
+                "推荐使用无损 PNG 保留网点细节",
                 fmt_label,
                 true,
                 entity.clone(),
@@ -680,7 +696,7 @@ fn render_export_rename_section(
             setting_select_row(
                 pal,
                 "融合方式",
-                "高清直覆模式下自动使用逐像素直接覆盖",
+                "高清直覆模式下自动逐像素直覆",
                 blend_label,
                 false,
                 entity.clone(),
@@ -693,7 +709,7 @@ fn render_export_rename_section(
 
     let rename_group = setting_group(
         pal,
-        "批量命名（上层图改名为对应底图名）",
+        "批量命名",
         vec![
             setting_row(
                 pal,
@@ -747,8 +763,8 @@ fn render_export_rename_section(
             ),
             setting_toggle_row(
                 pal,
-                "同时复制未匹配底图",
-                "关闭时仅导出已配对的上层图；开启后会把未匹配的底图一并复制过去",
+                "复制未匹配底图",
+                "开启后会将未匹配的底图一并复制至输出目录",
                 state.config.rename_copy,
                 false,
                 entity,
@@ -763,6 +779,7 @@ fn render_export_rename_section(
         .flex()
         .flex_col()
         .gap(px(20.0))
+        .child(editor_group)
         .child(export_group)
         .child(rename_group)
         .into_any_element()

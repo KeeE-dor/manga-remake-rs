@@ -38,6 +38,13 @@ impl BrushStrokeMode {
             Self::RestoreBase => 0,
         }
     }
+
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::RevealTop => Self::RestoreBase,
+            Self::RestoreBase => Self::RevealTop,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +182,7 @@ impl EditorSession {
         x: f32,
         y: f32,
         radius: u32,
+        hardness: f32,
         sync_mask_overlay: bool,
     ) -> bool {
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
@@ -183,7 +191,16 @@ impl EditorSession {
         self.undo_stack.push(self.mask.as_raw().clone());
         self.active_brush = Some(mode);
         self.last_img_pos = Some((x, y));
-        let changed = self.paint_capsule(x, y, x, y, radius, mode.mask_value(), sync_mask_overlay);
+        let changed = self.paint_capsule(
+            x,
+            y,
+            x,
+            y,
+            radius,
+            hardness,
+            mode.mask_value(),
+            sync_mask_overlay,
+        );
         if changed {
             self.dirty = true;
         }
@@ -195,6 +212,7 @@ impl EditorSession {
         x: f32,
         y: f32,
         radius: u32,
+        hardness: f32,
         sync_mask_overlay: bool,
     ) -> bool {
         let Some(mode) = self.active_brush else {
@@ -202,7 +220,16 @@ impl EditorSession {
         };
         let (x0, y0) = self.last_img_pos.unwrap_or((x, y));
         self.last_img_pos = Some((x, y));
-        let changed = self.paint_capsule(x0, y0, x, y, radius, mode.mask_value(), sync_mask_overlay);
+        let changed = self.paint_capsule(
+            x0,
+            y0,
+            x,
+            y,
+            radius,
+            hardness,
+            mode.mask_value(),
+            sync_mask_overlay,
+        );
         if changed {
             self.dirty = true;
         }
@@ -269,8 +296,9 @@ impl EditorSession {
         composite_direct_overlay(&self.base, &self.top, &self.mask)
     }
 
-    /// Paints a 100%-hard filled capsule from (x0, y0) to (x1, y1), updating ONLY the
-    /// intersecting 512x512 GPU tiles for 60-120 FPS real-time feedback.
+    /// Paints a filled capsule from (x0, y0) to (x1, y1) with configurable hardness (0.0..=1.0),
+    /// updating ONLY the intersecting 512x512 GPU tiles for 60-120 FPS real-time feedback.
+    #[allow(clippy::too_many_arguments)]
     fn paint_capsule(
         &mut self,
         x0: f32,
@@ -278,6 +306,7 @@ impl EditorSession {
         x1: f32,
         y1: f32,
         radius: u32,
+        hardness: f32,
         value: u8,
         sync_mask_overlay: bool,
     ) -> bool {
@@ -287,6 +316,10 @@ impl EditorSession {
         }
         let r = (radius.clamp(MIN_BRUSH_RADIUS, MAX_BRUSH_RADIUS) as f32).max(1.0);
         let r2 = r * r;
+        let hard = hardness.clamp(0.0, 1.0);
+        let is_hard = hard >= 0.99;
+        let inner_r = r * hard;
+        let feather_span = (r - inner_r).max(1e-4);
         let min_x = (x0.min(x1) - r).floor().max(0.0) as u32;
         let max_x = (x0.max(x1) + r).ceil().min((w - 1) as f32).max(0.0) as u32;
         let min_y = (y0.min(y1) - r).floor().max(0.0) as u32;
@@ -324,32 +357,39 @@ impl EditorSession {
                 };
                 if dist_sq <= r2 {
                     let idx = row_off + (px as usize);
-                    if m_raw[idx] != value {
-                        m_raw[idx] = value;
+                    let cur_m = m_raw[idx];
+                    let new_m = if is_hard {
+                        value
+                    } else {
+                        let dist = dist_sq.sqrt();
+                        let falloff = if dist <= inner_r {
+                            1.0
+                        } else {
+                            let t = ((dist - inner_r) / feather_span).clamp(0.0, 1.0);
+                            1.0 - t * t * (3.0 - 2.0 * t)
+                        };
+                        if value >= 128 {
+                            let target = (falloff * 255.0).round().clamp(0.0, 255.0) as u8;
+                            cur_m.max(target)
+                        } else {
+                            let target = ((1.0 - falloff) * 255.0).round().clamp(0.0, 255.0) as u8;
+                            cur_m.min(target)
+                        }
+                    };
+                    if cur_m != new_m {
+                        m_raw[idx] = new_m;
                         changed = true;
                         let rgb_off = idx * 3;
                         let rgba_off = idx * 4;
-                        if value >= 128 {
-                            self.out_rgba[rgba_off] = t_raw[rgb_off];
-                            self.out_rgba[rgba_off + 1] = t_raw[rgb_off + 1];
-                            self.out_rgba[rgba_off + 2] = t_raw[rgb_off + 2];
-                            self.out_rgba[rgba_off + 3] = 255;
-
-                            self.mask_rgba[rgba_off] = 239;
-                            self.mask_rgba[rgba_off + 1] = 68;
-                            self.mask_rgba[rgba_off + 2] = 68;
-                            self.mask_rgba[rgba_off + 3] = 115;
-                        } else {
-                            self.out_rgba[rgba_off] = b_raw[rgb_off];
-                            self.out_rgba[rgba_off + 1] = b_raw[rgb_off + 1];
-                            self.out_rgba[rgba_off + 2] = b_raw[rgb_off + 2];
-                            self.out_rgba[rgba_off + 3] = 255;
-
-                            self.mask_rgba[rgba_off] = 0;
-                            self.mask_rgba[rgba_off + 1] = 0;
-                            self.mask_rgba[rgba_off + 2] = 0;
-                            self.mask_rgba[rgba_off + 3] = 0;
-                        }
+                        write_composited_pixel(
+                            b_raw,
+                            t_raw,
+                            new_m,
+                            rgb_off,
+                            rgba_off,
+                            &mut self.out_rgba,
+                            &mut self.mask_rgba,
+                        );
                     }
                 }
             }
@@ -404,6 +444,53 @@ fn build_tile_render_image(
     RgbaImage::from_raw(tw, th, tile_buf).map(crate::thumbs::rgba_to_render_image)
 }
 
+#[inline]
+fn write_composited_pixel(
+    b_raw: &[u8],
+    t_raw: &[u8],
+    m: u8,
+    rgb_off: usize,
+    rgba_off: usize,
+    out_rgba: &mut [u8],
+    mask_rgba: &mut [u8],
+) {
+    if m == 255 {
+        out_rgba[rgba_off] = t_raw[rgb_off];
+        out_rgba[rgba_off + 1] = t_raw[rgb_off + 1];
+        out_rgba[rgba_off + 2] = t_raw[rgb_off + 2];
+        out_rgba[rgba_off + 3] = 255;
+
+        mask_rgba[rgba_off] = 239;
+        mask_rgba[rgba_off + 1] = 68;
+        mask_rgba[rgba_off + 2] = 68;
+        mask_rgba[rgba_off + 3] = 115;
+    } else if m == 0 {
+        out_rgba[rgba_off] = b_raw[rgb_off];
+        out_rgba[rgba_off + 1] = b_raw[rgb_off + 1];
+        out_rgba[rgba_off + 2] = b_raw[rgb_off + 2];
+        out_rgba[rgba_off + 3] = 255;
+
+        mask_rgba[rgba_off] = 0;
+        mask_rgba[rgba_off + 1] = 0;
+        mask_rgba[rgba_off + 2] = 0;
+        mask_rgba[rgba_off + 3] = 0;
+    } else {
+        let a = m as u32;
+        let inv = 255 - a;
+        out_rgba[rgba_off] = ((b_raw[rgb_off] as u32 * inv + t_raw[rgb_off] as u32 * a + 127) / 255) as u8;
+        out_rgba[rgba_off + 1] =
+            ((b_raw[rgb_off + 1] as u32 * inv + t_raw[rgb_off + 1] as u32 * a + 127) / 255) as u8;
+        out_rgba[rgba_off + 2] =
+            ((b_raw[rgb_off + 2] as u32 * inv + t_raw[rgb_off + 2] as u32 * a + 127) / 255) as u8;
+        out_rgba[rgba_off + 3] = 255;
+
+        mask_rgba[rgba_off] = 239;
+        mask_rgba[rgba_off + 1] = 68;
+        mask_rgba[rgba_off + 2] = 68;
+        mask_rgba[rgba_off + 3] = ((115 * a + 127) / 255) as u8;
+    }
+}
+
 fn fill_full_rgba(
     base: &RgbImage,
     top: &RgbImage,
@@ -417,27 +504,7 @@ fn fill_full_rgba(
     for (idx, &m) in m_raw.iter().enumerate() {
         let rgb_off = idx * 3;
         let rgba_off = idx * 4;
-        if m >= 128 {
-            out_rgba[rgba_off] = t_raw[rgb_off];
-            out_rgba[rgba_off + 1] = t_raw[rgb_off + 1];
-            out_rgba[rgba_off + 2] = t_raw[rgb_off + 2];
-            out_rgba[rgba_off + 3] = 255;
-
-            mask_rgba[rgba_off] = 239;
-            mask_rgba[rgba_off + 1] = 68;
-            mask_rgba[rgba_off + 2] = 68;
-            mask_rgba[rgba_off + 3] = 115;
-        } else {
-            out_rgba[rgba_off] = b_raw[rgb_off];
-            out_rgba[rgba_off + 1] = b_raw[rgb_off + 1];
-            out_rgba[rgba_off + 2] = b_raw[rgb_off + 2];
-            out_rgba[rgba_off + 3] = 255;
-
-            mask_rgba[rgba_off] = 0;
-            mask_rgba[rgba_off + 1] = 0;
-            mask_rgba[rgba_off + 2] = 0;
-            mask_rgba[rgba_off + 3] = 0;
-        }
+        write_composited_pixel(b_raw, t_raw, m, rgb_off, rgba_off, out_rgba, mask_rgba);
     }
 }
 
@@ -542,8 +609,8 @@ mod tests {
         assert_eq!(session.tile_rows, 1);
         assert!(session.out_tiles[0].is_some());
 
-        assert!(session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, true));
-        assert!(session.continue_stroke(25.0, 10.0, 4, true));
+        assert!(session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, 1.0, true));
+        assert!(session.continue_stroke(25.0, 10.0, 4, 1.0, true));
         session.end_stroke();
         assert!(session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
@@ -552,7 +619,7 @@ mod tests {
             &[210, 220, 230]
         );
 
-        assert!(session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4, true));
+        assert!(session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4, 1.0, true));
         session.end_stroke();
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
         assert_eq!(

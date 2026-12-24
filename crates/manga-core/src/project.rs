@@ -111,16 +111,24 @@ pub fn composite_direct_overlay(base: &RgbImage, top: &RgbImage, mask: &GrayImag
     let o_raw = out.as_mut();
     let px_count = (w as usize) * (h as usize);
     for i in 0..px_count {
-        if m_raw[i] >= 128 {
-            let off = i * 3;
+        let m = m_raw[i];
+        let off = i * 3;
+        if m == 255 {
             o_raw[off] = t_raw[off];
             o_raw[off + 1] = t_raw[off + 1];
             o_raw[off + 2] = t_raw[off + 2];
-        } else {
-            let off = i * 3;
+        } else if m == 0 {
             o_raw[off] = b_raw[off];
             o_raw[off + 1] = b_raw[off + 1];
             o_raw[off + 2] = b_raw[off + 2];
+        } else {
+            let a = m as u32;
+            let inv = 255 - a;
+            o_raw[off] = ((b_raw[off] as u32 * inv + t_raw[off] as u32 * a + 127) / 255) as u8;
+            o_raw[off + 1] =
+                ((b_raw[off + 1] as u32 * inv + t_raw[off + 1] as u32 * a + 127) / 255) as u8;
+            o_raw[off + 2] =
+                ((b_raw[off + 2] as u32 * inv + t_raw[off + 2] as u32 * a + 127) / 255) as u8;
         }
     }
     out

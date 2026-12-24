@@ -310,7 +310,7 @@ pub fn render_match_list(
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.accent_text))
-                        .child("批量重制导出（成图 + 工程）")
+                        .child("批量重制")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_batch.update(cx, |this, cx| {
                                 this.state.run_batch_job(false);
@@ -535,15 +535,15 @@ pub fn render_match_list(
                             } else if row_failure.is_some() {
                                 "处理失败"
                             } else if state.alignment_review(idx) {
-                                "对齐需复核"
+                                "待复核"
                             } else if kept {
                                 "已锁定"
                             } else if state.page_needs_review(idx) {
-                                "保留 · 建议复核"
+                                "待复核"
                             } else if paired {
-                                "默认保留"
+                                "已匹配"
                             } else {
-                                "无配对"
+                                "未匹配"
                             };
                             let align_badge = state.page_alignment_metrics(idx).map(|m| {
                                 let (text, bg, fg) = match m.quality_grade {
@@ -803,7 +803,7 @@ pub fn render_match_list(
             div()
                 .text_xs()
                 .text_color(rgb(pal.text_muted))
-                .child("在左下角选择底图与汉化文件夹后，点击下方开始匹配"),
+                .child("在左下角选择底图与汉化文件夹后开始匹配"),
         )
         .child({
             let ent = entity;

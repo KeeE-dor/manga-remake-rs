@@ -53,6 +53,15 @@ fn map_slider_x_to_radius(pos_x: Pixels, bounds: Bounds<Pixels>) -> Option<u32> 
     Some(MIN_BRUSH_RADIUS + (ratio * span).round() as u32)
 }
 
+fn map_slider_x_to_percent(pos_x: Pixels, bounds: Bounds<Pixels>) -> Option<u32> {
+    let bw = f32::from(bounds.size.width);
+    if bw <= 1.0 {
+        return None;
+    }
+    let ratio = ((f32::from(pos_x) - f32::from(bounds.origin.x)) / bw).clamp(0.0, 1.0);
+    Some((ratio * 100.0).round() as u32)
+}
+
 pub fn render_editor_view(
     state: &AppState,
     pal: &ThemePalette,
@@ -60,6 +69,7 @@ pub fn render_editor_view(
     editor_focus: FocusHandle,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let editable_rows = state.editable_rows();
@@ -76,7 +86,7 @@ pub fn render_editor_view(
     let colors_q = pal.clone();
     let ent_q = entity.clone();
     let right_queue = div()
-        .w(px(236.0))
+        .w(px(256.0))
         .h_full()
         .flex_shrink_0()
         .bg(rgb(pal.bg_card))
@@ -86,25 +96,18 @@ pub fn render_editor_view(
         .flex_col()
         .child(
             div()
-                .px(px(10.0))
+                .px(px(12.0))
                 .py(px(10.0))
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .flex()
                 .items_center()
-                .justify_between()
                 .child(
                     div()
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.text_main))
-                        .child(format!("待编辑图片 ({queue_total})")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(pal.text_subtle))
-                        .child("点选自动保存"),
+                        .child(format!("页面 ({queue_total})")),
                 ),
         )
         .child(if queue_rows.is_empty() {
@@ -116,7 +119,7 @@ pub fn render_editor_view(
                 .p(px(16.0))
                 .text_xs()
                 .text_color(rgb(pal.text_subtle))
-                .child("暂无待编辑图片，请先在「重嵌」页完成匹配")
+                .child("暂无页面")
                 .into_any_element()
         } else {
             gpui::uniform_list(
@@ -143,21 +146,21 @@ pub fn render_editor_view(
                             let is_current = active_row == Some(row_idx);
                             let is_saved = st.editor_row_has_saved_project(row_idx);
                             let (badge, badge_bg, badge_fg) = if is_current && active_dirty {
-                                ("已修改", pal.heat_mid_bg, pal.heat_mid_text)
+                                ("未保存", pal.heat_mid_bg, pal.heat_mid_text)
                             } else if is_current {
                                 ("当前", pal.accent, pal.accent_text)
                             } else if is_saved {
                                 ("已保存", pal.heat_high_bg, pal.heat_high_text)
                             } else {
-                                ("待编辑", pal.bg_panel, pal.text_subtle)
+                                ("待修补", pal.bg_panel, pal.text_subtle)
                             };
                             let thumb = tc.request(&item.raw_page);
                             let ent_click = ent_q.clone();
                             Some(
                                 div()
-                                    .h(px(64.0))
-                                    .px(px(8.0))
-                                    .py(px(5.0))
+                                    .h(px(88.0))
+                                    .px(px(10.0))
+                                    .py(px(6.0))
                                     .border_b_1()
                                     .border_color(rgb(pal.border))
                                     .bg(rgb(if is_current {
@@ -169,19 +172,20 @@ pub fn render_editor_view(
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(10.0))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         let _ = ent_click.update(cx, |this, cx| {
-                                            this.state.editor_navigate_to(row_idx, true);
+                                            let auto_save = this.state.editor_auto_save_on_switch;
+                                            this.state.editor_navigate_to(row_idx, auto_save);
                                             cx.notify();
                                         });
                                     })
                                     .child(
                                         div()
-                                            .w(px(38.0))
-                                            .h(px(52.0))
+                                            .w(px(56.0))
+                                            .h(px(74.0))
                                             .flex_shrink_0()
-                                            .rounded(px(4.0))
+                                            .rounded(px(5.0))
                                             .overflow_hidden()
                                             .bg(rgb(pal.bg_panel))
                                             .child(if let Some(ri) = thumb {
@@ -193,10 +197,11 @@ pub fn render_editor_view(
                                     .child(
                                         div()
                                             .flex_1()
+                                            .min_w_0()
                                             .overflow_hidden()
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(px(5.0))
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -211,7 +216,7 @@ pub fn render_editor_view(
                                             )
                                             .child(
                                                 div()
-                                                    .px(px(5.0))
+                                                    .px(px(6.0))
                                                     .py(px(1.0))
                                                     .rounded(px(4.0))
                                                     .bg(rgb(badge_bg))
@@ -238,7 +243,7 @@ pub fn render_editor_view(
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .bg(rgb(pal.bg_panel))
             .child(
                 div()
@@ -246,18 +251,18 @@ pub fn render_editor_view(
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(pal.text_main))
                     .child(if state.run_state.is_running {
-                        format!("正在加载画板：{} ...", state.run_state.current_name)
+                        format!("正在加载 {} ...", state.run_state.current_name)
                     } else if queue_total > 0 {
-                        "请点击右侧待编辑图片开始修补".to_string()
+                        "点击右侧页面开始修补".to_string()
                     } else {
-                        "暂无可编辑图片".to_string()
+                        "暂无可编辑页面".to_string()
                     }),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(pal.text_muted))
-                    .child("先在「重嵌」页完成匹配或批量导出后，即可在此左右对照并用画笔修补（左键补汉化，右键恢复原图，滚轮缩放，中键/拖左图平移）"),
+                    .child("在左下角选择底图与汉化文件夹即可开始编辑"),
             );
 
         return div()
@@ -431,8 +436,8 @@ pub fn render_editor_view(
                     let _ = ent_l.update(cx, |this, cx| {
                         this.state.editor_hover_img_pos = Some((ix, iy));
                         if !this.state.compare_raw_only {
-                            this.state
-                                .editor_begin_stroke(BrushStrokeMode::RevealTop, ix, iy);
+                            let mode = this.state.editor_brush_mode;
+                            this.state.editor_begin_stroke(mode, ix, iy);
                             cx.notify();
                         }
                     });
@@ -445,8 +450,8 @@ pub fn render_editor_view(
                     let _ = ent_r.update(cx, |this, cx| {
                         this.state.editor_hover_img_pos = Some((ix, iy));
                         if !this.state.compare_raw_only {
-                            this.state
-                                .editor_begin_stroke(BrushStrokeMode::RestoreBase, ix, iy);
+                            let mode = this.state.editor_brush_mode.opposite();
+                            this.state.editor_begin_stroke(mode, ix, iy);
                             cx.notify();
                         }
                     });
@@ -502,11 +507,11 @@ pub fn render_editor_view(
             })
     };
 
-    // Continuous brush slider (4..=120 px, 1px smooth drag)
+    // Continuous brush size slider (4..=120 px)
     let brush_ratio = ((state.editor_brush_radius.saturating_sub(MIN_BRUSH_RADIUS)) as f32
         / ((MAX_BRUSH_RADIUS - MIN_BRUSH_RADIUS) as f32))
         .clamp(0.0, 1.0);
-    let slider_w = 150.0_f32;
+    let slider_w = 110.0_f32;
     let thumb_left = (brush_ratio * (slider_w - 12.0)).clamp(0.0, slider_w - 12.0);
     let sb_prepaint = brush_slider_bounds.clone();
     let sb_down = brush_slider_bounds.clone();
@@ -587,10 +592,95 @@ pub fn render_editor_view(
             });
         });
 
-    let ent_dual = entity.clone();
-    let ent_single = entity.clone();
+    // Continuous brush hardness slider (0..=100%)
+    let hard_ratio = (state.editor_brush_hardness as f32 / 100.0).clamp(0.0, 1.0);
+    let hard_slider_w = 96.0_f32;
+    let hard_thumb_left = (hard_ratio * (hard_slider_w - 12.0)).clamp(0.0, hard_slider_w - 12.0);
+    let hb_prepaint = hardness_slider_bounds.clone();
+    let hb_down = hardness_slider_bounds.clone();
+    let hb_move = hardness_slider_bounds.clone();
+    let ent_hb_down = entity.clone();
+    let ent_hb_move = entity.clone();
+    let ent_hb_up = entity.clone();
+
+    let continuous_hardness_slider = div()
+        .relative()
+        .w(px(hard_slider_w))
+        .h(px(20.0))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(pal.border))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(hard_ratio))
+                        .bg(rgb(pal.accent)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(hard_thumb_left))
+                .top(px(4.0))
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded_full()
+                .bg(rgb(0xffffff))
+                .border_2()
+                .border_color(rgb(pal.accent)),
+        )
+        .child(
+            canvas(
+                move |bounds, _win, _cx| {
+                    hb_prepaint.set(bounds);
+                },
+                |_bounds, _state, _win, _cx| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
+            if let Some(p) = map_slider_x_to_percent(ev.position.x, hb_down.get()) {
+                let _ = ent_hb_down.update(cx, |this, cx| {
+                    this.state.hardness_slider_dragging = true;
+                    this.state.editor_brush_hardness = p;
+                    cx.notify();
+                });
+            }
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+            let b = hb_move.get();
+            let _ = ent_hb_move.update(cx, |this, cx| {
+                if this.state.hardness_slider_dragging {
+                    if let Some(p) = map_slider_x_to_percent(ev.position.x, b) {
+                        this.state.editor_brush_hardness = p;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+            let _ = ent_hb_up.update(cx, |this, cx| {
+                this.state.hardness_slider_dragging = false;
+                cx.notify();
+            });
+        });
+
+    let ent_view_toggle = entity.clone();
+    let ent_brush_mode = entity.clone();
     let ent_brush_dec = entity.clone();
     let ent_brush_inc = entity.clone();
+    let ent_hard_dec = entity.clone();
+    let ent_hard_inc = entity.clone();
     let ent_undo = entity.clone();
     let ent_issue = entity.clone();
     let ent_mask = entity.clone();
@@ -599,8 +689,8 @@ pub fn render_editor_view(
     let ent_zoom_in = entity.clone();
     let ent_reset_view = entity.clone();
     let ent_save = entity.clone();
-    let ent_prev = entity.clone();
-    let ent_next = entity.clone();
+
+    let is_paint_white = state.editor_brush_mode == BrushStrokeMode::RevealTop;
 
     let top_bar = div()
         .px(px(12.0))
@@ -629,7 +719,7 @@ pub fn render_editor_view(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal.text_main))
                                 .child(format!(
-                                    "{} ({}x{}) · {}/{}",
+                                    "{} ({}×{}) · {}/{}",
                                     preview.title,
                                     preview.width,
                                     preview.height,
@@ -641,13 +731,6 @@ pub fn render_editor_view(
                                     queue_total
                                 )),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family("Consolas")
-                                .text_color(rgb(pal.text_subtle))
-                                .child(format!("{} ms", preview.elapsed_ms)),
-                        )
                         .when(is_dirty, |el| {
                             el.child(
                                 div()
@@ -657,7 +740,7 @@ pub fn render_editor_view(
                                     .bg(rgb(pal.heat_mid_bg))
                                     .text_xs()
                                     .text_color(rgb(pal.heat_mid_text))
-                                    .child("未保存修改"),
+                                    .child("未保存"),
                             )
                         })
                         .when_some(preview.warning.as_ref(), |el, w| {
@@ -679,35 +762,27 @@ pub fn render_editor_view(
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .child(toggle_btn(pal, "双图对照", dual_mode, move |_win, cx| {
-                            let _ = ent_dual.update(cx, |this, cx| {
-                                this.state.editor_view_mode = EditorViewMode::SideBySide;
-                                cx.notify();
-                            });
-                        }))
-                        .child(toggle_btn(pal, "单图放大", !dual_mode, move |_win, cx| {
-                            let _ = ent_single.update(cx, |this, cx| {
-                                this.state.editor_view_mode = EditorViewMode::Single;
-                                cx.notify();
-                            });
-                        }))
-                        .child(ctrl_btn(pal, "上一张", move |_win, cx| {
-                            let _ = ent_prev.update(cx, |this, cx| {
-                                this.state.editor_step_page(false);
-                                cx.notify();
-                            });
-                        }))
-                        .child(ctrl_btn(pal, "保存覆盖成图", move |_win, cx| {
+                        .child(ctrl_btn(
+                            pal,
+                            if dual_mode { "双图" } else { "单图" },
+                            move |_win, cx| {
+                                let _ = ent_view_toggle.update(cx, |this, cx| {
+                                    this.state.editor_view_mode =
+                                        if this.state.editor_view_mode == EditorViewMode::SideBySide
+                                        {
+                                            EditorViewMode::Single
+                                        } else {
+                                            EditorViewMode::SideBySide
+                                        };
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(accent_btn(pal, "保存", move |_win, cx| {
                             let _ = ent_save.update(cx, |this, cx| {
                                 if let Err(e) = this.state.save_current_editor_page() {
                                     this.state.error_message = Some(e);
                                 }
-                                cx.notify();
-                            });
-                        }))
-                        .child(accent_btn(pal, "下一张 · 自动保存", move |_win, cx| {
-                            let _ = ent_next.update(cx, |this, cx| {
-                                this.state.editor_step_page(true);
                                 cx.notify();
                             });
                         })),
@@ -727,9 +802,45 @@ pub fn render_editor_view(
                         .gap(px(6.0))
                         .child(
                             div()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .bg(rgb(pal.bg_card))
+                                .border_1()
+                                .border_color(rgb(pal.border))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .w(px(10.0))
+                                        .h(px(10.0))
+                                        .rounded_full()
+                                        .bg(rgb(if is_paint_white { 0xffffff } else { 0x18181b }))
+                                        .border_1()
+                                        .border_color(rgb(0x888888)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(pal.text_main))
+                                        .child(if is_paint_white { "涂白" } else { "涂黑" }),
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                    let _ = ent_brush_mode.update(cx, |this, cx| {
+                                        this.state.editor_brush_mode =
+                                            this.state.editor_brush_mode.opposite();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
                                 .text_xs()
                                 .text_color(rgb(pal.text_muted))
-                                .child("笔刷 [ / ]:"),
+                                .child("大小"),
                         )
                         .child(ctrl_btn(pal, "-", move |_win, cx| {
                             let _ = ent_brush_dec.update(cx, |this, cx| {
@@ -746,6 +857,7 @@ pub fn render_editor_view(
                         }))
                         .child(
                             div()
+                                .w(px(34.0))
                                 .text_xs()
                                 .font_family("Consolas")
                                 .text_color(rgb(pal.text_main))
@@ -753,21 +865,34 @@ pub fn render_editor_view(
                         )
                         .child(
                             div()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(rgb(pal.bg_panel))
                                 .text_xs()
-                                .text_color(rgb(pal.text_subtle))
-                                .child("硬度 100%"),
+                                .text_color(rgb(pal.text_muted))
+                                .child("硬度"),
+                        )
+                        .child(ctrl_btn(pal, "-", move |_win, cx| {
+                            let _ = ent_hard_dec.update(cx, |this, cx| {
+                                this.state.editor_adjust_hardness(-10);
+                                cx.notify();
+                            });
+                        }))
+                        .child(continuous_hardness_slider)
+                        .child(ctrl_btn(pal, "+", move |_win, cx| {
+                            let _ = ent_hard_inc.update(cx, |this, cx| {
+                                this.state.editor_adjust_hardness(10);
+                                cx.notify();
+                            });
+                        }))
+                        .child(
+                            div()
+                                .w(px(34.0))
+                                .text_xs()
+                                .font_family("Consolas")
+                                .text_color(rgb(pal.text_main))
+                                .child(format!("{}%", state.editor_brush_hardness)),
                         )
                         .child(ctrl_btn(
                             pal,
-                            if undo_count > 0 {
-                                "撤销 (Ctrl+Z)"
-                            } else {
-                                "撤销"
-                            },
+                            if undo_count > 0 { "撤销" } else { "撤销" },
                             move |_win, cx| {
                                 let _ = ent_undo.update(cx, |this, cx| {
                                     this.state.editor_undo();
@@ -785,9 +910,9 @@ pub fn render_editor_view(
                         .child(toggle_btn_dyn(
                             pal,
                             if issue_pixels > 0 {
-                                format!("异常标记(R) · {issue_pixels}px")
+                                format!("异常 (R) · {issue_pixels}px")
                             } else {
-                                "异常标记(R)".to_string()
+                                "异常 (R)".to_string()
                             },
                             state.show_issue_overlay,
                             move |_win, cx| {
@@ -799,7 +924,7 @@ pub fn render_editor_view(
                         ))
                         .child(toggle_btn(
                             pal,
-                            "蒙版红膜(\\)",
+                            "蒙版 (\\)",
                             state.show_mask_overlay,
                             move |_win, cx| {
                                 let _ = ent_mask.update(cx, |this, cx| {
@@ -810,7 +935,7 @@ pub fn render_editor_view(
                         ))
                         .child(toggle_btn(
                             pal,
-                            "对比原图(V)",
+                            "原图 (V)",
                             state.compare_raw_only,
                             move |_win, cx| {
                                 let _ = ent_compare.update(cx, |this, cx| {
@@ -838,7 +963,7 @@ pub fn render_editor_view(
                                 cx.notify();
                             });
                         }))
-                        .child(ctrl_btn(pal, "重置(0)", move |_win, cx| {
+                        .child(ctrl_btn(pal, "重置", move |_win, cx| {
                             let _ = ent_reset_view.update(cx, |this, cx| {
                                 this.state.editor_reset_view();
                                 cx.notify();
@@ -880,7 +1005,7 @@ pub fn render_editor_view(
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(pal.text_muted))
-                            .child("高清原图（滚轮同步缩放 · 拖动同步平移）"),
+                            .child("原图"),
                     )
                     .child(
                         div()
@@ -991,7 +1116,7 @@ pub fn render_editor_view(
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(pal.accent_text_fg))
-                            .child("成品图（左键补汉化 · 右键擦回原图 · 滚轮缩放 · 中键平移）"),
+                            .child("成品"),
                     )
                     .child(
                         div()
