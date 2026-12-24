@@ -38,7 +38,8 @@ pub fn render_vertical_scrollbar(
     let tb_move = track_bounds;
     let drag_down = dragging.clone();
     let drag_move = dragging.clone();
-    let drag_up = dragging;
+    let drag_up = dragging.clone();
+    let drag_up_out = dragging;
     let base_down = base.clone();
     let base_move = base;
     let ent_down = entity.clone();
@@ -95,12 +96,19 @@ pub fn render_vertical_scrollbar(
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
             if drag_move.get() {
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    drag_move.set(false);
+                    return;
+                }
                 scroll_to_y(ev.position.y, tb_move.get(), &base_move);
                 let _ = ent_move.update(cx, |_this, cx| cx.notify());
             }
         })
         .on_mouse_up(MouseButton::Left, move |_ev, _win, _cx| {
             drag_up.set(false);
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, _cx| {
+            drag_up_out.set(false);
         })
         .into_any_element()
 }
