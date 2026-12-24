@@ -200,7 +200,7 @@ def load_roma(root):
             return hub_load(str(lib/'dino'),'dinov3_vitl16',source='local',pretrained=False)
         with patch.object(torch.hub,'load',local_backbone),patch.object(torch.hub,'load_state_dict_from_url',
                 lambda *a,**kw:torch.load(path,map_location='cpu',weights_only=True)):
-            _ROMA=RoMaV2().eval()
+            _ROMA=RoMaV2(RoMaV2.Cfg(setting="base")).eval()
     return _ROMA
 
 @torch.inference_mode()
