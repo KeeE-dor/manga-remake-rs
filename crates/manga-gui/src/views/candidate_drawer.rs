@@ -244,7 +244,7 @@ fn render_params_panel(
         manga_core::config::BlendMode::Poisson => "Poisson",
     };
     let out_mode_label = match state.config.output_mode {
-        manga_core::config::OutputMode::DirectImage => "直出图",
+        manga_core::config::OutputMode::DirectImage => "成图 + 轻量工程 (.mrp)",
         manga_core::config::OutputMode::NativePsd => "原生 PSD",
         manga_core::config::OutputMode::LayeredFolder => "分层包",
         manga_core::config::OutputMode::PhotoshopCompat => "兼容 PS",

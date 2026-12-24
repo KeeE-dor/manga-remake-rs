@@ -100,7 +100,7 @@ pub fn render_match_list(
         BlendMode::SoftAlpha => "Alpha",
     };
     let out_short = match state.effective_output() {
-        OutputMode::DirectImage => "直出图",
+        OutputMode::DirectImage => "成图 + 轻量工程",
         OutputMode::NativePsd => "原生 PSD",
         OutputMode::LayeredFolder => "分层包",
         OutputMode::PhotoshopCompat => "兼容 PS",
@@ -108,7 +108,7 @@ pub fn render_match_list(
 
     let (page_title, primary_label) = match state.active_tab {
         ActiveTab::Match => ("匹配", "开始匹配"),
-        ActiveTab::AutoRemake => ("重制", "批量导出"),
+        ActiveTab::AutoRemake => ("重制", "批量导出（成图 + 工程）"),
         ActiveTab::PatchMask => ("贴图", match (state.patch_prepaint, state.patch_layers) {
             (true, false) => "导出预涂 PSD",
             (false, false) => "导出空白蒙版 PSD",

@@ -83,7 +83,6 @@ pub fn render_sidebar(
     let nav_items = [
         (ActiveTab::Match, "匹配"),
         (ActiveTab::AutoRemake, "重制"),
-        (ActiveTab::PatchMask, "贴图"),
         (ActiveTab::BatchRename, "命名"),
     ];
 

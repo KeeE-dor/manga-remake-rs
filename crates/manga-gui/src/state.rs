@@ -1334,6 +1334,7 @@ impl AppState {
                                     Some(loaded.mask),
                                     loaded.review_text,
                                     true,
+                                    loaded.meta.saved_png_path.clone(),
                                 );
                                 let out_image = session.make_out_render_image();
                                 let mask_image = session.make_mask_render_image();
@@ -1402,6 +1403,7 @@ impl AppState {
                                     layers.mask,
                                     layers.review_text,
                                     false,
+                                    None,
                                 );
                                 let out_image = session.make_out_render_image();
                                 let mask_image = session.make_mask_render_image();
@@ -1540,15 +1542,18 @@ impl AppState {
         let Some(editor) = preview.editor.as_mut() else {
             return Err("当前预览不支持编辑保存".to_string());
         };
-        let png_path = output_png_path_for_page(&raw_root, &editor.raw_page);
+        let png_path = editor
+            .saved_output_path
+            .clone()
+            .unwrap_or_else(|| output_png_path_for_page(&raw_root, &editor.raw_page));
         let mrp_path = project_path_for_page(&raw_root, &editor.raw_page);
         if let Some(parent) = png_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("无法创建 PNG 输出目录: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| format!("无法创建成图输出目录: {e}"))?;
         }
         let flattened = editor.compose_flattened_rgb();
         flattened
             .save(&png_path)
-            .map_err(|e| format!("保存 PNG 失败: {e}"))?;
+            .map_err(|e| format!("保存成图失败: {e}"))?;
 
         let (w, h) = editor.dimensions();
         let meta = ProjectMeta {
@@ -1573,10 +1578,11 @@ impl AppState {
         let row_idx = editor.row_idx;
         editor.dirty = false;
         editor.from_project = true;
+        editor.saved_output_path = Some(png_path.clone());
         self.editor_saved_rows.insert(row_idx);
         self.editor_last_saved_path = Some(png_path.clone());
         self.error_message = None;
-        self.status_message = format!("已保存 PNG + 轻量工程：{}", png_path.display());
+        self.status_message = format!("已覆盖保存成图 + 更新轻量工程：{}", png_path.display());
         Ok(png_path)
     }
 
@@ -2214,6 +2220,39 @@ impl AppState {
                     });
                 match export_res {
                     Ok((output_path, files)) => {
+                        if matches!(cfg.output_mode, OutputMode::DirectImage) {
+                            let raw_ref = PageRef {
+                                path: page_plan.raw.path.clone(),
+                                region: page_plan.raw.region,
+                                display_name: page_plan.raw.display_name.clone(),
+                                source_root_id: page_plan.raw.source_root_id.clone(),
+                                relative_path: target.relative_path.clone(),
+                                content_fingerprint: page_plan.raw.content_fingerprint.clone(),
+                            };
+                            let mrp_path = project_path_for_page(&cfg.match_to_dir, &raw_ref);
+                            let (w, h) = layers.base.dimensions();
+                            let mask_for_mrp = layers
+                                .mask
+                                .clone()
+                                .unwrap_or_else(|| GrayImage::from_pixel(w, h, Luma([0])));
+                            let meta = ProjectMeta {
+                                version: 1,
+                                raw_path: page_plan.raw.path.clone(),
+                                raw_region: page_plan.raw.region,
+                                top_path: page_plan.matched.as_ref().map(|m| m.path.clone()),
+                                width: w,
+                                height: h,
+                                saved_png_path: Some(output_path.clone()),
+                                edited: false,
+                            };
+                            let _ = save_lightweight_project(
+                                &mrp_path,
+                                &meta,
+                                &layers.top,
+                                &mask_for_mrp,
+                                layers.review_text.as_ref(),
+                            );
+                        }
                         let elapsed_ms = page_start.elapsed().as_millis();
                         let outcome = PageOutcome {
                             page_id: page_id.clone(),

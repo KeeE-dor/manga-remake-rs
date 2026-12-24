@@ -57,6 +57,7 @@ pub struct EditorSession {
     pub last_img_pos: Option<(f32, f32)>,
     pub dirty: bool,
     pub from_project: bool,
+    pub saved_output_path: Option<std::path::PathBuf>,
 }
 
 impl EditorSession {
@@ -69,6 +70,7 @@ impl EditorSession {
         mask: Option<GrayImage>,
         review_text: Option<GrayImage>,
         from_project: bool,
+        saved_output_path: Option<std::path::PathBuf>,
     ) -> Self {
         let (w, h) = base.dimensions();
         let mask = mask.unwrap_or_else(|| GrayImage::from_pixel(w, h, Luma([0])));
@@ -99,6 +101,7 @@ impl EditorSession {
             last_img_pos: None,
             dirty: false,
             from_project,
+            saved_output_path,
         }
     }
 
@@ -414,6 +417,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         );
 
         // Initially all base
