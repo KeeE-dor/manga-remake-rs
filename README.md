@@ -53,7 +53,7 @@ start-rust.bat --check-models --directml
 
 ### 方式三：下载 Release 发布包（Linux x64）
 
-1. 解压 `manga-remaker-ui-v*-linux-x64.tar.gz`，进入目录执行 `./start.sh`。
+1. 解压 `manga-remaker-ui-v*-linux-x64.tar.gz`，进入目录执行 `./start.sh`（需要 glibc 2.38+，即 Ubuntu 24.04+ / Debian 13+ / Fedora 39+ 等较新发行版）。
 2. 运行需要桌面环境提供 Vulkan 驱动与 Wayland/X11 会话（常见发行版默认满足；无头服务器不可用）。
 3. 模型同样首次启动自动下载到程序目录 `models/`；Koharu/RoMa 可创建 venv 后设置 `MANGA_LAYOUT_PYTHON=/path/to/venv/bin/python`。
 

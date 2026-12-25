@@ -13,7 +13,7 @@
   - `scripts/koharu_layout.py` 在 `-I -S` 隔离模式下同时支持 Windows `Lib/site-packages` 与 POSIX `lib/pythonX.Y/site-packages`，macOS/Linux 的 venv 与 conda 解释器可正常通过依赖预检；
   - `build.rs` 的 Windows 版本资源改为从 `CARGO_PKG_VERSION` 动态生成，后续升版本无需手改。
 - **macOS 打包形态**：生成 ad-hoc 签名的 `manga-translator-rs.app`（含 `AppIcon.icns`、`Info.plist`），内置 `scripts/` 与 `docs/`；未做 Apple 公证，首次打开需右键「打开」或移除 quarantine 属性。当前仅提供 Apple Silicon（arm64）包（最低 macOS 13.4，与 ONNX Runtime 预编译产物一致）：`ort-sys` 2.0.0-rc.15 没有 x86_64-apple-darwin 预编译 ONNX Runtime，Intel Mac 需自行提供 ORT 动态库后再构建。
-- **Linux 打包形态**：`tar.gz` 内含可执行文件、`start.sh`、`scripts/`、`docs/`、`LICENSE`、`THIRD_PARTY_NOTICES.md`；需要 Vulkan 驱动与 Wayland/X11 桌面会话。
+- **Linux 打包形态**：`tar.gz` 内含可执行文件、`start.sh`、`scripts/`、`docs/`、`LICENSE`、`THIRD_PARTY_NOTICES.md`；需要 Vulkan 驱动与 Wayland/X11 桌面会话，且因 ONNX Runtime 预编译库依赖 glibc 2.38+ 符号，需 Ubuntu 24.04+ / Debian 13+ / Fedora 39+ 等较新发行版。
 - 说明：非 Windows 平台暂只支持 CPU 推理（ONNX Runtime DirectML 为 Windows 专有）；Koharu/RoMa 的 Python 依赖需用户自备环境并通过 `MANGA_LAYOUT_PYTHON` 指定；模型权重仍由首次启动自动下载。
 
 ## v1.0.1（2026-12-25）
