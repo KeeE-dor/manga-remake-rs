@@ -72,15 +72,32 @@ pub fn default_models_dir() -> PathBuf {
     user_config_models_dir().unwrap_or_else(|| PathBuf::from("models"))
 }
 
+fn is_inside_macos_app_bundle(exe_dir: &Path) -> bool {
+    exe_dir.file_name().is_some_and(|n| n == "MacOS")
+        && exe_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "Contents")
+        && exe_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.extension())
+            .is_some_and(|ext| ext == "app")
+}
+
 pub fn writable_models_dir() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
-            let candidate = exe_dir.join("models");
-            if std::fs::create_dir_all(&candidate).is_ok() {
-                let probe = candidate.join(format!(".write_probe_{}", std::process::id()));
-                if std::fs::write(&probe, b"").is_ok() {
-                    let _ = std::fs::remove_file(&probe);
-                    return candidate;
+            // Never write 1.6 GB of models inside a signed macOS `.app` bundle
+            // (breaks codesign and gets wiped on app upgrade).
+            if !is_inside_macos_app_bundle(exe_dir) {
+                let candidate = exe_dir.join("models");
+                if std::fs::create_dir_all(&candidate).is_ok() {
+                    let probe = candidate.join(format!(".write_probe_{}", std::process::id()));
+                    if std::fs::write(&probe, b"").is_ok() {
+                        let _ = std::fs::remove_file(&probe);
+                        return candidate;
+                    }
                 }
             }
         }
@@ -227,5 +244,18 @@ mod tests {
         let missing = missing_models(&[nonexistent], Some(&tmp));
         let _ = std::fs::remove_dir_all(&tmp);
         assert_eq!(missing, vec![nonexistent.to_string()]);
+    }
+
+    #[test]
+    fn test_macos_app_bundle_detection() {
+        assert!(is_inside_macos_app_bundle(Path::new(
+            "/Applications/manga-translator-rs.app/Contents/MacOS"
+        )));
+        assert!(!is_inside_macos_app_bundle(Path::new(
+            "/usr/local/bin"
+        )));
+        assert!(!is_inside_macos_app_bundle(Path::new(
+            r"D:\manga-remake\dist\manga-remaker-ui"
+        )));
     }
 }

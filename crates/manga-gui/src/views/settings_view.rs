@@ -186,40 +186,38 @@ fn render_general_section(
         ],
     );
 
-    let device_scan_group = setting_group(
+    let mut device_scan_rows = Vec::new();
+    if cfg!(windows) {
+        device_scan_rows.push(setting_toggle_row(
+            state,
+            pal,
+            anim,
+            "use_gpu_directml",
+            "DirectML GPU 加速",
+            "启用显卡加速 ONNX 模型推理；关闭则使用纯 CPU 运行",
+            state.config.use_gpu_directml,
+            true,
+            entity.clone(),
+            |this| {
+                this.state.config.use_gpu_directml = !this.state.config.use_gpu_directml;
+            },
+        ));
+    }
+    device_scan_rows.push(setting_toggle_row(
+        state,
         pal,
-        "设备与扫描",
-        vec![
-            setting_toggle_row(
-                state,
-                pal,
-                anim,
-                "use_gpu_directml",
-                "DirectML GPU 加速",
-                "启用显卡加速 ONNX 模型推理；关闭则使用纯 CPU 运行",
-                state.config.use_gpu_directml,
-                true,
-                entity.clone(),
-                |this| {
-                    this.state.config.use_gpu_directml = !this.state.config.use_gpu_directml;
-                },
-            ),
-            setting_toggle_row(
-                state,
-                pal,
-                anim,
-                "match_from_son",
-                "包含子目录",
-                "递归扫描底图与汉化目录下的所有章节子文件夹",
-                state.config.match_from_son,
-                false,
-                entity,
-                |this| {
-                    this.state.config.match_from_son = !this.state.config.match_from_son;
-                },
-            ),
-        ],
-    );
+        anim,
+        "match_from_son",
+        "包含子目录",
+        "递归扫描底图与汉化目录下的所有章节子文件夹",
+        state.config.match_from_son,
+        false,
+        entity,
+        |this| {
+            this.state.config.match_from_son = !this.state.config.match_from_son;
+        },
+    ));
+    let device_scan_group = setting_group(pal, "设备与扫描", device_scan_rows);
 
     div()
         .flex()

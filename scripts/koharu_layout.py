@@ -1,10 +1,20 @@
-import sys,os,gc
+import sys,os,gc,glob as _glob
 from pathlib import Path
-_exe_dir=Path(sys.executable).parent
-sys.path.append(str(_exe_dir/'Lib'/'site-packages'))
-import glob as _glob
-for _sp in _glob.glob(str(_exe_dir/'lib'/'python'*'/'site-packages')):
-    sys.path.append(_sp)
+_exe_dir = Path(sys.executable).parent
+_py_roots = []
+for _r in (_exe_dir, _exe_dir.parent, Path(sys.prefix), Path(getattr(sys, 'base_prefix', sys.prefix))):
+    if _r not in _py_roots:
+        _py_roots.append(_r)
+for _r in _py_roots:
+    for _cand in (
+        _r / 'Lib' / 'site-packages',
+        *_glob.glob(str(_r / 'lib' / 'python*' / 'site-packages')),
+        *_glob.glob(str(_r / 'lib' / 'python*' / 'dist-packages')),
+        _r / 'lib' / 'python3' / 'dist-packages',
+    ):
+        _s = str(_cand)
+        if os.path.isdir(_s) and _s not in sys.path:
+            sys.path.append(_s)
 os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',NO_ALBUMENTATIONS_UPDATE='1',RFDETR_NO_TELEMETRY='1',DO_NOT_TRACK='1',YOLO_OFFLINE='true')
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF','max_split_size_mb:128')
 

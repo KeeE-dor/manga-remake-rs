@@ -126,7 +126,7 @@ jobs:
           <dict>
             <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
             <key>CFBundleExecutable</key><string>manga-remaker-ui</string>
-            <key>CFBundleIdentifier</key><string>com.keed.dor.manga-translator-rs</string>
+            <key>CFBundleIdentifier</key><string>com.keee-dor.manga-translator-rs</string>
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
             <key>CFBundleName</key><string>manga-translator-rs</string>
             <key>CFBundleDisplayName</key><string>manga-translator-rs</string>
