@@ -255,35 +255,6 @@ def _protect_external_lineart(cover, active_plain_rooms, base_gray, top_gray):
     return np.zeros_like(shared)
 
 
-def _absorb_adjacent_unmatched_ink(cover, active_rooms_mask, protected_shared, base_gray, top_gray, r):
-    # Absorb stray unmatched text strokes (e.g. tall kanji tops / furigana / punctuation
-    # in un-detected small boxes) around non-bubble text regions, never creeping out of
-    # already-filled bubble rooms into external panel lines or rims.
-    non_bubble_cover = cover & ~active_rooms_mask
-    if not non_bubble_cover.any():
-        return cover
-    diff = cv2.absdiff(base_gray, top_gray)
-    tol_k = np.ones((5, 5), np.uint8)
-    top_clean_white = cv2.erode(top_gray, tol_k) > 200
-    base_clean_white = cv2.erode(base_gray, tol_k) > 200
-    unmatched = (
-        ((base_gray < 165) & top_clean_white & (diff > 45))
-        | ((top_gray < 165) & base_clean_white & (diff > 45))
-    ) & ~protected_shared & ~active_rooms_mask
-    if not unmatched.any():
-        return cover
-    seed = grow(non_bubble_cover, max(3, r + 2)) & ~protected_shared & ~active_rooms_mask
-    n_lbl, labels = cv2.connectedComponents(unmatched.astype(np.uint8), connectivity=8)
-    hit = np.unique(labels[unmatched & seed])
-    hit = hit[hit > 0]
-    if hit.size == 0:
-        return cover
-    keep = np.zeros(n_lbl, dtype=bool)
-    keep[hit] = True
-    extra = keep[labels]
-    return cover | (grow(extra, max(2, r // 2 + 1)) & ~protected_shared)
-
-
 def compose(base, top, raw, translated, prior):
     h, w = base.shape[:2]
     r = max(2, min(9, round(min(h, w) / 430)))
@@ -293,22 +264,15 @@ def compose(base, top, raw, translated, prior):
     rim, rooms = _extract_bubble_rooms(bubbles, r)
     if rim is None:
         rim = np.zeros((h, w), bool)
-    cover, text, active_plain_rooms, active_rooms_mask = _collect_changed_regions(
+    cover, text, active_plain_rooms, _ = _collect_changed_regions(
         raw, translated, rooms, base_gray, top_gray, r
     )
     protected_shared = _protect_external_lineart(
         cover, active_plain_rooms, base_gray, top_gray
     )
-    cover = _absorb_adjacent_unmatched_ink(
-        cover, active_rooms_mask, protected_shared, base_gray, top_gray, r
-    )
-    # Only protect rim pixels that are not obvious unmatched raw ink on clean top paper.
-    diff = cv2.absdiff(base_gray, top_gray)
-    rim_unmatched = (base_gray < 180) & (cv2.erode(top_gray, np.ones((5, 5), np.uint8)) > 205) & (diff > 35)
-    safe_rim = rim & ~text & ~rim_unmatched
     result = np.zeros((h, w), np.uint8) if cover.any() else prior.copy()
     result[cover & ~protected_shared] = 255
-    result[protected_shared | safe_rim] = 0
+    result[protected_shared | (rim & ~text)] = 0
     return result, text.astype(np.uint8) * 255
 
 _ROMA=None
