@@ -461,62 +461,76 @@ impl<'a> RenderEngine<'a> {
                     (None, None)
                 };
 
-                let bubble_mask = if let Some(model) = self.mask_model.as_mut() {
-                    let (bm, _bm_report) = model.predict(base, config, ctx).map_err(|mut e| {
-                        if e.page_id.is_none() {
-                            e.page_id = Some(page_id.clone());
+                let ctd_prior = match (base_text.as_ref(), top_text.as_ref()) {
+                    (Some(bt), Some(tt)) => Some(crate::segment::union_gray_masks(bt, tt)),
+                    (Some(bt), None) => Some(bt.clone()),
+                    (None, Some(tt)) => Some(tt.clone()),
+                    (None, None) => None,
+                };
+                let skip_legacy_hybrid = highres && !poor_alignment && ctd_prior.is_some();
+
+                let (mut fused, change_support) = if skip_legacy_hybrid {
+                    (GrayImage::new(0, 0), None)
+                } else {
+                    let bubble_mask = if let Some(model) = self.mask_model.as_mut() {
+                        let (bm, _bm_report) = model.predict(base, config, ctx).map_err(|mut e| {
+                            if e.page_id.is_none() {
+                                e.page_id = Some(page_id.clone());
+                            }
+                            e
+                        })?;
+                        if bm.dimensions() != base_dim {
+                            return Err(EngineError::new(
+                                PipelineStage::Segment,
+                                ErrorCode::InvalidShape,
+                                format!(
+                                    "蒙版输出尺寸 {:?} 与底图尺寸 {:?} 不一致",
+                                    bm.dimensions(),
+                                    base_dim
+                                ),
+                            )
+                            .with_page_id(page_id.clone()));
                         }
-                        e
-                    })?;
-                    if bm.dimensions() != base_dim {
+                        signals.push("unet");
+                        Some(bm)
+                    } else {
+                        None
+                    };
+
+                    if base_text.is_none() && bubble_mask.is_none() {
                         return Err(EngineError::new(
                             PipelineStage::Segment,
-                            ErrorCode::InvalidShape,
-                            format!(
-                                "蒙版输出尺寸 {:?} 与底图尺寸 {:?} 不一致",
-                                bm.dimensions(),
-                                base_dim
-                            ),
+                            ErrorCode::MissingModel,
+                            "HybridTextBubble 模式缺少 ctd.onnx 与 bubble_unet.onnx，禁止整页覆盖",
                         )
                         .with_page_id(page_id.clone()));
                     }
-                    signals.push("unet");
-                    Some(bm)
-                } else {
-                    None
+
+                    let change_support =
+                        crate::registration::text_change_support(base, &processed_top);
+                    signals.push("diff");
+                    // Reuse the optional change mask computed during alignment.
+                    if extra_ink.is_some() {
+                        signals.push("extra_ink");
+                    }
+
+                    if (base_text.is_none() || bubble_mask.is_none())
+                        && !warning_codes.iter().any(|w| w == "mask.hybrid_degraded")
+                    {
+                        warning_codes.push("mask.hybrid_degraded".to_string());
+                    }
+
+                    let fused = crate::segment::fuse_hybrid_text_bubble_mask(
+                        base,
+                        &processed_top,
+                        base_text.as_ref(),
+                        top_text.as_ref(),
+                        bubble_mask.as_ref(),
+                        &change_support,
+                        extra_ink.as_ref(),
+                    );
+                    (fused, Some(change_support))
                 };
-
-                if base_text.is_none() && bubble_mask.is_none() {
-                    return Err(EngineError::new(
-                        PipelineStage::Segment,
-                        ErrorCode::MissingModel,
-                        "HybridTextBubble 模式缺少 ctd.onnx 与 bubble_unet.onnx，禁止整页覆盖",
-                    )
-                    .with_page_id(page_id.clone()));
-                }
-
-                let change_support = crate::registration::text_change_support(base, &processed_top);
-                signals.push("diff");
-                // Reuse the optional change mask computed during alignment.
-                if extra_ink.is_some() {
-                    signals.push("extra_ink");
-                }
-
-                if (base_text.is_none() || bubble_mask.is_none())
-                    && !warning_codes.iter().any(|w| w == "mask.hybrid_degraded")
-                {
-                    warning_codes.push("mask.hybrid_degraded".to_string());
-                }
-
-                let mut fused = crate::segment::fuse_hybrid_text_bubble_mask(
-                    base,
-                    &processed_top,
-                    base_text.as_ref(),
-                    top_text.as_ref(),
-                    bubble_mask.as_ref(),
-                    &change_support,
-                    extra_ink.as_ref(),
-                );
 
                 let mut device="cpu";
                 if highres && !poor_alignment {
@@ -532,13 +546,11 @@ impl<'a> RenderEngine<'a> {
                             crate::layout_worker::Worker::start(want_gpu).map_err(failure)?,
                         );
                     }
-                    let ctd_prior = match (base_text.as_ref(), top_text.as_ref()) {
-                        (Some(bt), Some(tt)) => Some(crate::segment::union_gray_masks(bt, tt)),
-                        (Some(bt), None) => Some(bt.clone()),
-                        (None, Some(tt)) => Some(tt.clone()),
-                        (None, None) => None,
+                    let prior_for_layout = if skip_legacy_hybrid {
+                        ctd_prior.as_ref().unwrap()
+                    } else {
+                        ctd_prior.as_ref().unwrap_or(&fused)
                     };
-                    let prior_for_layout = ctd_prior.as_ref().unwrap_or(&fused);
                     let result = self.layout.as_mut().unwrap().run(
                         base,
                         &processed_top,
@@ -571,7 +583,11 @@ impl<'a> RenderEngine<'a> {
                     alignment_metrics: None,
                     details: Some(format!("hybrid: {}", signals.join("+"))),
                 });
-                cached_change_support = if highres && config.mask.roma_refine {None} else {Some(change_support)};
+                cached_change_support = if skip_legacy_hybrid || (highres && config.mask.roma_refine) {
+                    None
+                } else {
+                    change_support
+                };
                 Some(fused)
             }
             mode_id => {

@@ -80,9 +80,22 @@ def verify_file_integrity(path, expected_size, expected_sha256):
         raise ValueError(f"{p.name} SHA-256 校验失败（文件可能已损坏）")
 
 def _release_cuda():
+    if _should_keep_both_on_cuda():
+        return
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+_KEEP_BOTH_ON_CUDA = None
+def _should_keep_both_on_cuda():
+    global _KEEP_BOTH_ON_CUDA
+    if _KEEP_BOTH_ON_CUDA is None:
+        _KEEP_BOTH_ON_CUDA = (
+            os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1'
+            and torch.cuda.is_available()
+            and torch.cuda.get_device_properties(0).total_memory >= 8 * 1024**3
+        )
+    return _KEEP_BOTH_ON_CUDA
 
 class Detector:
     def __init__(self, weights):
@@ -316,6 +329,7 @@ def compose(base, top, raw, translated, prior):
     return result, text.astype(np.uint8) * 255
 
 _ROMA=None
+_ROMA_ON_CUDA=False
 def load_roma(root):
     global _ROMA
     if _ROMA is None:
@@ -385,22 +399,42 @@ def _solidify_panel_mask(panel, atomic_regions):
 
 @torch.inference_mode()
 def refine(base,top,raw,root,detector=None):
+    global _KEEP_BOTH_ON_CUDA, _ROMA_ON_CUDA
     h,w=base.shape[:2]
-    if detector is not None and detector.device == 'cuda':
+    if (not ((os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available() and _should_keep_both_on_cuda())) and detector is not None and detector.device == 'cuda':
         detector.move_to('cpu')
     model=load_roma(root)
     use_cuda = (os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available()
+    keep_both = use_cuda and _should_keep_both_on_cuda()
     try:
         if use_cuda:
-            model.to('cuda')
-        torch.set_float32_matmul_precision("highest")
-        pred=model.match(base.copy(),top.copy())
+            pass  # moved into _run_match() for OOM protection
+        torch.set_float32_matmul_precision("high")
+        def _run_match():
+            global _ROMA_ON_CUDA
+            if use_cuda and not _ROMA_ON_CUDA:
+                model.to('cuda')
+                _ROMA_ON_CUDA = True
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=use_cuda and torch.cuda.is_bf16_supported()):
+                return model.match(base.copy(),top.copy())
+        try:
+            pred=_run_match()
+        except torch.cuda.OutOfMemoryError:
+            if not keep_both:
+                raise
+            _KEEP_BOTH_ON_CUDA = False
+            keep_both = False
+            if detector is not None and detector.device == 'cuda':
+                detector.move_to('cpu')
+            _release_cuda()
+            pred=_run_match()
         warp=pred['warp_AB'].float().cpu().numpy().squeeze()
         confidence=pred['overlap_AB'].float().cpu().numpy().squeeze()
         del pred
     finally:
-        if use_cuda:
+        if use_cuda and not _should_keep_both_on_cuda():
             model.to('cpu')
+            _ROMA_ON_CUDA = False
             _release_cuda()
     if warp.ndim!=3 or warp.shape[-1]!=2 or confidence.shape!=warp.shape[:2]:
         raise ValueError('unexpected RoMa shape')
@@ -457,6 +491,8 @@ def serve(root,reader,writer):
         for a in (top,mask,text): writer.write(a.tobytes())
         writer.flush()
         del base,top,prior,raw,translated,mask,text
+        if _should_keep_both_on_cuda():
+            continue
         _release_cuda()
 
 if __name__=='__main__':
