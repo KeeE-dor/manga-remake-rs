@@ -65,14 +65,16 @@ jobs:
             manga-remaker-ui-v*-linux-x64.tar.gz.sha256
 
   macos:
-    runs-on: macos-14
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
+          - runner: macos-latest
+            target: aarch64-apple-darwin
             label: arm64
-          - target: x86_64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
             label: x64
     steps:
       - uses: actions/checkout@v4
