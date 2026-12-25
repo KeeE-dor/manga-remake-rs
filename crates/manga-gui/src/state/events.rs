@@ -17,12 +17,7 @@ impl AppState {
                             self.change_folder(folder, raw);
                             self.save_settings();
                             if self.active_tab == ActiveTab::Editor {
-                                self.ensure_editor_queue_from_folders();
-                                self.trigger_editor_anomaly_scan(false);
-                                if let Some(row) = self.editable_rows().first().copied() {
-                                    self.selected_row = Some(row);
-                                    self.run_preview_job(row, false);
-                                }
+                                self.start_editor_queue_load_async();
                             }
                         }
                         Ok(Some(_)) => self.error_message = Some("任务进行中，未更改目录".into()),
@@ -89,6 +84,8 @@ impl AppState {
                     self.cached_similarity_matrix = Some(similarity_matrix);
                     let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                     self.reset_batch_history();
+                    self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+                    self.editor_queue_loading = false;
                     self.editor_prefetch_cache.clear();
                     self.selected_candidate = None;
                     self.match_items = items;
@@ -237,6 +234,36 @@ impl AppState {
                         changed = true;
                     }
                 }
+                WorkerEvent::EditorQueueLoaded {
+                    load_seq,
+                    raw_pages,
+                    candidate_pages,
+                    items,
+                    saved_rows,
+                } => {
+                    if load_seq != self.editor_queue_load_seq {
+                        continue;
+                    }
+                    self.editor_queue_loading = false;
+                    changed = true;
+                    if self.match_items.is_empty() && !items.is_empty() {
+                        self.raw_pages = raw_pages;
+                        self.candidate_pages = candidate_pages;
+                        self.match_items = items;
+                        self.match_stats = MatchStats::from_items(&self.match_items);
+                        self.editor_saved_rows = saved_rows;
+                        self.selected_row = self.editable_rows().first().copied();
+                        self.trigger_editor_anomaly_scan(false);
+                        if self.active_tab == ActiveTab::Editor
+                            && self.preview.is_none()
+                            && !self.run_state.is_running
+                        {
+                            if let Some(row) = self.selected_row {
+                                self.run_preview_job(row, false);
+                            }
+                        }
+                    }
+                }
                 WorkerEvent::RenameFinished(report) => {
                     changed = true;
                     self.run_state.is_running = false;
@@ -314,6 +341,8 @@ impl AppState {
         self.selected_row = None;
         self.selected_candidate = None;
         self.reset_batch_history();
+        self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+        self.editor_queue_loading = false;
         self.editor_saved_rows.clear();
         self.editor_prefetch_cache.clear();
         self.status_message = "目录已变更，请重新匹配".into();

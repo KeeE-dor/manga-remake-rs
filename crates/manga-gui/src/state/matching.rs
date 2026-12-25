@@ -337,6 +337,8 @@ impl AppState {
                 self.raw_pages = raw_pages;
                 self.candidate_pages = candidate_pages;
                 self.reset_batch_history();
+                self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+                self.editor_queue_loading = false;
                 self.selected_candidate = None;
                 self.match_items = items;
                 self.cached_raw_embeddings = None;
@@ -394,6 +396,8 @@ impl AppState {
                 self.raw_pages = raw_pages;
                 self.candidate_pages = candidate_pages;
                 self.reset_batch_history();
+                self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+                self.editor_queue_loading = false;
                 self.selected_candidate = None;
                 self.match_items = items;
                 self.cached_raw_embeddings = None;

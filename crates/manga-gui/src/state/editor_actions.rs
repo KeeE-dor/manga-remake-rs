@@ -631,39 +631,79 @@ impl AppState {
     }
 
     pub fn ensure_editor_queue_from_folders(&mut self) {
-        if !self.match_items.is_empty() {
+        self.start_editor_queue_load_async();
+    }
+
+    pub fn start_editor_queue_load_async(&mut self) {
+        if !self.match_items.is_empty() || self.editor_queue_loading {
             return;
         }
         if !self.config.match_to_dir.is_dir() || !self.config.match_from_dir.is_dir() {
             return;
         }
-        let Ok(raw_pages) =
-            scan_pages(&self.config.match_to_dir, self.config.match_from_son, true)
-        else {
-            return;
-        };
-        let Ok(candidate_pages) =
-            scan_pages(&self.config.match_from_dir, self.config.match_from_son, true)
-        else {
-            return;
-        };
-        if raw_pages.is_empty() || candidate_pages.is_empty() {
-            return;
-        }
-        // Prefer exact filename-stem matching (ignoring extension); fall back to page order
-        // only when no filenames match so users can open Editor directly from any two folders.
-        let by_name = match_by_name(&raw_pages, &candidate_pages).ok();
-        let use_items = match by_name {
-            Some(items) if items.iter().any(|i| i.match_page.is_some()) => Some(items),
-            _ => match_by_order(&raw_pages, &candidate_pages).ok(),
-        };
-        if let Some(items) = use_items {
-            self.raw_pages = raw_pages;
-            self.candidate_pages = candidate_pages;
-            self.match_items = items;
-            self.match_stats = MatchStats::from_items(&self.match_items);
-            self.selected_row = self.editable_rows().first().copied();
-            self.trigger_editor_anomaly_scan(false);
+        self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+        self.editor_queue_loading = true;
+        let load_seq = self.editor_queue_load_seq;
+        let raw_dir = self.config.match_to_dir.clone();
+        let top_dir = self.config.match_from_dir.clone();
+        let recursive = self.config.match_from_son;
+        let tx = self.event_tx.clone();
+
+        if std::thread::Builder::new()
+            .name("editor-queue-loader".into())
+            .spawn(move || {
+                let (raw_res, cand_res) = rayon::join(
+                    || scan_pages(&raw_dir, recursive, true),
+                    || scan_pages(&top_dir, recursive, true),
+                );
+                let (Ok(raw_pages), Ok(candidate_pages)) = (raw_res, cand_res) else {
+                    let _ = tx.send(WorkerEvent::EditorQueueLoaded {
+                        load_seq,
+                        raw_pages: Vec::new(),
+                        candidate_pages: Vec::new(),
+                        items: Vec::new(),
+                        saved_rows: HashSet::new(),
+                    });
+                    return;
+                };
+                if raw_pages.is_empty() || candidate_pages.is_empty() {
+                    let _ = tx.send(WorkerEvent::EditorQueueLoaded {
+                        load_seq,
+                        raw_pages,
+                        candidate_pages,
+                        items: Vec::new(),
+                        saved_rows: HashSet::new(),
+                    });
+                    return;
+                }
+                // Prefer exact filename-stem matching (ignoring extension); fall back to page order
+                // only when no filenames match so users can open Editor directly from any two folders.
+                let by_name = match_by_name(&raw_pages, &candidate_pages).ok();
+                let use_items = match by_name {
+                    Some(items) if items.iter().any(|i| i.match_page.is_some()) => Some(items),
+                    _ => match_by_order(&raw_pages, &candidate_pages).ok(),
+                };
+                let items = use_items.unwrap_or_default();
+                let saved_rows: HashSet<usize> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, item)| {
+                        project_path_for_page(&raw_dir, &item.raw_page)
+                            .is_file()
+                            .then_some(idx)
+                    })
+                    .collect();
+                let _ = tx.send(WorkerEvent::EditorQueueLoaded {
+                    load_seq,
+                    raw_pages,
+                    candidate_pages,
+                    items,
+                    saved_rows,
+                });
+            })
+            .is_err()
+        {
+            self.editor_queue_loading = false;
         }
     }
 
@@ -680,18 +720,21 @@ impl AppState {
         self.sort_menu_open = false;
         self.editor_sort_menu_open = false;
         if tab == ActiveTab::Editor && !self.run_state.is_running {
-            self.ensure_editor_queue_from_folders();
-            self.trigger_editor_anomaly_scan(false);
-            let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();
-            if need_load {
-                let rows = self.editable_rows();
-                let target = self
-                    .selected_row
-                    .filter(|r| rows.contains(r))
-                    .or_else(|| rows.first().copied());
-                if let Some(row) = target {
-                    self.selected_row = Some(row);
-                    self.run_preview_job(row, false);
+            if self.match_items.is_empty() {
+                self.start_editor_queue_load_async();
+            } else {
+                self.trigger_editor_anomaly_scan(false);
+                let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();
+                if need_load {
+                    let rows = self.editable_rows();
+                    let target = self
+                        .selected_row
+                        .filter(|r| rows.contains(r))
+                        .or_else(|| rows.first().copied());
+                    if let Some(row) = target {
+                        self.selected_row = Some(row);
+                        self.run_preview_job(row, false);
+                    }
                 }
             }
         }

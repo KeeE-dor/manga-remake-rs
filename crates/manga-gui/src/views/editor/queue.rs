@@ -189,7 +189,11 @@ pub(super) fn render_editor_queue(
                 .p(px(16.0))
                 .text_xs()
                 .text_color(rgb(pal.text_subtle))
-                .child("暂无页面")
+                .child(if state.editor_queue_loading {
+                    "后台加载中..."
+                } else {
+                    "暂无页面"
+                })
                 .into_any_element()
         } else {
             let drag_flag = queue_scrollbar_dragging.clone();

@@ -675,6 +675,8 @@
             editor_issue_pixels: BTreeMap::new(),
             editor_anomaly_scanning: false,
             editor_anomaly_scan_seq: 0,
+            editor_queue_loading: false,
+            editor_queue_load_seq: 0,
             editor_worker_tx: None,
             editor_worker_cfg_key: None,
             editor_prefetch_cache: std::collections::VecDeque::new(),

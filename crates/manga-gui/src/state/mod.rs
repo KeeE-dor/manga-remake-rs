@@ -197,6 +197,13 @@ pub enum WorkerEvent {
         scan_seq: u64,
         counts: BTreeMap<usize, usize>,
     },
+    EditorQueueLoaded {
+        load_seq: u64,
+        raw_pages: Vec<PageRef>,
+        candidate_pages: Vec<PageRef>,
+        items: Vec<MatchItem>,
+        saved_rows: HashSet<usize>,
+    },
     RenameFinished(RenameReport),
     JobError {
         job_id: Option<u64>,
@@ -311,6 +318,8 @@ pub struct AppState {
     pub editor_issue_pixels: BTreeMap<usize, usize>,
     pub editor_anomaly_scanning: bool,
     editor_anomaly_scan_seq: u64,
+    pub editor_queue_loading: bool,
+    editor_queue_load_seq: u64,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
     editor_worker_cfg_key: Option<String>,
     pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
@@ -396,6 +405,8 @@ impl AppState {
             editor_issue_pixels: BTreeMap::new(),
             editor_anomaly_scanning: false,
             editor_anomaly_scan_seq: 0,
+            editor_queue_loading: false,
+            editor_queue_load_seq: 0,
             editor_worker_tx: None,
             editor_worker_cfg_key: None,
             editor_prefetch_cache: std::collections::VecDeque::new(),
@@ -427,6 +438,9 @@ impl AppState {
                 let res = manga_core::layout_worker::check_environment_health();
                 let _ = health_tx.send(WorkerEvent::EnvHealthChecked(res));
             });
+        if state.config.match_to_dir.is_dir() && state.config.match_from_dir.is_dir() {
+            state.start_editor_queue_load_async();
+        }
         state
     }
 
