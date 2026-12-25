@@ -760,7 +760,6 @@ impl AppState {
                 return;
             }
         }
-        self.preview = None;
         let force_no_mask = self.blank_patch();
         self.run_preview_job(target_row, force_no_mask);
     }
