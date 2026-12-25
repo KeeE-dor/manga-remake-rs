@@ -1,18 +1,18 @@
 # manga-translator-rs (Rust) 发布说明与迁移指南
 
-版本阶段：v1.0.2（跨平台发布：Windows / macOS / Linux）  
+版本阶段：v1.0.2（跨平台发布：Windows / macOS Apple Silicon / Linux）  
 更新日期：2026-12-25  
 独立启动入口：Windows `start-rust.bat` · macOS `manga-translator-rs.app` · Linux `start.sh`
 
 ## v1.0.2（2026-12-25）
 
-- **跨平台发布（Windows x64 / macOS arm64 & x64 / Linux x64）**：新增 GitHub Actions 工作流 `.github/workflows/release.yml`，打 `v*` 标签后自动构建并上传三个平台的发布包与 `SHA256SUMS`。
+- **跨平台发布（Windows x64 / macOS arm64 / Linux x64）**：新增 GitHub Actions 工作流 `.github/workflows/release.yml`，打 `v*` 标签后自动构建并上传三个平台的发布包与 `SHA256SUMS`。
 - **跨平台代码适配**：
   - `ort` 依赖按平台拆分：仅 Windows 启用 `directml` 特性；非 Windows 平台不引用 DirectML 符号，默认 `use_gpu_directml = false`，推理自动走 CPU；
   - 界面字体按平台选择（Windows `Microsoft YaHei UI` / macOS `PingFang SC` / Linux `Noto Sans CJK SC`，等宽 `Consolas` / `Menlo` / `DejaVu Sans Mono`），避免非 Windows 平台缺字或回退成默认字体；
   - `scripts/koharu_layout.py` 在 `-I -S` 隔离模式下同时支持 Windows `Lib/site-packages` 与 POSIX `lib/pythonX.Y/site-packages`，macOS/Linux 的 venv 与 conda 解释器可正常通过依赖预检；
   - `build.rs` 的 Windows 版本资源改为从 `CARGO_PKG_VERSION` 动态生成，后续升版本无需手改。
-- **macOS 打包形态**：生成 ad-hoc 签名的 `manga-translator-rs.app`（含 `AppIcon.icns`、`Info.plist`），内置 `scripts/` 与 `docs/`；未做 Apple 公证，首次打开需右键「打开」或移除 quarantine 属性。
+- **macOS 打包形态**：生成 ad-hoc 签名的 `manga-translator-rs.app`（含 `AppIcon.icns`、`Info.plist`），内置 `scripts/` 与 `docs/`；未做 Apple 公证，首次打开需右键「打开」或移除 quarantine 属性。当前仅提供 Apple Silicon（arm64）包：`ort-sys` 2.0.0-rc.15 没有 x86_64-apple-darwin 预编译 ONNX Runtime，Intel Mac 需自行提供 ORT 动态库后再构建。
 - **Linux 打包形态**：`tar.gz` 内含可执行文件、`start.sh`、`scripts/`、`docs/`、`LICENSE`、`THIRD_PARTY_NOTICES.md`；需要 Vulkan 驱动与 Wayland/X11 桌面会话。
 - 说明：非 Windows 平台暂只支持 CPU 推理（ONNX Runtime DirectML 为 Windows 专有）；Koharu/RoMa 的 Python 依赖需用户自备环境并通过 `MANGA_LAYOUT_PYTHON` 指定；模型权重仍由首次启动自动下载。
 

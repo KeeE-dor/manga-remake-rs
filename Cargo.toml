@@ -8,3 +8,8 @@ resolver = "2"
 [profile.release]
 lto = "thin"
 opt-level = 3
+
+[patch.crates-io]
+# xattr 0.2.3 references libc::ENOATTR which was removed on Linux in newer libc;
+# use ENODATA on Linux/Android instead (vendored copy, no behavior change on macOS).
+xattr = { path = "vendor/xattr" }

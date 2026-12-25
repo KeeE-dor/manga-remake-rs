@@ -45,7 +45,7 @@ start-rust.bat --check-models --directml
 
 ### 方式二：下载 Release 发布包（macOS）
 
-1. 解压 `manga-remaker-ui-v*-macos-arm64.zip`（Apple Silicon）或 `-macos-x64.zip`（Intel）。
+1. 解压 `manga-remaker-ui-v*-macos-arm64.zip`（Apple Silicon；Intel Mac 暂未提供预编译包）。
 2. 将 `manga-translator-rs.app` 拖入「应用程序」。
 3. 首次打开若被 Gatekeeper 拦截（二进制为 ad-hoc 签名，未做 Apple 公证），右键 App →「打开」，或执行：
    `xattr -dr com.apple.quarantine /Applications/manga-translator-rs.app`
