@@ -87,7 +87,8 @@ def _release_cuda():
 class Detector:
     def __init__(self, weights):
         verify_file_integrity(weights, WEIGHT_SIZE, WEIGHT_SHA)
-        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        let_force_cpu = os.environ.get('MANGA_LAYOUT_FORCE_CPU') == '1'
+        self.device = 'cuda' if (not let_force_cpu and torch.cuda.is_available()) else 'cpu'
         self._on_device = self.device
         cfg = RFDETRSeg2XLargeConfig(resolution=SIDE,positional_encoding_size=160,
                                     num_classes=4,pretrain_weights=None)
@@ -223,7 +224,7 @@ def refine(base,top,raw,root,detector=None):
     if detector is not None and detector.device == 'cuda':
         detector.move_to('cpu')
     model=load_roma(root)
-    use_cuda = torch.cuda.is_available()
+    use_cuda = (os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available()
     try:
         if use_cuda:
             model.to('cuda')

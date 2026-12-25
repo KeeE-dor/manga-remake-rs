@@ -6,6 +6,7 @@ use std::{
 };
 pub struct Worker {
     child: Child,
+    use_gpu: bool,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -208,7 +209,11 @@ pub fn check_environment_health() -> Result<PathBuf, String> {
 }
 
 impl Worker {
-    pub fn start() -> io::Result<Self> {
+    pub fn uses_gpu(&self) -> bool {
+        self.use_gpu
+    }
+
+    pub fn start(use_gpu: bool) -> io::Result<Self> {
         let weights = crate::adapters::resolve_model_path("koharu.safetensors", None)
             .ok_or_else(|| io::Error::other("缺少 models/koharu.safetensors"))?;
         let root = weights
@@ -243,6 +248,10 @@ impl Worker {
             }
         };
         let mut cmd = Command::new(&python);
+        if !use_gpu {
+            cmd.env("CUDA_VISIBLE_DEVICES", "-1")
+                .env("MANGA_LAYOUT_FORCE_CPU", "1");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -264,7 +273,7 @@ impl Worker {
                     ),
                 )
             })?;
-        Ok(Self { child })
+        Ok(Self { child, use_gpu })
     }
     pub fn run(
         &mut self,

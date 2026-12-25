@@ -186,38 +186,40 @@ fn render_general_section(
         ],
     );
 
-    let mut device_scan_rows = Vec::new();
-    if cfg!(windows) {
-        device_scan_rows.push(setting_toggle_row(
-            state,
-            pal,
-            anim,
-            "use_gpu_directml",
-            "DirectML GPU 加速",
-            "启用显卡加速 ONNX 模型推理；关闭则使用纯 CPU 运行",
-            state.config.use_gpu_directml,
-            true,
-            entity.clone(),
-            |this| {
-                this.state.config.use_gpu_directml = !this.state.config.use_gpu_directml;
-            },
-        ));
-    }
-    device_scan_rows.push(setting_toggle_row(
-        state,
+    let device_scan_group = setting_group(
         pal,
-        anim,
-        "match_from_son",
-        "包含子目录",
-        "递归扫描底图与汉化目录下的所有章节子文件夹",
-        state.config.match_from_son,
-        false,
-        entity,
-        |this| {
-            this.state.config.match_from_son = !this.state.config.match_from_son;
-        },
-    ));
-    let device_scan_group = setting_group(pal, "设备与扫描", device_scan_rows);
+        "设备与扫描",
+        vec![
+            setting_toggle_row(
+                state,
+                pal,
+                anim,
+                "use_gpu_directml",
+                "使用 GPU 加速",
+                "开启后优先使用 GPU（ONNX DirectML / PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行",
+                state.config.use_gpu_directml,
+                true,
+                entity.clone(),
+                |this| {
+                    this.state.config.use_gpu_directml = !this.state.config.use_gpu_directml;
+                },
+            ),
+            setting_toggle_row(
+                state,
+                pal,
+                anim,
+                "match_from_son",
+                "包含子目录",
+                "递归扫描底图与汉化目录下的所有章节子文件夹",
+                state.config.match_from_son,
+                false,
+                entity,
+                |this| {
+                    this.state.config.match_from_son = !this.state.config.match_from_son;
+                },
+            ),
+        ],
+    );
 
     div()
         .flex()

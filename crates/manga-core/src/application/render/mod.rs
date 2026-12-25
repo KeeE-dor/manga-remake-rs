@@ -523,7 +523,15 @@ impl<'a> RenderEngine<'a> {
                     ctx.check_cancelled(PipelineStage::Segment)?;
                     let failure=|e:std::io::Error| EngineError::new(PipelineStage::Segment,ErrorCode::Other,
                         format!("Koharu 推理失败，请检查模型和 Python 环境，或选择普通综合模式：{e}")).with_page_id(page_id.clone());
-                    if self.layout.is_none(){self.layout=Some(crate::layout_worker::Worker::start().map_err(failure)?);}
+                    let want_gpu = config.resource.use_gpu_directml;
+                    if self.layout.as_ref().is_some_and(|w| w.uses_gpu() != want_gpu) {
+                        self.layout = None;
+                    }
+                    if self.layout.is_none() {
+                        self.layout = Some(
+                            crate::layout_worker::Worker::start(want_gpu).map_err(failure)?,
+                        );
+                    }
                     let result=self.layout.as_mut().unwrap().run(base,&processed_top,&fused,config.mask.roma_refine);
                     if result.is_err(){self.layout=None;}
                     let layout=result.map_err(failure)?;
