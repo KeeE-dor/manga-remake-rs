@@ -6,14 +6,14 @@ use rayon::prelude::*;
 pub(crate) struct PatchRegistrationResult {
     pub image: RgbImage,
     pub mae_before: f32,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub mae_after: f32,
     pub inliers: usize,
     pub total_patches: usize,
     pub max_delta_px: f32,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn register(base: &RgbImage, top: &RgbImage) -> Option<RgbImage> {
     register_with_metrics(base, top).map(|r| r.image)
 }
@@ -144,6 +144,7 @@ pub(crate) fn register_with_metrics(
     Some(PatchRegistrationResult {
         image: corrected,
         mae_before: (err_before as f64 / sample_count) as f32,
+        #[cfg(test)]
         mae_after: (err_after as f64 / sample_count) as f32,
         inliers: inlier_count,
         total_patches,

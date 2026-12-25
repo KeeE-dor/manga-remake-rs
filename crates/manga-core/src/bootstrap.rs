@@ -339,9 +339,23 @@ impl CapabilityRegistry {
         let mut engine = RenderEngine::new(aligner, mask_model)
             .with_ctd_model(ctd_model)
             .with_hybrid_warnings(hybrid_warnings);
-        if !no_mask && !(config.mask.koharu_layout && config.mask.model_id==ids::MASK_HYBRID_TEXT_BUBBLE) && config.enhance.enable_bubble_upscale {
-            self.ensure_available(ids::UPSCALE_MANGAJANAI_2X,PipelineStage::Enhance)?;
-            engine.upscale=Some(crate::text_repair::session("mangajanai_x2.onnx",user_models_dir,config.resource.use_gpu_directml)?);
+        if !no_mask && !(config.mask.koharu_layout && config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE) && config.enhance.enable_bubble_upscale {
+            self.ensure_available(ids::UPSCALE_MANGAJANAI_2X, PipelineStage::Enhance)?;
+            let path = resolve_model_path("mangajanai_x2.onnx", user_models_dir).ok_or_else(|| {
+                EngineError::new(
+                    PipelineStage::Enhance,
+                    ErrorCode::MissingModel,
+                    "模型文件缺失 mangajanai_x2.onnx",
+                )
+            })?;
+            crate::adapters::onnx::verify_weight(&path).map_err(|e| {
+                EngineError::new(PipelineStage::Enhance, ErrorCode::InvalidShape, e)
+            })?;
+            let session = crate::ort_session::build_session(&path, config.resource.use_gpu_directml)
+                .map_err(|e| {
+                    EngineError::new(PipelineStage::Enhance, ErrorCode::Other, e.to_string())
+                })?;
+            engine.upscale = Some(session);
         }
         Ok(engine)
     }

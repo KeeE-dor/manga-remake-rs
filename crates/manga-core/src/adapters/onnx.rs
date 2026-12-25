@@ -172,7 +172,6 @@ pub fn expected_model_size(name: &str) -> Option<u64> {
         "ctd.onnx" => Some(94_669_756),
         "dinov2_vits14.onnx" => Some(88_513_997),
         "koharu.safetensors" => Some(186_458_372),
-        "lama.onnx" => Some(207_482_655),
         "mangajanai_x2.onnx" => Some(67_191_396),
         "matcher_resnet50.onnx" => Some(93_950_654),
         "roma.pt" => Some(1_095_883_548),

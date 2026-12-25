@@ -117,8 +117,6 @@ pub struct RemakeConfig {
     pub fill_anomaly_mask: bool,
     pub enable_nonrigid_refine: bool,
     pub align_review_mae_threshold: f32,
-    #[serde(default)]
-    pub repair_residual: bool,
     pub enable_bubble_upscale: bool,
     pub auto_gray: bool,
     pub auto_color: bool,
@@ -131,8 +129,6 @@ pub struct RemakeConfig {
     pub output_mode: OutputMode,
     pub output_format: OutputFormat,
     pub jpeg_quality: u8,
-    pub ps_action_group: String,
-    pub ps_action_name: String,
     pub rename_copy: bool,
 }
 
@@ -158,7 +154,6 @@ impl Default for RemakeConfig {
             fill_anomaly_mask: false,
             enable_nonrigid_refine: false,
             align_review_mae_threshold: 28.0,
-            repair_residual: false,
             enable_bubble_upscale: false,
             auto_gray: true,
             auto_color: true,
@@ -171,8 +166,6 @@ impl Default for RemakeConfig {
             output_mode: OutputMode::DirectImage,
             output_format: OutputFormat::Png,
             jpeg_quality: 95,
-            ps_action_group: String::new(),
-            ps_action_name: String::new(),
             rename_copy: false,
         }
     }

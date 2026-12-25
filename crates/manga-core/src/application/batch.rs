@@ -14,6 +14,22 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug, Clone)]
+pub struct PageResult {
+    pub display_name: String,
+    pub output_path: PathBuf,
+    pub elapsed_ms: u128,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchProgress {
+    pub done: usize,
+    pub total: usize,
+    pub current_name: String,
+    pub elapsed_ms: u128,
+}
+
 /// Strict batch job lifecycle state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum BatchLifecycleState {

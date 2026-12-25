@@ -14,7 +14,7 @@ use manga_core::application::{
     select_failed_pages_for_retry, BatchLifecycleState, PersistedJobRecord, PersistedPageEntry,
 };
 use manga_core::bootstrap::{probe_capabilities_with_manager, CapabilityRegistry};
-use manga_core::composite::{BatchProgress, PageResult};
+use manga_core::{BatchProgress, PageResult};
 use manga_core::config::{
     AlignMode, BlendMode, MatcherModel, OutputFormat, OutputMode, RemakeConfig, SegmentModel,
 };

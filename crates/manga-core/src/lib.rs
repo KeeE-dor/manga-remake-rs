@@ -3,7 +3,6 @@ pub mod align;
 pub mod application;
 pub mod bootstrap;
 pub mod color;
-pub mod composite;
 pub mod config;
 pub mod domain;
 pub mod filters;
@@ -25,8 +24,8 @@ pub use application::{
     load_persisted_job_record, page_plan_fingerprint_key, resolve_page_input_fingerprint,
     run_bounded_pipeline, run_serial_pipeline, save_persisted_job_record,
     select_failed_pages_for_retry, serialize_persisted_job_record, BatchExecutionReport,
-    BatchLifecycleState, PersistedJobRecord, PersistedPageEntry, PipelineBudget, PipelinePageItem,
-    PipelinePageResult, PipelineStats, ResumeSplit,
+    BatchLifecycleState, BatchProgress, PageResult, PersistedJobRecord, PersistedPageEntry,
+    PipelineBudget, PipelinePageItem, PipelinePageResult, PipelineStats, ResumeSplit,
 };
 pub use adapters::{
     json_escape, resolve_layered_dir_base_image, CacheLookup, CacheMetrics,
@@ -40,20 +39,17 @@ pub use align::{
     KeypointSet, TpsAligner, XFeatOnnxExtractor,
 };
 pub use color::{align_image_color, is_gray_map};
-pub use composite::{
-    process_batch, process_batch_with_manifests, process_single_page, BatchProgress, PageResult,
-    PageTask,
-};
 pub use config::{
     AlignMode, BlendMode, BlurFilterConfig, ColorLevelConfig, MatcherModel, OutputFormat,
     OutputMode, RemakeConfig, SegmentModel, UsmFilterConfig,
 };
+pub use domain::types::MatchSource;
 pub use filters::{apply_levels, contract_and_feather_mask, surface_blur, usm_sharpen};
 pub use mask_refine::preserve_shared_lineart_and_borders;
 pub use matcher::{
     assign_matches, compute_similarity_matrix, compute_similarity_matrix_with_diagnostics,
-    greedy_match, hungarian_match, match_by_order, match_pages, AssignmentOptions,
-    AssignmentStrategy, MatchItem, MatchProgress, MatchSource, MatchStats,
+    greedy_match, hungarian_match, match_by_order, AssignmentOptions,
+    AssignmentStrategy, MatchItem, MatchProgress, MatchStats,
     ResNet50FeatureExtractor,
 };
 pub use ort_session::{build_session, CoreError};
@@ -78,7 +74,6 @@ pub use split::{
 pub use upscale::{collect_merged_rois, upscale_bubble_rois, RoiRect};
 mod registration;
 
-mod text_repair;
 pub mod layout_worker;
 pub mod overlay_quality;
 pub mod project;

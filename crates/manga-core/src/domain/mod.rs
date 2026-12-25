@@ -10,9 +10,9 @@ pub use config_v2::{
 pub use error::{EngineError, ErrorCode, PipelineStage};
 pub use types::{
     warning_requires_review, AlignMetrics, AlignmentMetrics, AlignmentQualityGrade, BatchSummary,
-    ConflictPolicy, JobPlan, MatchCandidate, MatchDecision, MatchStatus, PageId, PageLayers,
-    PageOutcome, PageOutcomeStatus, PagePlan, PageRecord, StageReport, WARN_ALIGN_FALLBACK,
-    WARN_ALIGN_NEEDS_REVIEW, WARN_MASK_EMPTY, WARN_MASK_EXCESSIVE_DIFF,
+    ConflictPolicy, JobPlan, MatchCandidate, MatchDecision, MatchSource, MatchStatus, PageId,
+    PageLayers, PageOutcome, PageOutcomeStatus, PagePlan, PageRecord, StageReport,
+    WARN_ALIGN_FALLBACK, WARN_ALIGN_NEEDS_REVIEW, WARN_MASK_EMPTY, WARN_MASK_EXCESSIVE_DIFF,
 };
 
 #[cfg(test)]
@@ -44,12 +44,12 @@ mod tests {
             MatchStatus::Confirmed,
             Some("manual pick".to_string()),
         );
-        assert_eq!(manual.source, crate::matcher::MatchSource::Manual);
+        assert_eq!(manual.source, MatchSource::Manual);
         assert!(manual.score.is_none());
         assert!(manual.locked);
 
         let by_order = MatchDecision::by_order(raw.clone(), Some(cand), None);
-        assert_eq!(by_order.source, crate::matcher::MatchSource::ByOrder);
+        assert_eq!(by_order.source, MatchSource::ByOrder);
         assert!(by_order.score.is_none());
         assert_eq!(by_order.status, MatchStatus::NeedsReview);
         assert!(!by_order.locked);

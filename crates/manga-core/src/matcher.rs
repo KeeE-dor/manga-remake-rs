@@ -1,5 +1,4 @@
 use crate::adapters::onnx::ManagedSession;
-use crate::config::{MatcherModel, RemakeConfig};
 use crate::domain::{
     ids, EngineError, ErrorCode, MatchCandidate, MatchDecision, MatchStatus, PageId, PipelineStage,
 };
@@ -27,12 +26,7 @@ const ZERO_NORM_EPS: f64 = 1e-12;
 const SCORE_UNIT_SCALE: f64 = 10_000.0;
 const LEGACY_WEIGHT_SCALE: f64 = 1_000_000.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum MatchSource {
-    Auto,
-    Manual,
-    ByOrder,
-}
+pub use crate::domain::types::MatchSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AssignmentStrategy {
@@ -314,16 +308,6 @@ impl ResNet50FeatureExtractor {
             batch_size: DEFAULT_BATCH_SIZE,
             stage_label: "extract_features".to_string(),
         }
-    }
-
-    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
-        self.batch_size = batch_size.max(1);
-        self
-    }
-
-    pub fn with_target_size(mut self, target_size: u32) -> Self {
-        self.target_size = target_size.max(1);
-        self
     }
 
     pub fn with_stage_label(mut self, stage_label: impl Into<String>) -> Self {
@@ -1104,90 +1088,6 @@ pub fn match_by_order(
             }
         })
         .collect())
-}
-
-pub fn match_pages(
-    raw_pages: &[PageRef],
-    candidate_pages: &[PageRef],
-    session: &mut Session,
-    config: &RemakeConfig,
-    on_progress: impl Fn(MatchProgress),
-) -> Result<Vec<MatchItem>, CoreError> {
-    if raw_pages.is_empty() {
-        return Ok(Vec::new());
-    }
-    if candidate_pages.is_empty() {
-        return Err(CoreError::InvalidInput(
-            "候选目录为空，无法执行自动匹配".to_string(),
-        ));
-    }
-    if matches!(config.matcher_model, MatcherModel::Dinov2) && !session.outputs().iter().any(|o|o.name()=="last_hidden_state") {
-        return Err(CoreError::InvalidInput(
-            "匹配模型 DINOv2 暂不可用（缺少已验证模型）".to_string(),
-        ));
-    }
-
-    let target_size = match config.matcher_model {
-        MatcherModel::Dinov2 => 224,
-        MatcherModel::ResNet50 => 224,
-    };
-
-    let raw_feats = extract_features_batched_with_cancel(
-        raw_pages,
-        session,
-        target_size,
-        DEFAULT_BATCH_SIZE,
-        "extract_raw",
-        None,
-        &on_progress,
-    )?;
-    let cand_feats = extract_features_batched_with_cancel(
-        candidate_pages,
-        session,
-        target_size,
-        DEFAULT_BATCH_SIZE,
-        "extract_candidate",
-        None,
-        &on_progress,
-    )?;
-
-    let raw_embs: Vec<Embedding> = raw_pages
-        .iter()
-        .zip(raw_feats)
-        .map(|(p, vector)| Embedding {
-            page_id: page_id_from_ref(p),
-            vector,
-        })
-        .collect();
-    let cand_embs: Vec<Embedding> = candidate_pages
-        .iter()
-        .zip(cand_feats)
-        .map(|(p, vector)| Embedding {
-            page_id: page_id_from_ref(p),
-            vector,
-        })
-        .collect();
-
-    let sim_matrix = compute_similarity_matrix(&raw_embs, &cand_embs);
-    let options = AssignmentOptions {
-        strategy: if config.use_hungarian_matching {
-            AssignmentStrategy::Hungarian
-        } else {
-            AssignmentStrategy::Greedy
-        },
-        threshold: config.similar_threshold,
-        ..AssignmentOptions::default()
-    };
-    let decisions = assign_matches(raw_pages, candidate_pages, &sim_matrix, &options);
-    let results = decisions_to_match_items(raw_pages, candidate_pages, decisions);
-
-    on_progress(MatchProgress {
-        done: raw_pages.len(),
-        total: raw_pages.len(),
-        stage: "done".to_string(),
-    });
-
-    Ok(results)
 }
 
 #[cfg(test)]

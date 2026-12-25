@@ -655,9 +655,10 @@ impl<'a> RenderEngine<'a> {
             );
             enhance_ops.push("usm_sharpen");
         }
-        if let (Some(session),Some(mask))=(&mut self.upscale,&raw_mask_opt) {
+        if let (Some(session), Some(mask)) = (&mut self.upscale, &raw_mask_opt) {
             ctx.check_cancelled(PipelineStage::Enhance)?;
-            processed_top=crate::upscale::upscale_bubble_rois(&processed_top,mask,session,8).map_err(crate::text_repair::enhance_error)?;
+            processed_top = crate::upscale::upscale_bubble_rois(&processed_top, mask, session, 8)
+                .map_err(|e| EngineError::new(PipelineStage::Enhance, ErrorCode::Other, e.to_string()))?;
             enhance_ops.push("mangajanai_2x");
         }
         }

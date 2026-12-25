@@ -6,8 +6,10 @@ use common::{
 };
 use image::{GrayImage, Luma, Rgb, RgbImage};
 use manga_core::align::align_image;
-use manga_core::composite::process_single_page;
+use manga_core::application::RenderEngine;
 use manga_core::config::{AlignMode, RemakeConfig};
+use manga_core::domain::{ConfigV2, PagePlan, PageRecord};
+use manga_core::ports::RunContext;
 use manga_core::psd_writer::{inspect_psd_bytes, write_layered_psd};
 use manga_core::split::{load_page_rgb, scan_pages, CropRegion};
 use std::fs;
@@ -304,11 +306,27 @@ fn repro_t01_missing_predictor_must_not_output_full_top() {
     let mut cfg = RemakeConfig::default();
     cfg.align_mode = AlignMode::DirectResize;
     cfg.auto_color = false;
+    let cfg_v2 = ConfigV2::from_legacy(&cfg);
+    let plan = PagePlan {
+        raw: PageRecord {
+            path: PathBuf::new(),
+            region: CropRegion::Full,
+            display_name: "single".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("single"),
+            content_fingerprint: None,
+        },
+        matched: None,
+        decision: None,
+        no_mask: false,
+    };
+    let mut engine = RenderEngine::with_direct_resize(None);
+    let ctx = RunContext::new();
 
-    let res = process_single_page(&raw, &top, &cfg, None, None, None, false);
+    let res = engine.render_page(&raw, &top, &plan, &cfg_v2, &ctx);
     assert!(
         res.is_err(),
-        "auto mode (no_mask=false) without a MaskPredictor must return Err instead of silently outputting full top image"
+        "auto mode (no_mask=false) without a BubbleMaskModel must return Err instead of silently outputting full top image"
     );
 }
 

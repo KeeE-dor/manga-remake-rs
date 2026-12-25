@@ -7,7 +7,8 @@ pub use batch::{
     execute_resumable_batch, filter_pages_for_resume, is_fatal_batch_error,
     load_persisted_job_record, page_plan_fingerprint_key, resolve_page_input_fingerprint,
     save_persisted_job_record, select_failed_pages_for_retry, serialize_persisted_job_record,
-    BatchExecutionReport, BatchLifecycleState, PersistedJobRecord, PersistedPageEntry, ResumeSplit,
+    BatchExecutionReport, BatchLifecycleState, BatchProgress, PageResult, PersistedJobRecord,
+    PersistedPageEntry, ResumeSplit,
 };
 pub use pipeline::{
     run_bounded_pipeline, run_serial_pipeline, PipelineBudget, PipelinePageItem,

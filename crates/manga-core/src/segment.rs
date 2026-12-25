@@ -30,10 +30,6 @@ impl ResNetUNetOnnx {
             threshold: 0.5,
         }
     }
-
-    pub fn with_threshold(session: Arc<Mutex<Session>>, threshold: f32) -> Self {
-        Self { session, threshold }
-    }
 }
 
 fn resize_rgb(img: &RgbImage, dst_w: u32, dst_h: u32, alg: ResizeAlg) -> Result<RgbImage, CoreError> {
@@ -170,7 +166,6 @@ impl MaskPredictor for ResNetUNetOnnx {
 pub struct DualTextMasks {
     pub base_text: GrayImage,
     pub top_text: GrayImage,
-    pub union_text: GrayImage,
 }
 
 pub struct ComicTextDetectorOnnx {
@@ -212,7 +207,7 @@ impl ComicTextDetectorOnnx {
     }
 
     /// Runs ComicTextDetector on both `base` and `aligned_top`, returning individual probability
-    /// maps and their pixel-wise union (`max(base_text, top_text)`).
+    /// maps.
     pub fn predict_dual(
         &mut self,
         base: &RgbImage,
@@ -221,11 +216,9 @@ impl ComicTextDetectorOnnx {
     ) -> Result<DualTextMasks, CoreError> {
         let base_text = self.predict_prob_map(base, config)?;
         let top_text = self.predict_prob_map(aligned_top, config)?;
-        let union_text = union_gray_masks(&base_text, &top_text);
         Ok(DualTextMasks {
             base_text,
             top_text,
-            union_text,
         })
     }
 }
@@ -1128,11 +1121,5 @@ mod tests {
 
         assert_eq!(dual.base_text.dimensions(), (256, 256));
         assert_eq!(dual.top_text.dimensions(), (256, 256));
-        assert_eq!(dual.union_text.dimensions(), (256, 256));
-        assert!(dual
-            .union_text
-            .pixels()
-            .zip(dual.base_text.pixels().zip(dual.top_text.pixels()))
-            .all(|(u, (b, t))| u[0] == b[0].max(t[0])));
     }
 }

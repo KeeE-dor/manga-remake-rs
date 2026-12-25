@@ -87,8 +87,6 @@ pub struct MaskConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnhanceConfig {
-    #[serde(default)]
-    pub repair_residual: bool,
     pub enable_bubble_upscale: bool,
     pub upscale_model_id: Option<String>,
     pub auto_gray: bool,
@@ -120,8 +118,6 @@ pub struct OutputConfig {
     pub output_format: OutputFormat,
     pub jpeg_quality: u8,
     pub conflict_policy: ConflictPolicy,
-    pub ps_action_group: String,
-    pub ps_action_name: String,
     pub rename_copy: bool,
 }
 
@@ -219,7 +215,6 @@ impl Default for EnhanceConfig {
     fn default() -> Self {
         let d = RemakeConfig::default();
         Self {
-            repair_residual: d.repair_residual,
             enable_bubble_upscale: d.enable_bubble_upscale,
             upscale_model_id: None,
             auto_gray: d.auto_gray,
@@ -241,8 +236,6 @@ impl Default for OutputConfig {
             output_format: d.output_format,
             jpeg_quality: d.jpeg_quality,
             conflict_policy: ConflictPolicy::FailOnConflict,
-            ps_action_group: d.ps_action_group,
-            ps_action_name: d.ps_action_name,
             rename_copy: d.rename_copy,
         }
     }
@@ -332,7 +325,6 @@ impl ConfigV2 {
                 selection_feather: legacy.selection_feather,
             },
             enhance: EnhanceConfig {
-                repair_residual: legacy.repair_residual,
                 enable_bubble_upscale: legacy.enable_bubble_upscale,
                 upscale_model_id: if legacy.enable_bubble_upscale {
                     Some(ids::UPSCALE_MANGAJANAI_2X.to_string())
@@ -352,8 +344,6 @@ impl ConfigV2 {
                 output_format: legacy.output_format,
                 jpeg_quality: legacy.jpeg_quality,
                 conflict_policy: ConflictPolicy::FailOnConflict,
-                ps_action_group: legacy.ps_action_group.clone(),
-                ps_action_name: legacy.ps_action_name.clone(),
                 rename_copy: legacy.rename_copy,
             },
             resource: ResourceConfig {
@@ -409,7 +399,6 @@ impl ConfigV2 {
             fill_anomaly_mask: self.mask.fill_anomaly_mask,
             enable_nonrigid_refine: self.align.enable_nonrigid_refine,
             align_review_mae_threshold: self.align.align_review_mae_threshold,
-            repair_residual: self.enhance.repair_residual,
             enable_bubble_upscale: self.enhance.enable_bubble_upscale,
             auto_gray: self.enhance.auto_gray,
             auto_color: self.enhance.auto_color,
@@ -422,8 +411,6 @@ impl ConfigV2 {
             output_mode,
             output_format: self.output.output_format,
             jpeg_quality: self.output.jpeg_quality,
-            ps_action_group: self.output.ps_action_group.clone(),
-            ps_action_name: self.output.ps_action_name.clone(),
             rename_copy: self.output.rename_copy,
         }
     }

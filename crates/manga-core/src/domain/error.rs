@@ -94,11 +94,6 @@ impl EngineError {
         self.source_chain.push(source.into());
         self
     }
-
-    pub fn with_source_chain(mut self, chain: Vec<String>) -> Self {
-        self.source_chain = chain;
-        self
-    }
 }
 
 impl fmt::Display for EngineError {

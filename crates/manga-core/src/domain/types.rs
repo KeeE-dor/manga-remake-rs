@@ -1,6 +1,5 @@
 use crate::domain::config_v2::ConfigV2;
 use crate::domain::error::{EngineError, ErrorCode, PipelineStage};
-use crate::matcher::MatchSource;
 use crate::split::{CropRegion, PageRef};
 use image::{GrayImage, RgbImage};
 use serde::{Deserialize, Serialize};
@@ -71,6 +70,13 @@ impl From<&PageRecord> for PageRef {
 pub struct MatchCandidate {
     pub page_id: PageId,
     pub score: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MatchSource {
+    Auto,
+    Manual,
+    ByOrder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
