@@ -49,7 +49,7 @@ start-rust.bat --check-models --directml
 2. 将 `manga-remake-ui.app` 拖入「应用程序」。
 3. 首次打开若被 Gatekeeper 拦截（二进制为 ad-hoc 签名，未做 Apple 公证），右键 App →「打开」，或执行：
    `xattr -dr com.apple.quarantine /Applications/manga-remake-ui.app`
-4. 首次启动会自动在后台下载缺失模型到 `manga-remake-ui.app/Contents/MacOS/models/`；Koharu/RoMa 需本机 Python（建议用 venv）：`python3 -m venv ~/manga-venv && ~/manga-venv/bin/pip install torch torchvision rfdetr safetensors opencv-python numpy einops rich`，然后 `export MANGA_LAYOUT_PYTHON=~/manga-venv/bin/python`。
+4. 首次启动会自动在后台下载缺失模型到 `~/.config/manga-remake-ui/models/`（不会写入 `.app` 包内）；Koharu/RoMa 需本机 Python（建议用 venv）：`python3 -m venv ~/manga-venv && ~/manga-venv/bin/pip install torch torchvision rfdetr safetensors opencv-python numpy einops rich`，然后 `export MANGA_LAYOUT_PYTHON=~/manga-venv/bin/python`。
 
 ### 方式三：下载 Release 发布包（Linux x64）
 

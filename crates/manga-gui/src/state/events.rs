@@ -41,18 +41,32 @@ impl AppState {
                     }
                 }
                 WorkerEvent::EnvHealthChecked(result) => {
-                    if !self.run_state.is_running && self.error_message.is_none() {
-                        changed = true;
+                    if !self.run_state.is_running {
                         match result {
                             Ok(_) => {
-                                if self.status_message.starts_with("就绪") {
-                                    self.status_message =
-                                        "环境就绪 · Koharu + RoMa 可用".to_string();
+                                let is_stale_env_err = self.error_message.as_deref().is_some_and(|e| {
+                                    e.starts_with("环境体检未通过：")
+                                        || e.contains("缺少 models/")
+                                        || e.contains("缺少 scripts/")
+                                });
+                                if is_stale_env_err || self.error_message.is_none() {
+                                    changed = true;
+                                    if is_stale_env_err {
+                                        self.error_message = None;
+                                    }
+                                    if self.status_message.starts_with("就绪")
+                                        || self.status_message.starts_with("环境缺失：")
+                                    {
+                                        self.status_message = "环境就绪 · Koharu + RoMa 可用".to_string();
+                                    }
                                 }
                             }
                             Err(msg) => {
-                                self.error_message = Some(format!("环境体检未通过：{msg}"));
-                                self.status_message = format!("环境缺失：{msg}");
+                                if self.model_download_status.is_none() && self.error_message.is_none() {
+                                    changed = true;
+                                    self.error_message = Some(format!("环境体检未通过：{msg}"));
+                                    self.status_message = format!("环境缺失：{msg}");
+                                }
                             }
                         }
                     }
@@ -80,11 +94,18 @@ impl AppState {
                         self.error_message = None;
                         self.status_message = format!("模型下载完成（共 {downloaded} 个）");
                     } else {
+                        let failed_names: Vec<&str> = failed.iter().map(|(f, _)| f.as_str()).collect();
+                        let first_detail = format!("{}: {}", failed[0].0, failed[0].1);
                         self.status_message = format!(
                             "模型下载部分失败（成功 {downloaded}，失败 {}：{}）",
                             failed.len(),
-                            failed.join("、")
+                            failed_names.join("、")
                         );
+                        self.error_message = Some(format!(
+                            "模型下载失败（{} 个）：{}",
+                            failed.len(),
+                            first_detail
+                        ));
                     }
                     let health_tx = self.event_tx.clone();
                     let _ = std::thread::Builder::new()

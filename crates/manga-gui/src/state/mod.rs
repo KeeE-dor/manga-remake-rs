@@ -151,7 +151,7 @@ pub enum WorkerEvent {
     },
     ModelDownloadFinished {
         downloaded: usize,
-        failed: Vec<String>,
+        failed: Vec<(String, String)>,
         capabilities: CapabilityRegistry,
     },
     MatchProgress(MatchProgress),
@@ -511,7 +511,7 @@ impl AppState {
                     });
                     match manga_core::model_download::download_model_verified(filename, &dest_dir) {
                         Ok(_) => downloaded += 1,
-                        Err(_) => failed.push(filename.clone()),
+                        Err(err) => failed.push((filename.clone(), if err.trim().is_empty() { "未知错误".to_string() } else { err })),
                     }
                 }
                 let capabilities =

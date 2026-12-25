@@ -35,8 +35,41 @@ fn collect_conda_env_candidates(base_dir: &Path, env_name: &str, out: &mut Vec<P
     }
 }
 
+fn resolve_layout_script() -> Result<PathBuf, String> {
+    let mut roots = Vec::new();
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            roots.push(exe_dir.to_path_buf());
+            for ancestor in exe_dir.ancestors().skip(1).take(4) {
+                roots.push(ancestor.to_path_buf());
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if !roots.iter().any(|r| r == &cwd) {
+            roots.push(cwd.clone());
+        }
+        for ancestor in cwd.ancestors().skip(1).take(4) {
+            if !roots.iter().any(|r| r == ancestor) {
+                roots.push(ancestor.to_path_buf());
+            }
+        }
+    }
+    for root in roots {
+        let candidate = root.join("scripts/koharu_layout.py");
+        if candidate.is_file() {
+            return Ok(candidate.canonicalize().unwrap_or(candidate));
+        }
+    }
+    Err("缺少 scripts/koharu_layout.py（已搜索程序目录与当前工作目录）".to_string())
+}
+
 fn resolve_python_candidates() -> io::Result<Vec<PathBuf>> {
-    let hint = "请设置环境变量 MANGA_LAYOUT_PYTHON 指向可用的 python.exe，或将运行时放置于程序目录的 python/ 或 venv/Scripts/ 下";
+    let hint = if cfg!(windows) {
+        "请设置环境变量 MANGA_LAYOUT_PYTHON 指向可用的 python.exe，或将运行时放置于程序目录的 python/ 或 venv/Scripts/ 下"
+    } else {
+        "请设置环境变量 MANGA_LAYOUT_PYTHON 指向可用的 python3，或创建 ~/manga-venv（推荐 ~/manga-venv/bin/python3）"
+    };
     if let Some(env_py) = std::env::var_os("MANGA_LAYOUT_PYTHON").filter(|v| !v.is_empty()) {
         let path = PathBuf::from(env_py);
         if path.is_file() {
@@ -88,6 +121,39 @@ fn resolve_python_candidates() -> io::Result<Vec<PathBuf>> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             collect_conda_env_candidates(&dir, "manga-env", &mut candidates);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let home_dir = PathBuf::from(home);
+            for rel in [
+                "manga-venv/bin/python3",
+                "manga-venv/bin/python",
+                ".config/manga-remake-ui/venv/bin/python3",
+                ".local/share/manga-remake-ui/venv/bin/python3",
+            ] {
+                push_unique_file(&mut candidates, home_dir.join(rel));
+            }
+            for base_rel in ["miniconda3", "anaconda3", "miniforge3", "mambaforge"] {
+                let base = home_dir.join(base_rel);
+                for py_rel in ["envs/manga-env/bin/python", "bin/python3"] {
+                    push_unique_file(&mut candidates, base.join(py_rel));
+                }
+            }
+        }
+        for abs_base in [
+            "/opt/homebrew/Caskroom/miniconda/base",
+            "/opt/homebrew/Caskroom/miniforge/base",
+        ] {
+            let base = Path::new(abs_base);
+            for py_rel in ["envs/manga-env/bin/python", "bin/python3"] {
+                push_unique_file(&mut candidates, base.join(py_rel));
+            }
+        }
+        for abs_py in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"] {
+            push_unique_file(&mut candidates, PathBuf::from(abs_py));
         }
     }
 
@@ -182,21 +248,13 @@ fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()>
 
 /// Runs a non-invasive startup self-check for Koharu/RoMa weights, script, and Python deps.
 pub fn check_environment_health() -> Result<PathBuf, String> {
-    let weights = crate::adapters::resolve_model_path("koharu.safetensors", None)
-        .ok_or_else(|| "缺少 models/koharu.safetensors".to_string())?;
+    if crate::adapters::resolve_model_path("koharu.safetensors", None).is_none() {
+        return Err("缺少 models/koharu.safetensors".to_string());
+    }
     if crate::adapters::resolve_model_path("roma.pt", None).is_none() {
         return Err("缺少 models/roma.pt".to_string());
     }
-    let root = weights
-        .parent()
-        .and_then(|v| v.parent())
-        .ok_or_else(|| "模型目录结构异常".to_string())?
-        .canonicalize()
-        .map_err(|e| format!("无法解析程序根目录: {e}"))?;
-    let script = root.join("scripts/koharu_layout.py");
-    if !script.is_file() {
-        return Err("缺少 scripts/koharu_layout.py".to_string());
-    }
+    let script = resolve_layout_script()?;
     let candidates = resolve_python_candidates().map_err(|e| e.to_string())?;
     let mut last_err = None;
     for candidate in candidates {
@@ -216,15 +274,8 @@ impl Worker {
     pub fn start(use_gpu: bool) -> io::Result<Self> {
         let weights = crate::adapters::resolve_model_path("koharu.safetensors", None)
             .ok_or_else(|| io::Error::other("缺少 models/koharu.safetensors"))?;
-        let root = weights
-            .parent()
-            .and_then(|v| v.parent())
-            .ok_or_else(|| io::Error::other("模型目录错误"))?
-            .canonicalize()?;
-        let script = root.join("scripts/koharu_layout.py");
-        if !script.is_file() {
-            return Err(io::Error::other("缺少 scripts/koharu_layout.py"));
-        }
+        let roma_weights = crate::adapters::resolve_model_path("roma.pt", None);
+        let script = resolve_layout_script().map_err(io::Error::other)?;
         let candidates = resolve_python_candidates()?;
         let mut selected_python = None;
         let mut last_err = None;
@@ -248,6 +299,13 @@ impl Worker {
             }
         };
         let mut cmd = Command::new(&python);
+        cmd.env("MANGA_KOHARU_WEIGHTS", &weights);
+        if let Some(roma_path) = &roma_weights {
+            cmd.env("MANGA_ROMA_WEIGHTS", roma_path);
+        }
+        if let Some(models_dir) = weights.parent() {
+            cmd.env("MANGA_MODELS_DIR", models_dir);
+        }
         if !use_gpu {
             cmd.env("CUDA_VISIBLE_DEVICES", "-1")
                 .env("MANGA_LAYOUT_FORCE_CPU", "1");
@@ -257,6 +315,11 @@ impl Worker {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        let py_name = if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python3"
+        };
         let child = cmd
             .args(["-I", "-S", "-B", "-u"])
             .arg(script)
@@ -268,7 +331,7 @@ impl Worker {
                 io::Error::new(
                     e.kind(),
                     format!(
-                        "启动 Python 推理进程失败 ({}): {e}。请检查运行环境或通过环境变量 MANGA_LAYOUT_PYTHON 指定正确的 python.exe",
+                        "启动 Python 推理进程失败 ({}): {e}。请检查运行环境或通过环境变量 MANGA_LAYOUT_PYTHON 指定正确的 {py_name}",
                         python.display()
                     ),
                 )

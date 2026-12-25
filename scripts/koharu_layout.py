@@ -328,6 +328,15 @@ def compose(base, top, raw, translated, prior):
     result[protected_shared | (rim & ~text)] = 0
     return result, text.astype(np.uint8) * 255
 
+def _resolve_model_path(root, env_key, filename):
+    env_val = os.environ.get(env_key, '').strip()
+    if env_val:
+        return Path(env_val)
+    models_dir = os.environ.get('MANGA_MODELS_DIR', '').strip()
+    if models_dir:
+        return Path(models_dir) / filename
+    return root / 'models' / filename
+
 _ROMA=None
 _ROMA_ON_CUDA=False
 def load_roma(root):
@@ -337,7 +346,7 @@ def load_roma(root):
         lib=root/'scripts/vision'
         sys.path.insert(0,str(lib/'roma/src'))
         from romav2 import RoMaV2
-        path=root/'models/roma.pt'
+        path=_resolve_model_path(root, 'MANGA_ROMA_WEIGHTS', 'roma.pt')
         verify_file_integrity(path, ROMA_WEIGHT_SIZE, ROMA_WEIGHT_SHA)
         hub_load=torch.hub.load
         def local_backbone(*args,**kw):
@@ -473,7 +482,7 @@ def read_bytes(stream,n):
     return data
 
 def serve(root,reader,writer):
-    detector=Detector(root/'models/koharu.safetensors')
+    detector=Detector(_resolve_model_path(root, 'MANGA_KOHARU_WEIGHTS', 'koharu.safetensors'))
     while True:
         header=reader.read(12)
         if not header: return

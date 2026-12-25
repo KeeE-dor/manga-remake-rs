@@ -36,11 +36,11 @@ fn main() {
 // No GPUI window, user settings, network or user images are needed for a package smoke check.
 fn check_models(gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
     use manga_core::adapters::onnx::*;
-    let exe = std::env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or("missing executable directory")?
-        .join("models");
+    let resolve = |filename: &str| -> Result<std::path::PathBuf, Box<dyn std::error::Error>> { manga_core::adapters::resolve_model_path(filename, None).ok_or_else(|| format!("missing model: {filename}").into()) };
+
+
+
+
     let sessions = SessionManager::new();
     for descriptor in [
         matcher_resnet50_descriptor(),
@@ -49,7 +49,7 @@ fn check_models(gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
         xfeat_descriptor(),
         dino_descriptor(),
     ] {
-        let path = dir.join(&descriptor.filename);
+        let path = resolve(&descriptor.filename)?;
         verify_weight(&path)?;
         let loaded = sessions.get_or_load(&descriptor, &path, gpu, true)?;
         let diag = loaded.lock().map_err(|_| "session poisoned")?.diagnostic();
@@ -59,14 +59,14 @@ fn check_models(gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
         );
         sessions.release_all();
     }
-    let path = dir.join("mangajanai_x2.onnx");
+    let path = resolve("mangajanai_x2.onnx")?;
     verify_weight(&path)?;
     let mut session = manga_core::ort_session::build_session(&path, gpu)?;
     let input = image::RgbImage::from_pixel(31, 35, image::Rgb([160; 3]));
     let mask = image::GrayImage::from_pixel(31, 35, image::Luma([255]));
     manga_core::upscale::upscale_bubble_rois(&input, &mask, &mut session, 0)?;
     for file in ["koharu.safetensors", "roma.pt"] {
-        verify_weight(&dir.join(file))?;
+        verify_weight(&resolve(file)?)?;
         println!("{file} SHA256 OK");
     }
     Ok(())
