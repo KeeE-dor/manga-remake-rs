@@ -541,17 +541,6 @@ impl<'a> RenderEngine<'a> {
                     if config.mask.roma_refine {signals.push("roma_v2");}
                     processed_top=layout.top;
                     fused=layout.mask;
-                    if config.mask.fill_anomaly_mask {
-                        let filled = crate::overlay_quality::apply_anomaly_fill(
-                            base,
-                            &processed_top,
-                            &mut fused,
-                            &layout.text,
-                        );
-                        if filled > 0 {
-                            signals.push("anomaly_fill");
-                        }
-                    }
                     review_text=Some(layout.text);
                 } else if highres {
                     warning_codes.push("overlay.poor_alignment".into());
@@ -729,6 +718,7 @@ impl<'a> RenderEngine<'a> {
                 | ids::MASK_HYBRID_TEXT_BUBBLE
         ) && config.mask.preserve_bubble_border
             && !poor_alignment
+            && review_text.is_none()
         {
             if let Some(mask) = final_mask.as_mut() {
                 let had_foreground = mask.as_raw().iter().any(|&v| v > 0);
@@ -802,6 +792,29 @@ impl<'a> RenderEngine<'a> {
                 }
             }
             if let Some(text) = &review_text {
+                if config.mask.fill_anomaly_mask {
+                    let filled = crate::overlay_quality::apply_anomaly_fill(
+                        base,
+                        &processed_top,
+                        mask,
+                        text,
+                    );
+                    if filled > 0 {
+                        if let Some(report) = reports
+                            .iter_mut()
+                            .find(|r| r.stage == PipelineStage::Segment)
+                        {
+                            match report.details.as_mut() {
+                                Some(d) if !d.is_empty() => {
+                                    d.push_str("; anomaly_fill");
+                                }
+                                _ => {
+                                    report.details = Some("anomaly_fill".to_string());
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(report) = reports
                     .iter_mut()
                     .find(|r| r.stage == PipelineStage::Segment)

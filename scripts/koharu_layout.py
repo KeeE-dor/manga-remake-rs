@@ -158,8 +158,10 @@ def compose(base,top,raw,translated,prior):
     # Demand an unmatched stroke, tolerating a one-pixel geometric offset.
     ink=((a<110)&(cv2.erode(b,kernel)>150)) | ((b<110)&(cv2.erode(a,kernel)>150))
     strong=ink&(diff>95)
+    soft_changed=(diff>22)&((a>195)|(b>195))
     text=np.zeros((h,w),bool)
     cover=text.copy()
+    active_rooms=np.zeros((h,w),bool)
     bubbles=raw[BUBBLE]+translated[BUBBLE]
     # Ignore the narrow rim shared by both pages. Split touching balloons
     # at narrow necks before selecting the chamber containing each glyph.
@@ -187,17 +189,36 @@ def compose(base,top,raw,translated,prior):
                 text|=nearby
                 # A stroke's contrasting outline may be wider than the ink.
                 outline=edge_hi&nearby
-                patch=grow(glyph|outline,r+1)&grow(strong,2*r+1)
+                local_change=strong|(soft_changed&grow(glyph,r+1))
+                patch=grow(glyph|outline,r+1)&grow(local_change,2*r+1)
                 if inside:
+                    active_rooms|=owner
                     patch&=owner|glyph
-                    light=(a>212)|(b>212)
-                    patch|=owner&light&grow(glyph,2*r)&(diff>50)
+                    light=(a>205)|(b>205)
+                    patch|=owner&light&grow(glyph,2*r)&(diff>22)
                 cover|=patch
+    if active_rooms.any():
+        room_changed=active_rooms&((diff>18)|((a<225)&(b>200))|((b<225)&(a>200)))
+        cover|=grow(room_changed,max(2,r//2+1))&active_rooms
+        text|=active_rooms
+    if cover.any():
+        close_k=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*r+1,2*r+1))
+        cover=cv2.morphologyEx(cover.astype(np.uint8),cv2.MORPH_CLOSE,close_k)>0
     # Protect shared outlines. Do not make the actual changed strokes translucent.
     shared=(a<110)&(b<110)&(diff<28)
+    outside_shared=shared&~cover
+    if outside_shared.any():
+        n_lbl,s_labels=cv2.connectedComponents(shared.astype(np.uint8),connectivity=8)
+        keep_lbl=np.unique(s_labels[outside_shared])
+        keep_mask=np.zeros(n_lbl,bool)
+        keep_mask[keep_lbl]=True
+        keep_mask[0]=False
+        protected_shared=keep_mask[s_labels]&~active_rooms
+    else:
+        protected_shared=np.zeros_like(shared)
     result=prior.copy()
-    result[cover&~shared]=255
-    result[shared | (rim & ~text)]=0
+    result[cover&~protected_shared]=255
+    result[protected_shared | (rim & ~text)]=0
     return result,text.astype(np.uint8)*255
 
 _ROMA=None

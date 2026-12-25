@@ -12,6 +12,8 @@ const TEXT_THRESHOLD: u8 = 128;
 const MASK_THRESHOLD: u8 = 128;
 const LUMA_DELTA: i16 = 48;
 const MIN_CLUSTER_PIXELS: usize = 12;
+const FILL_LUMA_DELTA: i16 = 32;
+const MIN_FILL_CLUSTER_PIXELS: usize = 4;
 
 const FLAG_DARK_TO_LIGHT: u8 = 0b01;
 const FLAG_LIGHT_TO_DARK: u8 = 0b10;
@@ -30,6 +32,7 @@ fn compute_issue_flags(
     top: &image::RgbImage,
     mask: &image::GrayImage,
     text: &image::GrayImage,
+    luma_delta: i16,
 ) -> Option<(Vec<u8>, usize, usize, usize, usize)> {
     let (w, h) = base.dimensions();
     if top.dimensions() != (w, h) || mask.dimensions() != (w, h) || text.dimensions() != (w, h) {
@@ -66,9 +69,9 @@ fn compute_issue_flags(
             // Dark-to-light (source text erased in `top` but uncovered by `mask`):
             // require `top` to remain significantly brighter than `base(x, y)`
             // across the full 3x3 neighborhood to tolerate 1px misalignment.
-            if top_l - base_l >= LUMA_DELTA {
+            if top_l - base_l >= luma_delta {
                 let top_min = min_luma_3x3(top_raw, width, height, x, y);
-                if top_min - base_l >= LUMA_DELTA {
+                if top_min - base_l >= luma_delta {
                     pixel_flags |= FLAG_DARK_TO_LIGHT;
                     d2l_count += 1;
                 }
@@ -77,9 +80,9 @@ fn compute_issue_flags(
             // Light-to-dark (translated text rendered in `top` but uncovered by `mask`):
             // require `base` to remain significantly brighter than `top(x, y)`
             // across the full 3x3 neighborhood to tolerate 1px misalignment.
-            if base_l - top_l >= LUMA_DELTA {
+            if base_l - top_l >= luma_delta {
                 let base_min = min_luma_3x3(base_raw, width, height, x, y);
-                if base_min - top_l >= LUMA_DELTA {
+                if base_min - top_l >= luma_delta {
                     pixel_flags |= FLAG_LIGHT_TO_DARK;
                     l2d_count += 1;
                 }
@@ -92,6 +95,46 @@ fn compute_issue_flags(
     Some((flags, width, height, d2l_count, l2d_count))
 }
 
+fn build_issue_mask(
+    base: &image::RgbImage,
+    top: &image::RgbImage,
+    mask: &image::GrayImage,
+    text: &image::GrayImage,
+    luma_delta: i16,
+    min_cluster_pixels: usize,
+) -> image::GrayImage {
+    let (w, h) = base.dimensions();
+    let Some((flags, width, height, d2l_count, l2d_count)) =
+        compute_issue_flags(base, top, mask, text, luma_delta)
+    else {
+        return image::GrayImage::new(w, h);
+    };
+
+    let mut out = vec![0u8; width * height];
+    if d2l_count >= min_cluster_pixels {
+        mark_clusters(
+            &flags,
+            &mut out,
+            width,
+            height,
+            FLAG_DARK_TO_LIGHT,
+            min_cluster_pixels,
+        );
+    }
+    if l2d_count >= min_cluster_pixels {
+        mark_clusters(
+            &flags,
+            &mut out,
+            width,
+            height,
+            FLAG_LIGHT_TO_DARK,
+            min_cluster_pixels,
+        );
+    }
+
+    image::GrayImage::from_raw(w, h, out).unwrap_or_else(|| image::GrayImage::new(w, h))
+}
+
 /// Generates a binary issue mask (`255` = pixel belonging to a clustered issue, `0` = clean)
 /// using the exact same luminance-delta, 3x3 neighborhood tolerance, and connected-cluster
 /// criteria as [`audit`].
@@ -101,41 +144,13 @@ pub fn audit_issue_mask(
     mask: &image::GrayImage,
     text: &image::GrayImage,
 ) -> image::GrayImage {
-    let (w, h) = base.dimensions();
-    let Some((flags, width, height, d2l_count, l2d_count)) =
-        compute_issue_flags(base, top, mask, text)
-    else {
-        return image::GrayImage::new(w, h);
-    };
-
-    let mut out = vec![0u8; width * height];
-    if d2l_count >= MIN_CLUSTER_PIXELS {
-        mark_clusters(
-            &flags,
-            &mut out,
-            width,
-            height,
-            FLAG_DARK_TO_LIGHT,
-            MIN_CLUSTER_PIXELS,
-        );
-    }
-    if l2d_count >= MIN_CLUSTER_PIXELS {
-        mark_clusters(
-            &flags,
-            &mut out,
-            width,
-            height,
-            FLAG_LIGHT_TO_DARK,
-            MIN_CLUSTER_PIXELS,
-        );
-    }
-
-    image::GrayImage::from_raw(w, h, out).unwrap_or_else(|| image::GrayImage::new(w, h))
+    build_issue_mask(base, top, mask, text, LUMA_DELTA, MIN_CLUSTER_PIXELS)
 }
 
 /// Paints clustered anomaly regions (suspected missed translation or leftover source text)
-/// directly into `mask` as white (`255`), with a 1px dilation clipped to `text >= 128`
-/// so anti-aliased glyph edges are cleanly covered without spilling onto artwork.
+/// directly into `mask` as white (`255`), with a 2px dilation clipped to `text >= 128`
+/// so anti-aliased glyph edges and small leftover particles are cleanly covered without
+/// spilling onto artwork.
 /// Returns the number of newly painted pixels.
 pub fn apply_anomaly_fill(
     base: &image::RgbImage,
@@ -143,7 +158,14 @@ pub fn apply_anomaly_fill(
     mask: &mut image::GrayImage,
     text: &image::GrayImage,
 ) -> usize {
-    let issue = audit_issue_mask(base, top, mask, text);
+    let issue = build_issue_mask(
+        base,
+        top,
+        mask,
+        text,
+        FILL_LUMA_DELTA,
+        MIN_FILL_CLUSTER_PIXELS,
+    );
     let (w, h) = mask.dimensions();
     if issue.dimensions() != (w, h) || text.dimensions() != (w, h) || w == 0 || h == 0 {
         return 0;
@@ -156,15 +178,15 @@ pub fn apply_anomaly_fill(
     let mut painted = 0usize;
 
     for y in 0..height {
-        let y0 = y.saturating_sub(1);
-        let y1 = (y + 1).min(height - 1);
+        let y0 = y.saturating_sub(2);
+        let y1 = (y + 2).min(height - 1);
         for x in 0..width {
             let idx = y * width + x;
             if mask_raw[idx] >= MASK_THRESHOLD || text_raw[idx] < TEXT_THRESHOLD {
                 continue;
             }
-            let x0 = x.saturating_sub(1);
-            let x1 = (x + 1).min(width - 1);
+            let x0 = x.saturating_sub(2);
+            let x1 = (x + 2).min(width - 1);
             let mut near_issue = false;
             'nbr: for ny in y0..=y1 {
                 let nrow = ny * width;
@@ -191,7 +213,7 @@ pub fn audit(
     text: &image::GrayImage,
 ) -> Vec<String> {
     let Some((mut flags, width, height, d2l_count, l2d_count)) =
-        compute_issue_flags(base, top, mask, text)
+        compute_issue_flags(base, top, mask, text, LUMA_DELTA)
     else {
         return Vec::new();
     };
@@ -535,5 +557,33 @@ mod tests {
         assert!(painted >= 32);
         assert_eq!(mask.get_pixel(0, 0)[0], 0);
         assert!(audit(&base, &top, &mask, &text).is_empty());
+    }
+
+    #[test]
+    fn apply_anomaly_fill_cleans_small_soft_contrast_specks_inside_text() {
+        let mut base = solid_rgb(32, 32, [245, 245, 245]);
+        let top = solid_rgb(32, 32, [245, 245, 245]);
+        // 5-pixel L-shaped leftover speck with softer contrast (luma delta ~ 36: 245 - 209 = 36).
+        for &(x, y) in &[(15, 15), (16, 15), (17, 15), (15, 16), (16, 16)] {
+            base.put_pixel(x, y, Rgb([209, 209, 209]));
+        }
+
+        let mut text = solid_gray(32, 32, 0);
+        fill_gray_rect(&mut text, 10, 10, 12, 12, 255);
+        let mut mask = solid_gray(32, 32, 0);
+
+        // Regular audit / audit_issue_mask stay unchanged (require LUMA_DELTA=48 & >=12 px).
+        assert!(audit(&base, &top, &mask, &text).is_empty());
+
+        let painted = apply_anomaly_fill(&base, &top, &mut mask, &text);
+        assert!(painted > 5);
+        for &(x, y) in &[(15, 15), (16, 15), (17, 15), (15, 16), (16, 16)] {
+            assert_eq!(mask.get_pixel(x, y)[0], 255);
+        }
+        // 2px dilation covers (13, 15) and (19, 15), clipped to text region.
+        assert_eq!(mask.get_pixel(13, 15)[0], 255);
+        assert_eq!(mask.get_pixel(19, 15)[0], 255);
+        // Outside text region remains 0.
+        assert_eq!(mask.get_pixel(9, 15)[0], 0);
     }
 }
