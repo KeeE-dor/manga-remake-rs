@@ -181,13 +181,33 @@ pub fn expected_model_size(name: &str) -> Option<u64> {
     }
 }
 
+pub(crate) fn expected_model_sha256(name: &str) -> Option<String> {
+    let hashes = include_str!("../../../../scripts/models.sha256");
+    hashes
+        .lines()
+        .filter_map(|l| l.split_once("  "))
+        .find(|(_, f)| f.trim() == name)
+        .map(|(h, _)| h.trim().to_ascii_lowercase())
+}
+
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let name = path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or("model");
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{name} 打开失败: {e}"))?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| format!("{name} 读取失败: {e}"))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 /// Pure integrity check verifying existence, exact byte size, and lowercase SHA-256 hex digest.
 pub fn verify_weight_against(
     path: &Path,
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
     let name = path
         .file_name()
         .and_then(|v| v.to_str())
@@ -203,10 +223,7 @@ pub fn verify_weight_against(
             "{name} 文件大小不符（实际 {actual_size} 字节，预期 {expected_size} 字节）"
         ));
     }
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{name} 打开失败: {e}"))?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).map_err(|e| format!("{name} 读取失败: {e}"))?;
-    let actual_hex = format!("{:x}", hash.finalize());
+    let actual_hex = sha256_file(path)?;
     let expected_hex = expected_sha256.trim().to_ascii_lowercase();
     if actual_hex != expected_hex {
         return Err(format!(
@@ -225,12 +242,7 @@ pub fn verify_weight(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{name} 缺失或不存在: {}", path.display()));
     }
-    let hashes = include_str!("../../../../scripts/models.sha256");
-    let expected = hashes
-        .lines()
-        .filter_map(|l| l.split_once("  "))
-        .find(|(_, f)| f.trim() == name)
-        .map(|(h, _)| h.trim().to_ascii_lowercase())
+    let expected = expected_model_sha256(name)
         .ok_or_else(|| format!("未登记的模型 {name}"))?;
     let expected_size =
         expected_model_size(name).ok_or_else(|| format!("未登记预期大小的模型 {name}"))?;
@@ -241,7 +253,7 @@ pub fn verify_weight(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn user_config_models_dir() -> Option<PathBuf> {
+pub(crate) fn user_config_models_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {

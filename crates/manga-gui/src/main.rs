@@ -20,7 +20,7 @@ fn main() {
         let window_opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("漫画重嵌工具".into()),
+                title: Some(concat!("manga-translator-rs v", env!("CARGO_PKG_VERSION")).into()),
                 appears_transparent: false,
                 traffic_light_position: None,
             }),

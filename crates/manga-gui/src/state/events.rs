@@ -59,6 +59,43 @@ impl AppState {
                         }
                     }
                 }
+                WorkerEvent::ModelDownloadProgress {
+                    done,
+                    total,
+                    filename,
+                } => {
+                    changed = true;
+                    let idx = done + 1;
+                    self.model_download_status = Some(format!("下载模型 {idx}/{total}"));
+                    self.status_message = format!("正在下载模型 ({idx}/{total})：{filename}");
+                }
+                WorkerEvent::ModelDownloadFinished {
+                    downloaded,
+                    failed,
+                    capabilities,
+                } => {
+                    changed = true;
+                    self.capabilities = capabilities;
+                    self.model_download_status = None;
+                    self.model_download_active = false;
+                    if failed.is_empty() {
+                        self.error_message = None;
+                        self.status_message = format!("模型下载完成（共 {downloaded} 个）");
+                    } else {
+                        self.status_message = format!(
+                            "模型下载部分失败（成功 {downloaded}，失败 {}：{}）",
+                            failed.len(),
+                            failed.join("、")
+                        );
+                    }
+                    let health_tx = self.event_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("env-health-check".into())
+                        .spawn(move || {
+                            let res = manga_core::layout_worker::check_environment_health();
+                            let _ = health_tx.send(WorkerEvent::EnvHealthChecked(res));
+                        });
+                }
                 WorkerEvent::MatchProgress(prog) => {
                     changed = true;
                     self.run_state.progress_done = prog.done;

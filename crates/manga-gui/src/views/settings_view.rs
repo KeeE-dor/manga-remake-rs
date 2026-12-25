@@ -276,6 +276,12 @@ fn render_koharu_align_section(
                         state.config.matcher_model == MatcherModel::Dinov2,
                         Box::new(|this| {
                             this.state.config.matcher_model = MatcherModel::Dinov2;
+                            if manga_core::adapters::resolve_model_path("dinov2_vits14.onnx", None)
+                                .is_none()
+                            {
+                                this.state
+                                    .start_missing_models_download(vec!["dinov2_vits14.onnx".into()]);
+                            }
                         }),
                     ),
                 ],

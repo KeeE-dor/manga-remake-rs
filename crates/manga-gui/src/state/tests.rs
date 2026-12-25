@@ -638,6 +638,8 @@
                 false,
                 false,
             ),
+            model_download_status: None,
+            model_download_active: false,
             preview: None,
             preview_open: false,
             preview_loading: false,

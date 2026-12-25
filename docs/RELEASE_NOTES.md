@@ -1,8 +1,31 @@
-# manga-remaker-ui (Rust) 发布说明与迁移指南
+# manga-translator-rs (Rust) 发布说明与迁移指南
 
-版本阶段：v2.0（Koharu HighRes + RoMa V2 直覆与内置轻量编辑器）  
-更新日期：2026-12-24  
+版本阶段：v1.0.1（开源发布准备、图标嵌入、BGRA 无撕裂编辑器与合规文档）  
+更新日期：2026-12-25  
 独立启动入口：`start-rust.bat`（旧版 Python 入口 `..\start.bat` 原样保留）
+
+## v1.0.1（2026-12-25）
+
+- **品牌与版本统一**：
+  - 窗口标题更新为 `manga-translator-rs v1.0.1`（随 `CARGO_PKG_VERSION` 自动同步）；
+  - 工作区版本号从 `1.0.0` 升级至 `1.0.1`（`crates/manga-core/Cargo.toml`、`crates/manga-gui/Cargo.toml` 及 `Cargo.lock`）。
+- **首次启动自动后台下载缺失模型（零新增依赖）**：
+  - 新增 `crates/manga-core/src/model_download.rs`，调用系统 `curl.exe`（Windows 下启用 `CREATE_NO_WINDOW` 避免黑框）后台拉取缺失模型，全程 SHA-256 严格校验；
+  - `koharu.safetensors` 支持官方 HuggingFace 与 `hf-mirror.com` 镜像回退，`roma.pt` 支持官方 RoMaV2 Release 与 GitHub 镜像回退，ONNX 模型从 `models-v1` Release 自动拉取，并支持通过环境变量 `MANGA_MODEL_BASE_URL` 覆盖下载地址；
+  - 切换匹配模型至 `DINOv2` 时若缺少 `dinov2_vits14.onnx` 也会自动触发后台下载，右下角状态栏显示下载进度徽标并在完成后自动消失。
+- **Windows 应用图标与版本信息嵌入（零新增依赖）**：
+  - 新增 `crates/manga-gui/build.rs`，在 Windows 构建时通过 `rc.exe` 将 `assets/app-icon.ico` 与 `VERSIONINFO` 资源链接进 `manga-remaker-ui.exe`（仅作用于最终二进制 `rustc-link-arg-bin=manga-remaker-ui`）。
+- **蒙版编辑器渲染与性能升级**：
+  - 全图预转置 BGRA 缓冲区消除非整数缩放下的黑线、撕裂与瓦片接缝；
+  - 画笔双环光标与窗口坐标解耦，涂抹跟手无残影；
+  - 脏矩形增量撤销大幅降低内存占用（省 90%+ 内存），并及时回收 GPU 显存纹理；
+  - 支持后台异步导出并在右下角展示「导出中」状态提示；
+  - 支持底图 / 顶图一键切换、异常涂白标记与「重嵌」列表双向排序。
+- **开源合规与文档完善**：
+  - 新增根目录 [`LICENSE`](../LICENSE)（MIT，明确适用范围仅限仓库自有代码）；
+  - 新增根目录 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)，逐项列出第三方推理代码、运行时及模型权重的版本/提交、许可证与 SHA-256，并附分发前核对清单（重点标注 `roma.pt` / Meta DINOv3 License 与 `ctd.onnx` GPL-3.0 风险）；
+  - 更新 `scripts/package_release.ps1` 将 `LICENSE` 与 `THIRD_PARTY_NOTICES.md` 纳入发布包白名单；
+  - 重写 `README.md`，同步当前 `v1.0.1` 架构、快捷键表、模型校验与构建指南。
 
 ## 2026-12-24 深夜更新
 

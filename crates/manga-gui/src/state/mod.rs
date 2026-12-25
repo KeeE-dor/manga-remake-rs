@@ -146,6 +146,16 @@ pub enum WorkerEvent {
     },
     RenameOutputFolderPicked(Result<Option<PathBuf>, String>),
     EnvHealthChecked(Result<PathBuf, String>),
+    ModelDownloadProgress {
+        done: usize,
+        total: usize,
+        filename: String,
+    },
+    ModelDownloadFinished {
+        downloaded: usize,
+        failed: Vec<String>,
+        capabilities: CapabilityRegistry,
+    },
     MatchProgress(MatchProgress),
     MatchFinished {
         raw_pages: Vec<PageRef>,
@@ -283,6 +293,8 @@ pub struct AppState {
     pub last_job_plan: Option<JobPlan>,
     pub session_manager: Arc<SessionManager>,
     pub capabilities: CapabilityRegistry,
+    pub model_download_status: Option<String>,
+    pub model_download_active: bool,
     pub preview: Option<PreviewData>,
     pub preview_open: bool,
     pub preview_loading: bool,
@@ -370,6 +382,8 @@ impl AppState {
             last_job_plan: None,
             session_manager: Arc::new(SessionManager::new()),
             capabilities: CapabilityRegistry::default(),
+            model_download_status: None,
+            model_download_active: false,
             preview: None,
             preview_open: false,
             preview_loading: false,
@@ -440,7 +454,54 @@ impl AppState {
         if state.config.match_to_dir.is_dir() && state.config.match_from_dir.is_dir() {
             state.start_editor_queue_load_async();
         }
+        #[cfg(not(test))]
+        {
+            let missing = manga_core::model_download::missing_models(
+                manga_core::model_download::DEFAULT_REQUIRED_MODELS,
+                None,
+            );
+            if !missing.is_empty() {
+                state.start_missing_models_download(missing);
+            }
+        }
         state
+    }
+
+    pub fn start_missing_models_download(&mut self, filenames: Vec<String>) {
+        if filenames.is_empty() || self.model_download_active {
+            return;
+        }
+        self.model_download_active = true;
+        let total = filenames.len();
+        self.model_download_status = Some(format!("下载模型 0/{total}"));
+        let tx = self.event_tx.clone();
+        let session_manager = Arc::clone(&self.session_manager);
+        let prefer_gpu = self.config.use_gpu_directml;
+        let _ = std::thread::Builder::new()
+            .name("model-auto-download".into())
+            .spawn(move || {
+                let dest_dir = manga_core::model_download::writable_models_dir();
+                let mut downloaded = 0usize;
+                let mut failed = Vec::new();
+                for (idx, filename) in filenames.iter().enumerate() {
+                    let _ = tx.send(WorkerEvent::ModelDownloadProgress {
+                        done: idx,
+                        total,
+                        filename: filename.clone(),
+                    });
+                    match manga_core::model_download::download_model_verified(filename, &dest_dir) {
+                        Ok(_) => downloaded += 1,
+                        Err(_) => failed.push(filename.clone()),
+                    }
+                }
+                let capabilities =
+                    probe_capabilities_with_manager(&session_manager, None, prefer_gpu, false);
+                let _ = tx.send(WorkerEvent::ModelDownloadFinished {
+                    downloaded,
+                    failed,
+                    capabilities,
+                });
+            });
     }
 
     pub fn queue_drop_preview(&mut self, preview: PreviewData) {

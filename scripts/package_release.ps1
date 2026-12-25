@@ -43,6 +43,8 @@ $ItemsToCopy = @(
     @{ Source = "models\xfeat_backbone.onnx";          Dest = "models\xfeat_backbone.onnx" },
     @{ Source = "models\xfeat_backbone.onnx.data";     Dest = "models\xfeat_backbone.onnx.data" },
     @{ Source = "start-rust.bat";                      Dest = "start-rust.bat" },
+    @{ Source = "LICENSE";                             Dest = "LICENSE" },
+    @{ Source = "THIRD_PARTY_NOTICES.md";              Dest = "THIRD_PARTY_NOTICES.md" },
     @{ Source = "docs\RELEASE_NOTES.md";               Dest = "docs\RELEASE_NOTES.md" },
     @{ Source = "docs\config.example.v2.json";         Dest = "docs\config.example.v2.json" }
 )

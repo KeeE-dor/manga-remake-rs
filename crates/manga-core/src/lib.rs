@@ -75,5 +75,6 @@ pub use upscale::{collect_merged_rois, upscale_bubble_rois, RoiRect};
 mod registration;
 
 pub mod layout_worker;
+pub mod model_download;
 pub mod overlay_quality;
 pub mod project;

@@ -451,6 +451,19 @@ impl Render for MangaRemakeApp {
                                 }),
                         )
                     })
+                    .when_some(self.state.model_download_status.clone(), |el, label| {
+                        el.child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(pal.heat_mid_bg))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(pal.heat_mid_text))
+                                .child(label),
+                        )
+                    })
                     .when(self.state.editor_save_in_flight > 0, |el| {
                         let n = self.state.editor_save_in_flight;
                         let label = if n > 1 {
