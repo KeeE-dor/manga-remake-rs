@@ -1493,3 +1493,98 @@
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_pause_resume_cancel_lifecycle_no_deadlock() {
+        let mut st = make_test_state();
+        st.active_job_id = 1;
+        st.batch_lifecycle = BatchLifecycleState::Running;
+        st.run_state.is_running = true;
+
+        st.pause_batch_job();
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Paused);
+        assert!(st.pause_flag.load(Ordering::Relaxed));
+
+        st.resume_paused_job();
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Running);
+        assert!(!st.pause_flag.load(Ordering::Relaxed));
+
+        // Pause again, then cancel: pause_flag must be cleared so paused worker exits.
+        st.pause_batch_job();
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Paused);
+        assert!(st.pause_flag.load(Ordering::Relaxed));
+
+        st.cancel_active_job();
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Cancelling);
+        assert!(st.cancel_flag.load(Ordering::Relaxed));
+        assert!(!st.pause_flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_batch_page_finished_updates_editor_saved_and_issue_pixels_while_running() {
+        let mut st = make_test_state();
+        st.active_job_id = 7;
+        st.batch_lifecycle = BatchLifecycleState::Running;
+        st.run_state.is_running = true;
+        st.active_tab = ActiveTab::Remake;
+
+        let outcome = PageOutcome {
+            page_id: PageId {
+                source_root_id: "raw".to_string(),
+                relative_path: PathBuf::from("01.png"),
+                region: CropRegion::Full,
+            },
+            status: PageOutcomeStatus::Succeeded,
+            output_paths: vec![PathBuf::from("out/01.png")],
+            error_code: None,
+            message: None,
+            retryable: false,
+            elapsed_ms: 120,
+        };
+        let _ = st.event_tx.send(WorkerEvent::BatchPageFinished {
+            job_id: 7,
+            row_idx: 2,
+            outcome,
+            reports: Vec::new(),
+            mrp_saved: true,
+            issue_pixel_count: Some(42),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Running);
+        assert!(st.run_state.is_running);
+        assert!(st.editor_saved_rows.contains(&2));
+        assert_eq!(st.editor_issue_pixels.get(&2).copied(), Some(42));
+    }
+
+    #[test]
+    fn test_open_editor_row_if_remade_leaves_unremade_row_idle() {
+        let mut st = make_test_state();
+        let raw = PageRef {
+            path: PathBuf::from("nonexistent_dir/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        let cand = PageRef {
+            path: PathBuf::from("nonexistent_dir/01_cn.png"),
+            region: CropRegion::Full,
+            display_name: "01_cn".to_string(),
+            source_root_id: "cand".to_string(),
+            relative_path: PathBuf::from("01_cn.png"),
+            content_fingerprint: None,
+        };
+        st.match_items.push(MatchItem {
+            raw_page: raw,
+            match_page: Some(cand),
+            source: MatchSource::Auto,
+            similarity: Some(0.95),
+            decision: None,
+        });
+        st.preview_loading = true;
+        st.open_editor_row_if_remade(0);
+        assert_eq!(st.selected_row, Some(0));
+        assert!(st.preview.is_none());
+        assert!(!st.preview_loading);
+    }

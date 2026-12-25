@@ -230,7 +230,7 @@ pub(super) fn render_editor_queue(
                             } else if is_saved {
                                 ("已保存", pal.heat_high_bg, pal.heat_high_text)
                             } else {
-                                ("待修补", pal.bg_panel, pal.text_subtle)
+                                ("待重嵌", pal.bg_panel, pal.text_subtle)
                             };
                             let thumb = tc.request(&item.raw_page);
                             let ent_click = ent_q.clone();

@@ -182,6 +182,8 @@ pub enum WorkerEvent {
         row_idx: usize,
         outcome: PageOutcome,
         reports: Vec<StageReport>,
+        mrp_saved: bool,
+        issue_pixel_count: Option<usize>,
     },
     BatchCancelled {
         job_id: u64,

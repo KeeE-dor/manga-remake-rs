@@ -198,6 +198,8 @@ impl AppState {
                     row_idx,
                     outcome,
                     reports,
+                    mrp_saved,
+                    issue_pixel_count,
                 } => {
                     if job_id != self.active_job_id {
                         continue;
@@ -206,6 +208,19 @@ impl AppState {
                     self.page_outcomes.insert(row_idx, outcome);
                     if !reports.is_empty() {
                         self.page_reports.insert(row_idx, reports);
+                    }
+                    if mrp_saved {
+                        self.editor_saved_rows.insert(row_idx);
+                    }
+                    if let Some(px) = issue_pixel_count {
+                        self.editor_issue_pixels.insert(row_idx, px);
+                    }
+                    if mrp_saved
+                        && self.active_tab == ActiveTab::Editor
+                        && self.preview.is_none()
+                        && (self.selected_row == Some(row_idx) || self.selected_row.is_none())
+                    {
+                        self.open_editor_row_if_remade(row_idx);
                     }
                 }
                 WorkerEvent::BatchCancelled { job_id, elapsed_ms } => {
@@ -277,10 +292,12 @@ impl AppState {
                     }
                     changed = true;
                     self.preview_loading = false;
-                    self.run_state.is_running = false;
-                    self.run_state.elapsed_ms = data.elapsed_ms;
-                    self.status_message =
-                        format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
+                    if !self.batch_lifecycle.is_active() {
+                        self.run_state.is_running = false;
+                        self.run_state.elapsed_ms = data.elapsed_ms;
+                        self.status_message =
+                            format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
+                    }
                     let loaded_row = data.editor.as_ref().map(|ed| ed.row_idx);
                     if let Some(ed) = data.editor.as_mut() {
                         if self.editor_left_show_top {
@@ -387,16 +404,18 @@ impl AppState {
                             self.excluded = excluded;
                             self.match_stats = MatchStats::from_items(&self.match_items);
                             self.editor_saved_rows = saved_rows;
-                            self.selected_row = self.editable_rows().first().copied();
+                            self.selected_row = self
+                                .editable_rows()
+                                .iter()
+                                .copied()
+                                .find(|r| self.editor_saved_rows.contains(r))
+                                .or_else(|| self.editable_rows().first().copied());
                             self.status_message =
                                 format!("已恢复匹配记录: {matched_cnt}/{total_cnt} 页");
                             self.trigger_editor_anomaly_scan(false);
-                            if self.active_tab == ActiveTab::Editor
-                                && self.preview.is_none()
-                                && !self.run_state.is_running
-                            {
+                            if self.active_tab == ActiveTab::Editor && self.preview.is_none() {
                                 if let Some(row) = self.selected_row {
-                                    self.run_preview_job(row, false);
+                                    self.open_editor_row_if_remade(row);
                                 }
                             }
                         }

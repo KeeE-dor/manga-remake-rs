@@ -3,6 +3,7 @@ use crate::app::MangaRemakeApp;
 use crate::state::AppState;
 use crate::views::sidebar::ThemePalette;
 use gpui::{div, prelude::*, px, rgb, AnyElement, Entity, MouseButton};
+use manga_core::application::BatchLifecycleState;
 
 pub(super) fn render_header_row(
     state: &AppState,
@@ -191,14 +192,21 @@ pub(super) fn render_header_row(
                             .py(px(7.0))
                             .rounded(px(8.0))
                             .cursor_pointer()
-                            .bg(rgb(pal.accent))
+                            .when(!state.batch_lifecycle.is_active(), |el| el.bg(rgb(pal.accent)))
+                            .when(state.batch_lifecycle.is_active(), |el| el.px(px(0.0)).py(px(0.0)))
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(pal.accent_text))
-                            .child("批量重制")
+                            .when(!state.batch_lifecycle.is_active(), |el| el.text_color(rgb(pal.accent_text)))
+                            .child(if state.batch_lifecycle.is_active() {
+                                render_batch_controls(state, pal, ent_batch.clone())
+                            } else {
+                                "批量重制".into_any_element()
+                            })
                             .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                                 ent_batch.update(cx, |this, cx| {
-                                    this.state.run_batch_job(false);
+                                    if !this.state.batch_lifecycle.is_active() {
+                                        this.state.run_batch_job(false);
+                                    }
                                     cx.notify();
                                 });
                             }),
@@ -206,6 +214,88 @@ pub(super) fn render_header_row(
             )
         })
         .into_any_element()
+}
+
+fn render_batch_controls(
+    state: &AppState,
+    pal: &ThemePalette,
+    ent_batch: Entity<MangaRemakeApp>,
+) -> AnyElement {
+    if state.batch_lifecycle.is_active() {
+        let is_paused = matches!(
+            state.batch_lifecycle,
+            BatchLifecycleState::Paused | BatchLifecycleState::Pausing
+        );
+        let ent_pause = ent_batch.clone();
+        let ent_cancel = ent_batch;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .bg(rgb(pal.danger))
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal.danger_text))
+                    .child(if is_paused { "继续" } else { "暂停" })
+                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                        ent_pause.update(cx, |this, cx| {
+                            if matches!(
+                                this.state.batch_lifecycle,
+                                BatchLifecycleState::Paused | BatchLifecycleState::Pausing
+                            ) {
+                                this.state.resume_paused_job();
+                            } else {
+                                this.state.pause_batch_job();
+                            }
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                div()
+                    .px(px(14.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .bg(rgb(pal.danger))
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal.danger_text))
+                    .child("终止")
+                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                        ent_cancel.update(cx, |this, cx| {
+                            this.state.cancel_active_job();
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .px(px(14.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .bg(rgb(pal.accent))
+            .text_xs()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(pal.accent_text))
+            .child("批量重制")
+            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                ent_batch.update(cx, |this, cx| {
+                    this.state.run_batch_job(false);
+                    cx.notify();
+                });
+            })
+            .into_any_element()
+    }
 }
 
 pub(super) fn render_tools_bar(

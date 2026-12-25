@@ -410,7 +410,7 @@ impl Render for MangaRemakeApp {
                     )
                     .when(
                         self.state.batch_lifecycle
-                            == manga_core::application::BatchLifecycleState::Paused,
+                            == manga_core::application::BatchLifecycleState::Paused || self.state.batch_lifecycle == manga_core::application::BatchLifecycleState::Pausing,
                         |el| {
                             let ent = entity.clone();
                             el.child(
@@ -432,7 +432,7 @@ impl Render for MangaRemakeApp {
                             )
                         },
                     )
-                    .when(self.state.run_state.is_running && !self.state.preview_loading, |el| {
+                    .when((self.state.run_state.is_running && !self.state.preview_loading) || self.state.batch_lifecycle.is_active(), |el| {
                         let ent = entity.clone();
                         el.child(
                             div()

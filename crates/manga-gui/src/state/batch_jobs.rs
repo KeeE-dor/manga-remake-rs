@@ -3,6 +3,7 @@ use super::*;
 impl AppState {
     pub fn cancel_active_job(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
+        self.pause_flag.store(false, Ordering::Relaxed);
         if matches!(
             self.batch_lifecycle,
             BatchLifecycleState::Queued
@@ -23,25 +24,42 @@ impl AppState {
     pub fn pause_batch_job(&mut self) {
         if self.batch_lifecycle == BatchLifecycleState::Running {
             self.pause_flag.store(true, Ordering::Relaxed);
-            if let Ok(next) = self
+            if let Ok(pausing) = self
                 .batch_lifecycle
                 .transition(BatchLifecycleState::Pausing)
             {
-                self.batch_lifecycle = next;
-                self.status_message = "暂停中（等待当前页完成）...".to_string();
+                self.batch_lifecycle = pausing;
             }
+            if let Ok(paused) = self
+                .batch_lifecycle
+                .transition(BatchLifecycleState::Paused)
+            {
+                self.batch_lifecycle = paused;
+            }
+            self.status_message = "已暂停（当前页完成后暂停）".to_string();
         }
     }
 
     pub fn resume_paused_job(&mut self) {
-        if self.batch_lifecycle == BatchLifecycleState::Paused {
+        if matches!(
+            self.batch_lifecycle,
+            BatchLifecycleState::Paused | BatchLifecycleState::Pausing
+        ) {
             self.pause_flag.store(false, Ordering::Relaxed);
+            if self.batch_lifecycle == BatchLifecycleState::Pausing {
+                if let Ok(paused) = self
+                    .batch_lifecycle
+                    .transition(BatchLifecycleState::Paused)
+                {
+                    self.batch_lifecycle = paused;
+                }
+            }
             if let Ok(next) = self
                 .batch_lifecycle
                 .transition(BatchLifecycleState::Running)
             {
                 self.batch_lifecycle = next;
-                self.status_message = "已恢复运行...".to_string();
+                self.status_message = "已继续批量重制".to_string();
             }
         }
     }
@@ -364,11 +382,28 @@ impl AppState {
                             warning: Some("断点校验通过，已复用".into()),
                         });
                         outcomes.push(outcome.clone());
+                        let raw_ref = PageRef {
+                            path: page_plan.raw.path.clone(),
+                            region: page_plan.raw.region,
+                            display_name: page_plan.raw.display_name.clone(),
+                            source_root_id: page_plan.raw.source_root_id.clone(),
+                            relative_path: page_plan
+                                .raw
+                                .path
+                                .strip_prefix(&cfg.match_to_dir)
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(|_| PathBuf::from(&page_plan.raw.display_name)),
+                            content_fingerprint: page_plan.raw.content_fingerprint.clone(),
+                        };
+                        let mrp_saved =
+                            resolve_existing_project_path(&cfg.match_to_dir, &raw_ref).is_file();
                         let _ = tx.send(WorkerEvent::BatchPageFinished {
                             job_id,
                             row_idx: *row_idx,
                             outcome,
                             reports,
+                            mrp_saved,
+                            issue_pixel_count: None,
                         });
                         let _ = tx.send(WorkerEvent::BatchProgress {
                             job_id,
@@ -432,6 +467,8 @@ impl AppState {
                             row_idx: *row_idx,
                             outcome,
                             reports: Vec::new(),
+                            mrp_saved: false,
+                            issue_pixel_count: None,
                         });
                         has_failed = true;
                         if fatal {
@@ -493,6 +530,8 @@ impl AppState {
                     });
                 match export_res {
                     Ok((output_path, files)) => {
+                        let mut mrp_saved = false;
+                        let mut saved_issue_pixel_count = None;
                         if matches!(cfg.output_mode, OutputMode::DirectImage) {
                             let raw_ref = PageRef {
                                 path: page_plan.raw.path.clone(),
@@ -534,18 +573,24 @@ impl AppState {
                                 edited: false,
                                 issue_pixel_count,
                             };
-                            if let Err(err) = save_lightweight_project(
+                            match save_lightweight_project(
                                 &mrp_path,
                                 &meta,
                                 &layers.top,
                                 &mask_for_mrp,
                                 layers.review_text.as_ref(),
                             ) {
-                                let mrp_warn = format!("轻量工程保存失败: {err}");
-                                warning = match warning {
-                                    Some(existing) => Some(format!("{existing}; {mrp_warn}")),
-                                    None => Some(mrp_warn),
-                                };
+                                Ok(()) => {
+                                    mrp_saved = true;
+                                    saved_issue_pixel_count = issue_pixel_count;
+                                }
+                                Err(err) => {
+                                    let mrp_warn = format!("轻量工程保存失败: {err}");
+                                    warning = match warning {
+                                        Some(existing) => Some(format!("{existing}; {mrp_warn}")),
+                                        None => Some(mrp_warn),
+                                    };
+                                }
                             }
                         }
                         let elapsed_ms = page_start.elapsed().as_millis();
@@ -593,6 +638,8 @@ impl AppState {
                             row_idx: *row_idx,
                             outcome,
                             reports: layers.reports,
+                            mrp_saved,
+                            issue_pixel_count: saved_issue_pixel_count,
                         });
                         let _ = tx.send(WorkerEvent::BatchProgress {
                             job_id,
@@ -641,6 +688,8 @@ impl AppState {
                             row_idx: *row_idx,
                             outcome,
                             reports: layers.reports,
+                            mrp_saved: false,
+                            issue_pixel_count: None,
                         });
                         let _ = tx.send(WorkerEvent::BatchProgress {
                             job_id,

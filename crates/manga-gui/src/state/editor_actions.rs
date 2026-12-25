@@ -2,7 +2,32 @@ use super::*;
 
 impl AppState {
     pub fn run_preview_job(&mut self, row_idx: usize, no_mask: bool) {
-        if self.run_state.is_running && !self.preview_loading {
+        self.run_preview_job_inner(row_idx, no_mask, false);
+    }
+
+    pub fn open_editor_row_if_remade(&mut self, row_idx: usize) {
+        let Some(item) = self.match_items.get(row_idx).cloned() else {
+            return;
+        };
+        let has_mrp = self.editor_saved_rows.contains(&row_idx)
+            || resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page).is_file();
+        if !has_mrp {
+            self.selected_row = Some(row_idx);
+            self.preview_seq = self.preview_seq.wrapping_add(1);
+            self.latest_preview_seq
+                .store(self.preview_seq, Ordering::Relaxed);
+            if let Some(old) = self.preview.take() {
+                self.queue_drop_preview(old);
+            }
+            self.preview_loading = false;
+            return;
+        }
+        self.run_preview_job_inner(row_idx, self.blank_patch(), true);
+    }
+
+    fn run_preview_job_inner(&mut self, row_idx: usize, no_mask: bool, allow_during_batch: bool) {
+        let batch_active = self.batch_lifecycle.is_active();
+        if !allow_during_batch && self.run_state.is_running && !self.preview_loading {
             return;
         }
         let Some(item) = self.match_items.get(row_idx).cloned() else {
@@ -60,9 +85,11 @@ impl AppState {
         let seq = self.preview_seq;
         self.latest_preview_seq.store(seq, Ordering::Relaxed);
         self.preview_loading = true;
-        self.run_state.is_running = true;
-        self.run_state.current_name = item.raw_page.display_name.clone();
-        self.status_message = format!("正在加载：{}", item.raw_page.display_name);
+        if !batch_active {
+            self.run_state.is_running = true;
+            self.run_state.current_name = item.raw_page.display_name.clone();
+            self.status_message = format!("正在加载：{}", item.raw_page.display_name);
+        }
 
         let tx = self.event_tx.clone();
         let session_manager = Arc::clone(&self.session_manager);
@@ -728,7 +755,7 @@ impl AppState {
     }
 
     pub fn editor_navigate_to(&mut self, target_row: usize, auto_save: bool) {
-        if self.run_state.is_running && !self.preview_loading {
+        if self.run_state.is_running && !self.preview_loading && !self.batch_lifecycle.is_active() {
             return;
         }
         if auto_save
@@ -767,7 +794,9 @@ impl AppState {
                 self.latest_preview_seq
                     .store(self.preview_seq, Ordering::Relaxed);
                 self.preview_loading = false;
-                self.run_state.is_running = false;
+                if !self.batch_lifecycle.is_active() {
+                    self.run_state.is_running = false;
+                }
                 if let Some(old) = self.preview.replace(data) {
                     self.queue_drop_preview(old);
                 }
@@ -778,8 +807,7 @@ impl AppState {
                 return;
             }
         }
-        let force_no_mask = self.blank_patch();
-        self.run_preview_job(target_row, force_no_mask);
+        self.open_editor_row_if_remade(target_row);
     }
 
     pub fn open_editor_for_row(&mut self, row_idx: usize) {
@@ -788,7 +816,7 @@ impl AppState {
         self.selected_row = Some(row_idx);
         self.selected_candidate = None;
         self.compare_raw_only = false;
-        self.run_preview_job(row_idx, self.blank_patch());
+        self.open_editor_row_if_remade(row_idx);
     }
 
     pub fn start_editor_queue_load_async(&mut self) {
@@ -971,7 +999,7 @@ impl AppState {
         self.open_settings_dropdown = None;
         self.sort_menu_open = false;
         self.editor_sort_menu_open = false;
-        if tab == ActiveTab::Editor && !self.run_state.is_running {
+        if tab == ActiveTab::Editor {
             if self.match_items.is_empty() {
                 self.start_editor_queue_load_async();
             } else {
@@ -982,10 +1010,15 @@ impl AppState {
                     let target = self
                         .selected_row
                         .filter(|r| rows.contains(r))
+                        .or_else(|| {
+                            rows.iter()
+                                .copied()
+                                .find(|r| self.editor_saved_rows.contains(r))
+                        })
                         .or_else(|| rows.first().copied());
                     if let Some(row) = target {
                         self.selected_row = Some(row);
-                        self.run_preview_job(row, false);
+                        self.open_editor_row_if_remade(row);
                     }
                 }
             }

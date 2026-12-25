@@ -57,25 +57,27 @@ pub fn render_editor_view(
                     .text_color(rgb(pal.text_main))
                     .child(if state.editor_queue_loading {
                         "正在后台加载目录与工程...".to_string()
-                    } else if state.preview_loading || state.run_state.is_running {
-                        if state.run_state.current_name.is_empty() {
-                            "加载中...".to_string()
-                        } else {
+                    } else if state.preview_loading {
+                        if !state.batch_lifecycle.is_active() && !state.run_state.current_name.is_empty() {
                             format!("加载中：{} ...", state.run_state.current_name)
+                        } else {
+                            "加载中...".to_string()
                         }
                     } else if queue_total > 0 {
-                        "点击右侧页面开始修补".to_string()
+                        "待重嵌".to_string()
                     } else {
                         "暂无可编辑页面".to_string()
                     }),
             )
-            .when(!(state.preview_loading || state.run_state.is_running), |el| {
+            .when(!state.preview_loading, |el| {
                 el.child(
                     div()
                         .text_xs()
                         .text_color(rgb(pal.text_muted))
                         .child(if state.editor_queue_loading {
                             "加载完成后将自动呈现，期间可自由切换页面"
+                        } else if queue_total > 0 {
+                            "该页尚未重嵌，请在「重嵌」页执行批量重制"
                         } else {
                             "在左下角选择底图与汉化文件夹即可开始编辑"
                         }),
