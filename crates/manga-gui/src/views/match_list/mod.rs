@@ -112,17 +112,15 @@ pub fn render_match_list(
             state.large_pairs
         );
         let ent_sb = entity.clone();
-        let drag_flag = scrollbar_dragging.clone();
         let list_el = gpui::uniform_list(SharedString::from(id), indices.len(), move |range, _, cx| {
             let app = ent_list.read(cx);
             let state = &app.state;
             let thumb_cache = &app.thumb_cache;
             let pal = &colors;
-            let is_dragging = drag_flag.get();
             range
                 .filter_map(|pos| {
                     let idx = *indices.get(pos)?;
-                    render_match_row(state, thumb_cache, pal, idx, is_dragging, ent_list.clone())
+                    render_match_row(state, thumb_cache, pal, idx, ent_list.clone())
                 })
                 .collect()
         })

@@ -1,6 +1,6 @@
 use crate::app::MangaRemakeApp;
 use crate::state::AppState;
-use crate::thumbs::{ThumbCache, ThumbKey};
+use crate::thumbs::ThumbCache;
 use crate::views::sidebar::ThemePalette;
 use gpui::{
     div, img, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton, SharedString,
@@ -14,7 +14,6 @@ pub(super) fn render_match_row(
     thumb_cache: &ThumbCache,
     pal: &ThemePalette,
     idx: usize,
-    is_dragging: bool,
     entity: Entity<MangaRemakeApp>,
 ) -> Option<AnyElement> {
     let item = state.match_items.get(idx)?;
@@ -24,18 +23,8 @@ pub(super) fn render_match_row(
     let kept = item.is_locked() && paired && !excluded;
 
     let selected = state.selected_row == Some(idx);
-    let raw_thumb = if is_dragging {
-        thumb_cache.get(&ThumbKey::from_page(&item.raw_page))
-    } else {
-        thumb_cache.request(&item.raw_page)
-    };
-    let top_thumb = item.match_page.as_ref().and_then(|m| {
-        if is_dragging {
-            thumb_cache.get(&ThumbKey::from_page(m))
-        } else {
-            thumb_cache.request(m)
-        }
-    });
+    let raw_thumb = thumb_cache.request(&item.raw_page);
+    let top_thumb = item.match_page.as_ref().and_then(|m| thumb_cache.request(m));
 
     let raw_name: SharedString = item.raw_page.display_name.clone().into();
     let top_name: SharedString = item
