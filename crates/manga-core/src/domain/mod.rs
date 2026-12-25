@@ -297,4 +297,28 @@ mod tests {
         assert!(warning_requires_review("自动蒙版为空，保留底图，请人工复核"));
         assert!(!warning_requires_review("auto_gray_applied"));
     }
+
+    #[test]
+    fn test_overwrite_existing_remake_default_and_config_v2_json_roundtrip() {
+        let legacy_default = RemakeConfig::default();
+        assert!(!legacy_default.overwrite_existing_remake);
+
+        let v2_default = ConfigV2::default();
+        assert!(!v2_default.output.overwrite_existing_remake);
+
+        let minimal_v2_json = r#"{}"#;
+        let deserialized_default: ConfigV2 =
+            serde_json::from_str(minimal_v2_json).expect("empty v2 json deserializes");
+        assert!(!deserialized_default.output.overwrite_existing_remake);
+
+        let mut v2_enabled = ConfigV2::default();
+        v2_enabled.output.overwrite_existing_remake = true;
+        let json = serde_json::to_string(&v2_enabled).expect("serialize ConfigV2");
+        let parsed: ConfigV2 = serde_json::from_str(&json).expect("deserialize ConfigV2");
+        assert!(parsed.output.overwrite_existing_remake);
+        assert!(parsed.to_legacy().overwrite_existing_remake);
+        assert!(ConfigV2::from_legacy(&parsed.to_legacy())
+            .output
+            .overwrite_existing_remake);
+    }
 }

@@ -159,6 +159,11 @@ impl AppState {
                 OutputMode::NativePsd => self.config.match_to_dir.join("remake_psd"),
             }
         });
+        let conflict_policy = if cfg_v2.output.overwrite_existing_remake {
+            ConflictPolicy::Overwrite
+        } else {
+            ConflictPolicy::FailOnConflict
+        };
         Ok(JobPlan::new(
             job_id,
             output_root,
@@ -166,7 +171,7 @@ impl AppState {
             BTreeMap::new(),
             pages,
             BTreeMap::new(),
-            ConflictPolicy::FailOnConflict,
+            conflict_policy,
         ))
     }
 

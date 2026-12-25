@@ -119,6 +119,8 @@ pub struct OutputConfig {
     pub jpeg_quality: u8,
     pub conflict_policy: ConflictPolicy,
     pub rename_copy: bool,
+    #[serde(default)]
+    pub overwrite_existing_remake: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,6 +239,7 @@ impl Default for OutputConfig {
             jpeg_quality: d.jpeg_quality,
             conflict_policy: ConflictPolicy::FailOnConflict,
             rename_copy: d.rename_copy,
+            overwrite_existing_remake: d.overwrite_existing_remake,
         }
     }
 }
@@ -345,6 +348,7 @@ impl ConfigV2 {
                 jpeg_quality: legacy.jpeg_quality,
                 conflict_policy: ConflictPolicy::FailOnConflict,
                 rename_copy: legacy.rename_copy,
+                overwrite_existing_remake: legacy.overwrite_existing_remake,
             },
             resource: ResourceConfig {
                 use_gpu_directml: legacy.use_gpu_directml,
@@ -412,6 +416,7 @@ impl ConfigV2 {
             output_format: self.output.output_format,
             jpeg_quality: self.output.jpeg_quality,
             rename_copy: self.output.rename_copy,
+            overwrite_existing_remake: self.output.overwrite_existing_remake,
         }
     }
 

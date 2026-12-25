@@ -130,6 +130,8 @@ pub struct RemakeConfig {
     pub output_format: OutputFormat,
     pub jpeg_quality: u8,
     pub rename_copy: bool,
+    #[serde(default)]
+    pub overwrite_existing_remake: bool,
 }
 
 impl Default for RemakeConfig {
@@ -167,6 +169,7 @@ impl Default for RemakeConfig {
             output_format: OutputFormat::Png,
             jpeg_quality: 95,
             rename_copy: false,
+            overwrite_existing_remake: false,
         }
     }
 }

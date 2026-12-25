@@ -601,6 +601,7 @@ const LEGACY_KNOWN_KEYS: &[&str] = &[
     "ps_action_group",
     "ps_action_name",
     "rename_copy",
+    "overwrite_existing_remake",
     "preserve_bubble_border",
     "enable_nonrigid_refine",
     "align_review_mae_threshold",

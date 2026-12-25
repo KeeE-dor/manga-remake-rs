@@ -281,14 +281,16 @@ impl AppState {
             let optional_weights:Vec<_>=files.into_iter().map(|name|(name,
                 manga_core::adapters::resolve_model_path(name,None).and_then(|p|manga_core::split::compute_file_fingerprint(&p).ok()))).collect();
             persisted.config_fingerprint = format!("v6:{cfg_v2:?}:{weights:?}:{optional_weights:?}");
-            if let Ok(Some(old)) =
-                manga_core::application::load_persisted_job_record(&persisted_path)
-            {
-                if old.config_fingerprint == persisted.config_fingerprint
-                    && old.algorithm_signature == persisted.algorithm_signature
-                    && weights.is_some()
+            if !(cfg.overwrite_existing_remake && !is_retry) {
+                if let Ok(Some(old)) =
+                    manga_core::application::load_persisted_job_record(&persisted_path)
                 {
-                    persisted.pages = old.pages;
+                    if old.config_fingerprint == persisted.config_fingerprint
+                        && old.algorithm_signature == persisted.algorithm_signature
+                        && weights.is_some()
+                    {
+                        persisted.pages = old.pages;
+                    }
                 }
             }
             let mut has_failed = false;
@@ -515,7 +517,11 @@ impl AppState {
                         .unwrap_or_else(|_| PathBuf::from(&page_plan.raw.display_name)),
                     format_ext: ext.into(),
                     jpeg_quality: cfg.jpeg_quality,
-                    conflict_policy: ConflictPolicy::FailOnConflict,
+                    conflict_policy: if cfg.overwrite_existing_remake {
+                        ConflictPolicy::Overwrite
+                    } else {
+                        ConflictPolicy::FailOnConflict
+                    },
                 };
                 let export_res = exporter
                     .export(&layers, &target, &ctx)

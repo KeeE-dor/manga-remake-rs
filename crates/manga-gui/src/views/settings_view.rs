@@ -443,7 +443,7 @@ fn render_export_rename_section(
                 "图片导出格式",
                 "推荐使用无损 PNG 保留网点细节，也可选 JPG 或 WebP",
                 fmt_label,
-                false,
+                true,
                 entity.clone(),
                 vec![
                     (
@@ -468,6 +468,21 @@ fn render_export_rename_section(
                         }),
                     ),
                 ],
+            ),
+            setting_toggle_row(
+                state,
+                pal,
+                anim,
+                "overwrite_existing_remake",
+                "覆盖已重嵌文件",
+                "开启后，每次批量重制都会从头重新处理并覆盖已存在的工程文件和成品图；关闭时自动跳过已完成页断点续跑。",
+                state.config.overwrite_existing_remake,
+                false,
+                entity.clone(),
+                |this| {
+                    this.state.config.overwrite_existing_remake =
+                        !this.state.config.overwrite_existing_remake;
+                },
             ),
         ],
     );
