@@ -34,12 +34,17 @@ fn main() {
     let rc_file = out_dir.join("manga-remaker-ui.rc");
     let out_res = out_dir.join("manga-remaker-ui.res");
 
+    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let mut parts = pkg_version.split('.');
+    let v_major: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let v_minor: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let v_patch: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     let rc_content = format!(
         r#"1 ICON "{icon_escaped}"
 
 1 VERSIONINFO
-FILEVERSION 1,0,1,0
-PRODUCTVERSION 1,0,1,0
+FILEVERSION {v_major},{v_minor},{v_patch},0
+PRODUCTVERSION {v_major},{v_minor},{v_patch},0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -51,10 +56,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "manga-translator-rs\0"
-            VALUE "FileVersion", "1.0.1\0"
+            VALUE "FileVersion", "{pkg_version}\0"
             VALUE "OriginalFilename", "manga-remaker-ui.exe\0"
             VALUE "ProductName", "manga-translator-rs\0"
-            VALUE "ProductVersion", "1.0.1\0"
+            VALUE "ProductVersion", "{pkg_version}\0"
         END
     END
     BLOCK "VarFileInfo"

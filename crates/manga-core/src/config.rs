@@ -141,7 +141,7 @@ impl Default for RemakeConfig {
             similar_threshold: 0.75,
             use_hungarian_matching: true,
             matcher_model: MatcherModel::ResNet50,
-            use_gpu_directml: true,
+            use_gpu_directml: cfg!(windows),
             align_mode: AlignMode::DirectResize,
             segment_model: SegmentModel::ResNetUNet,
             tiled_inference: false,

@@ -3229,7 +3229,7 @@ dependencies = [
 
 [[package]]
 name = "manga-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -3247,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "manga-remaker-ui"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "directories",
  "fast_image_resize",

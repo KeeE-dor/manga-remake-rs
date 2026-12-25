@@ -72,3 +72,22 @@ pub fn palette_for(mode: ThemeMode) -> ThemePalette {
         },
     }
 }
+
+
+/// Platform-appropriate UI font (CJK-capable).
+pub const UI_FONT: &str = if cfg!(target_os = "windows") {
+    "Microsoft YaHei UI"
+} else if cfg!(target_os = "macos") {
+    "PingFang SC"
+} else {
+    "Noto Sans CJK SC"
+};
+
+/// Platform-appropriate monospace font for numbers and shortcuts.
+pub const MONO_FONT: &str = if cfg!(target_os = "windows") {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};

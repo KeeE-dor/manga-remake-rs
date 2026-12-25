@@ -1,6 +1,10 @@
 import sys,os,gc
 from pathlib import Path
-sys.path.append(str(Path(sys.executable).parent/'Lib'/'site-packages'))
+_exe_dir=Path(sys.executable).parent
+sys.path.append(str(_exe_dir/'Lib'/'site-packages'))
+import glob as _glob
+for _sp in _glob.glob(str(_exe_dir/'lib'/'python'*'/'site-packages')):
+    sys.path.append(_sp)
 os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',NO_ALBUMENTATIONS_UPDATE='1',RFDETR_NO_TELEMETRY='1',DO_NOT_TRACK='1',YOLO_OFFLINE='true')
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF','max_split_size_mb:128')
 

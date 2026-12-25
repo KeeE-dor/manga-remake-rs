@@ -158,7 +158,7 @@ pub(super) fn render_match_row(
                 div()
                     .w(px(48.0))
                     .text_xs()
-                    .font_family("Consolas")
+                    .font_family(crate::ui::theme::MONO_FONT)
                     .text_color(rgb(pal.text_subtle))
                     .child(format!("{:02}", idx + 1)),
             )
@@ -196,7 +196,7 @@ pub(super) fn render_match_row(
                                 .rounded(px(5.0))
                                 .bg(rgb(bg))
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(crate::ui::theme::MONO_FONT)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(fg))
                                 .child(text),
@@ -221,7 +221,7 @@ pub(super) fn render_match_row(
                             .rounded(px(6.0))
                             .bg(rgb(heat_bg))
                             .text_xs()
-                            .font_family("Consolas")
+                            .font_family(crate::ui::theme::MONO_FONT)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(heat_fg))
                             .child(sim_badge_text),

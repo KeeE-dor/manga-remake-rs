@@ -320,7 +320,7 @@ impl Render for MangaRemakeApp {
                     .child(
                         div()
                             .text_xs()
-                            .font_family("Consolas")
+                            .font_family(crate::ui::theme::MONO_FONT)
                             .text_color(rgb(pal.text_muted))
                             .child(if self.state.run_state.is_running {
                                 format!(
@@ -493,7 +493,7 @@ impl Render for MangaRemakeApp {
         div()
             .relative()
             .size_full()
-            .font_family("Microsoft YaHei UI")
+            .font_family(crate::ui::theme::UI_FONT)
             .flex()
             .flex_col()
             .bg(rgb(pal.bg_app))

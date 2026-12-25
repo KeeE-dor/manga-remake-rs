@@ -46,6 +46,7 @@ pub fn build_session(model_path: &Path, use_directml: bool) -> Result<Session, C
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| CoreError::Ort(e.to_string()))?;
 
+    #[cfg(windows)]
     if use_directml {
         let dml = ort::ep::DirectML::default().build();
         match builder.with_execution_providers([dml]) {
@@ -64,6 +65,9 @@ pub fn build_session(model_path: &Path, use_directml: bool) -> Result<Session, C
             }
         }
     }
+
+    #[cfg(not(windows))]
+    let _ = use_directml;
 
     builder
         .commit_from_file(model_path)

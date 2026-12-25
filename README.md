@@ -2,7 +2,7 @@
 
 基于 Rust + [GPUI](https://www.gpui.rs/) 的高清漫画自动重嵌与轻量蒙版修补桌面工具。将低清汉化图中的文字与气泡精准迁移至高清无字原图，最大程度保留原图线稿、网点与细节。
 
-> **当前版本**：`v1.0.1` · **开源许可**：自有代码采用 [MIT License](LICENSE)，第三方代码与模型权重许可详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+> **当前版本**：`v1.0.2` · **开源许可**：自有代码采用 [MIT License](LICENSE)，第三方代码与模型权重许可详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 核心特性
 
@@ -18,7 +18,7 @@
   - 编辑器支持一键切换底图（高清原图）与顶图（对齐汉化图）预览对比；
   - 支持对检测出的高反差漏贴区域进行**异常涂白**标记与快速复核；
   - 「重嵌」列表支持**双向排序**（异常优先 / 页序 / 低分优先 / 高分优先，支持升降序切换）。
-- **自定义应用图标与原生窗口元数据**：Windows `.exe` 通过零依赖 `build.rs` 嵌入 `assets/app-icon.ico` 与版本信息（`ProductName = manga-translator-rs`、`FileVersion = 1.0.1`），窗口标题显示为 `manga-translator-rs v1.0.1`。
+- **自定义应用图标与原生窗口元数据**：Windows `.exe` 通过零依赖 `build.rs` 嵌入 `assets/app-icon.ico` 与版本信息（`ProductName = manga-translator-rs`、`FileVersion = 1.0.2`），窗口标题显示为 `manga-translator-rs v1.0.2`。
 - **首次运行自动后台下载缺失模型**：启动时自动检测缺失权重并在后台静默拉取（`koharu.safetensors` 直连官方 HuggingFace 与镜像、`roma.pt` 直连官方 RoMaV2 Release 与镜像、ONNX 模型从 `models-v1` 自动拉取，全程 SHA-256 严格校验，支持 `MANGA_MODEL_BASE_URL` 环境变量覆盖）。
 - **精简三页签界面与多种导出格式**：
   - 左侧精简为「重嵌 / 编辑 / 设置」，支持按名字匹配、按页序配对、手动换图与自定义重命名导出文件夹；
@@ -42,6 +42,20 @@ start-rust.bat --check-models
 ```bat
 start-rust.bat --check-models --directml
 ```
+
+### 方式二：下载 Release 发布包（macOS）
+
+1. 解压 `manga-remaker-ui-v*-macos-arm64.zip`（Apple Silicon）或 `-macos-x64.zip`（Intel）。
+2. 将 `manga-translator-rs.app` 拖入「应用程序」。
+3. 首次打开若被 Gatekeeper 拦截（二进制为 ad-hoc 签名，未做 Apple 公证），右键 App →「打开」，或执行：
+   `xattr -dr com.apple.quarantine /Applications/manga-translator-rs.app`
+4. 首次启动会自动在后台下载缺失模型到 `manga-translator-rs.app/Contents/MacOS/models/`；Koharu/RoMa 需本机 Python（建议用 venv）：`python3 -m venv ~/manga-venv && ~/manga-venv/bin/pip install torch torchvision rfdetr safetensors opencv-python numpy einops rich`，然后 `export MANGA_LAYOUT_PYTHON=~/manga-venv/bin/python`。
+
+### 方式三：下载 Release 发布包（Linux x64）
+
+1. 解压 `manga-remaker-ui-v*-linux-x64.tar.gz`，进入目录执行 `./start.sh`。
+2. 运行需要桌面环境提供 Vulkan 驱动与 Wayland/X11 会话（常见发行版默认满足；无头服务器不可用）。
+3. 模型同样首次启动自动下载到程序目录 `models/`；Koharu/RoMa 可创建 venv 后设置 `MANGA_LAYOUT_PYTHON=/path/to/venv/bin/python`。
 
 ### Python 推理环境（Koharu / RoMa V2）
 

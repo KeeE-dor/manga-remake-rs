@@ -80,7 +80,7 @@ pub(super) fn render_header_row(
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family("Consolas")
+                                    .font_family(crate::ui::theme::MONO_FONT)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal.text_main))
                                     .child(format!("{threshold:.2}")),

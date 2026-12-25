@@ -99,7 +99,7 @@ pub fn stepper_control(
                 .flex()
                 .justify_center()
                 .text_xs()
-                .font_family("Consolas")
+                .font_family(crate::ui::theme::MONO_FONT)
                 .text_color(rgb(pal.text_main))
                 .child(value_text),
         )

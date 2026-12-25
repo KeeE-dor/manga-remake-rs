@@ -432,6 +432,10 @@ pub(crate) fn build_ort_session_with_device(
         EngineError::new(stage, ErrorCode::Other, format!("ONNX 环境初始化失败: {e}"))
     })?;
 
+    #[cfg(not(windows))]
+    let _ = prefer_gpu;
+
+    #[cfg(windows)]
     if prefer_gpu {
         let dml = ort::ep::DirectML::default().build().error_on_failure();
         let dml_attempt = Session::builder(&env)

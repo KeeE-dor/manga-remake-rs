@@ -409,7 +409,7 @@ pub(super) fn render_editor_toolbar(
                             div()
                                 .w(px(34.0))
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(crate::ui::theme::MONO_FONT)
                                 .text_color(rgb(pal.text_main))
                                 .child(format!("{}px", state.editor_brush_radius)),
                         )
@@ -436,7 +436,7 @@ pub(super) fn render_editor_toolbar(
                             div()
                                 .w(px(34.0))
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(crate::ui::theme::MONO_FONT)
                                 .text_color(rgb(pal.text_main))
                                 .child(format!("{}%", state.editor_brush_hardness)),
                         ),
@@ -493,7 +493,7 @@ pub(super) fn render_editor_toolbar(
                         .child(
                             div()
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(crate::ui::theme::MONO_FONT)
                                 .text_color(rgb(pal.text_main))
                                 .child(format!("{}%", (state.editor_zoom * 100.0).round() as u32)),
                         )
