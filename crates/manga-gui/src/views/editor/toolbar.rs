@@ -49,7 +49,7 @@ pub(super) fn render_editor_toolbar(
     let brush_ratio = ((state.editor_brush_radius.saturating_sub(MIN_BRUSH_RADIUS)) as f32
         / ((MAX_BRUSH_RADIUS - MIN_BRUSH_RADIUS) as f32))
         .clamp(0.0, 1.0);
-    let slider_w = 110.0_f32;
+    let slider_w = 168.0_f32;
     let thumb_left = (brush_ratio * (slider_w - 12.0)).clamp(0.0, slider_w - 12.0);
     let sb_prepaint = brush_slider_bounds.clone();
     let sb_down = brush_slider_bounds.clone();
@@ -57,6 +57,7 @@ pub(super) fn render_editor_toolbar(
     let ent_sb_down = entity.clone();
     let ent_sb_move = entity.clone();
     let ent_sb_up = entity.clone();
+    let ent_sb_up_out = entity.clone();
 
     let continuous_brush_slider = div()
         .relative()
@@ -128,11 +129,17 @@ pub(super) fn render_editor_toolbar(
                 this.state.brush_slider_dragging = false;
                 cx.notify();
             });
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
+            let _ = ent_sb_up_out.update(cx, |this, cx| {
+                this.state.brush_slider_dragging = false;
+                cx.notify();
+            });
         });
 
     // Continuous brush hardness slider (0..=100%)
     let hard_ratio = (state.editor_brush_hardness as f32 / 100.0).clamp(0.0, 1.0);
-    let hard_slider_w = 96.0_f32;
+    let hard_slider_w = 144.0_f32;
     let hard_thumb_left = (hard_ratio * (hard_slider_w - 12.0)).clamp(0.0, hard_slider_w - 12.0);
     let hb_prepaint = hardness_slider_bounds.clone();
     let hb_down = hardness_slider_bounds.clone();
@@ -140,6 +147,7 @@ pub(super) fn render_editor_toolbar(
     let ent_hb_down = entity.clone();
     let ent_hb_move = entity.clone();
     let ent_hb_up = entity.clone();
+    let ent_hb_up_out = entity.clone();
 
     let continuous_hardness_slider = div()
         .relative()
@@ -208,6 +216,12 @@ pub(super) fn render_editor_toolbar(
         })
         .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
             let _ = ent_hb_up.update(cx, |this, cx| {
+                this.state.hardness_slider_dragging = false;
+                cx.notify();
+            });
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
+            let _ = ent_hb_up_out.update(cx, |this, cx| {
                 this.state.hardness_slider_dragging = false;
                 cx.notify();
             });
