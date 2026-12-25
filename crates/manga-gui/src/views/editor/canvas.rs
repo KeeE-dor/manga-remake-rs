@@ -63,6 +63,14 @@ pub(super) fn render_editor_canvas(
     let (pan_x, pan_y) = state.editor_pan;
 
     let raw_ri = preview.raw_image.clone();
+    let left_show_top = state.editor_left_show_top;
+    let left_ri = if left_show_top {
+        editor
+            .and_then(|e| e.top_image.clone())
+            .or_else(|| raw_ri.clone())
+    } else {
+        raw_ri.clone()
+    };
     let issue_ri = if state.show_issue_overlay && !state.compare_raw_only {
         editor.and_then(|e| e.issue_image.clone())
     } else {
@@ -309,6 +317,8 @@ pub(super) fn render_editor_canvas(
     let ent_pan_r_mid_up = entity.clone();
     let ent_pan_r_mid_up_out = entity.clone();
 
+    let ent_toggle_left = entity.clone();
+
     if dual_mode {
         div()
             .flex_1()
@@ -320,7 +330,7 @@ pub(super) fn render_editor_canvas(
             .gap(px(10.0))
             .overflow_hidden()
             .child(
-                // Left 50% viewport: HD Raw (wheel zooms both, left/middle drag pans both!)
+                // Left 50% viewport: Base (底图) or Translated Top (顶图), toggleable via ↻ icon
                 div()
                     .flex_1()
                     .h_full()
@@ -330,10 +340,37 @@ pub(super) fn render_editor_canvas(
                     .overflow_hidden()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(pal.text_muted))
-                            .child("原图"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(pal.text_muted))
+                                    .child(if left_show_top { "顶图" } else { "底图" }),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(pal.bg_hover))
+                                            .text_color(rgb(pal.text_main))
+                                    })
+                                    .child("↻")
+                                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                        let _ = ent_toggle_left.update(cx, |this, cx| {
+                                            this.state.editor_toggle_left_layer();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -445,7 +482,7 @@ pub(super) fn render_editor_canvas(
                                     .overflow_hidden()
                                     .border_1()
                                     .border_color(rgb(pal.border))
-                                    .child(if let Some(ri) = raw_ri.clone() {
+                                    .child(if let Some(ri) = left_ri.clone() {
                                         img(ri).w_full().h_full().into_any_element()
                                     } else {
                                         div().into_any_element()

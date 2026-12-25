@@ -64,6 +64,7 @@ pub struct EditorSession {
     out_dirty: bool,
     mask_dirty: bool,
     pub out_image: Option<Arc<gpui::RenderImage>>,
+    pub top_image: Option<Arc<gpui::RenderImage>>,
     pub mask_image: Option<Arc<gpui::RenderImage>>,
     last_image_flush: Option<Instant>,
     pub issue_image: Option<Arc<gpui::RenderImage>>,
@@ -117,6 +118,7 @@ impl EditorSession {
             out_dirty: false,
             mask_dirty: true,
             out_image,
+            top_image: None,
             mask_image: None,
             last_image_flush: None,
             issue_image,
@@ -137,6 +139,18 @@ impl EditorSession {
 
     pub fn dimensions(&self) -> (u32, u32) {
         self.base.dimensions()
+    }
+
+    pub fn ensure_top_image(&mut self) {
+        if self.top_image.is_none() {
+            let (w, h) = self.dimensions();
+            let raw = self.top.as_raw();
+            let mut bgra = Vec::with_capacity((w as usize) * (h as usize) * 4);
+            for px in raw.chunks_exact(3) {
+                bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            self.top_image = bgra_to_render_image(w, h, bgra);
+        }
     }
 
     pub fn flush_dirty_images(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {

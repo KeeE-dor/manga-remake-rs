@@ -471,6 +471,15 @@ impl AppState {
         self.editor_pan = (0.0, 0.0);
     }
 
+    pub fn editor_toggle_left_layer(&mut self) {
+        self.editor_left_show_top = !self.editor_left_show_top;
+        if self.editor_left_show_top {
+            if let Some(ed) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+                ed.ensure_top_image();
+            }
+        }
+    }
+
     pub fn editor_toggle_mask_overlay(&mut self) -> Vec<Arc<gpui::RenderImage>> {
         self.show_mask_overlay = !self.show_mask_overlay;
         if self.show_mask_overlay {
@@ -743,9 +752,12 @@ impl AppState {
             .iter()
             .position(|(r, _)| *r == target_row)
         {
-            if let Some((_, data)) = self.editor_prefetch_cache.remove(pos) {
+            if let Some((_, mut data)) = self.editor_prefetch_cache.remove(pos) {
                 let title = data.title.clone();
-                if let Some(ed) = data.editor.as_ref() {
+                if let Some(ed) = data.editor.as_mut() {
+                    if self.editor_left_show_top {
+                        ed.ensure_top_image();
+                    }
                     self.editor_issue_pixels
                         .insert(ed.row_idx, ed.issue_pixel_count);
                 }

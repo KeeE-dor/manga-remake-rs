@@ -231,7 +231,7 @@ impl AppState {
                             .push_str(&format!(" · {empty} 页自动蒙版为空，保留底图，请复核"));
                     }
                 }
-                WorkerEvent::PreviewFinished { seq, data } => {
+                WorkerEvent::PreviewFinished { seq, mut data } => {
                     if seq != self.preview_seq {
                         continue;
                     }
@@ -242,7 +242,10 @@ impl AppState {
                     self.status_message =
                         format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
                     let loaded_row = data.editor.as_ref().map(|ed| ed.row_idx);
-                    if let Some(ed) = data.editor.as_ref() {
+                    if let Some(ed) = data.editor.as_mut() {
+                        if self.editor_left_show_top {
+                            ed.ensure_top_image();
+                        }
                         self.editor_issue_pixels
                             .insert(ed.row_idx, ed.issue_pixel_count);
                     }

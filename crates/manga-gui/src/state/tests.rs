@@ -656,6 +656,7 @@
             show_mask_overlay: false,
             show_issue_overlay: false,
             compare_raw_only: false,
+            editor_left_show_top: false,
             editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_mode: BrushStrokeMode::RevealTop,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
