@@ -4,9 +4,9 @@ use gpui::RenderImage;
 use image::Frame;
 use image::RgbaImage;
 use manga_core::split::{load_page_rgb, PageRef};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 pub const THUMB_W: u32 = 200;
 pub const THUMB_H: u32 = 280;
@@ -46,10 +46,91 @@ struct LruInner {
     total_bytes: usize,
     order: VecDeque<ThumbKey>,
     map: HashMap<ThumbKey, ThumbEntry>,
-    pending: std::collections::HashSet<ThumbKey>,
-    failed: std::collections::HashSet<ThumbKey>,
+    failed: HashSet<ThumbKey>,
     evicted: Vec<Arc<RenderImage>>,
     dirty: bool,
+}
+
+struct ThumbJob {
+    cache: ThumbCache,
+    key: ThumbKey,
+    page: PageRef,
+}
+
+struct ThumbWorkQueue {
+    /// LIFO priority queue: newest (currently visible) requests sit at the back.
+    queue: VecDeque<ThumbJob>,
+    queued: HashSet<ThumbKey>,
+    in_flight: HashSet<ThumbKey>,
+}
+
+const MAX_QUEUED_THUMBS: usize = 24;
+const THUMB_WORKER_THREADS: usize = 4;
+
+fn thumb_work_queue() -> &'static Arc<(Mutex<ThumbWorkQueue>, Condvar)> {
+    static WORKER: OnceLock<Arc<(Mutex<ThumbWorkQueue>, Condvar)>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let shared = Arc::new((
+            Mutex::new(ThumbWorkQueue {
+                queue: VecDeque::with_capacity(MAX_QUEUED_THUMBS),
+                queued: HashSet::with_capacity(MAX_QUEUED_THUMBS),
+                in_flight: HashSet::with_capacity(THUMB_WORKER_THREADS * 2),
+            }),
+            Condvar::new(),
+        ));
+        for idx in 0..THUMB_WORKER_THREADS {
+            let shared_w = Arc::clone(&shared);
+            let _ = std::thread::Builder::new()
+                .name(format!("thumb-worker-{idx}"))
+                .spawn(move || {
+                    let (lock, cvar) = &*shared_w;
+                    loop {
+                        let job = {
+                            let mut guard = match lock.lock() {
+                                Ok(g) => g,
+                                Err(_) => break,
+                            };
+                            while guard.queue.is_empty() {
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(_) => return,
+                                };
+                            }
+                            let Some(job) = guard.queue.pop_back() else {
+                                continue;
+                            };
+                            guard.queued.remove(&job.key);
+                            guard.in_flight.insert(job.key.clone());
+                            job
+                        };
+
+                        let decoded =
+                            std::panic::catch_unwind(|| resize_page_to_thumb_rgba(&job.page))
+                                .ok()
+                                .flatten();
+                        let failed = decoded.is_none();
+                        if let Some(rgba) = decoded {
+                            let n = rgba.as_raw().len();
+                            job.cache.insert_with_bytes(
+                                job.key.clone(),
+                                rgba_to_render_image(rgba),
+                                n,
+                            );
+                        }
+                        if let Ok(mut l) = job.cache.inner.lock() {
+                            if failed {
+                                l.failed.insert(job.key.clone());
+                            }
+                            l.dirty = true;
+                        }
+                        if let Ok(mut guard) = lock.lock() {
+                            guard.in_flight.remove(&job.key);
+                        }
+                    }
+                });
+        }
+        shared
+    })
 }
 
 impl LruInner {
@@ -98,7 +179,6 @@ impl ThumbCache {
                 max_bytes,
                 total_bytes: 0,
                 order: VecDeque::with_capacity(cap.min(256)),
-                pending: Default::default(),
                 failed: Default::default(),
                 evicted: Vec::new(),
                 dirty: false,
@@ -149,42 +229,42 @@ impl ThumbCache {
     }
 
     pub fn request(&self, page: &PageRef) -> Option<Arc<RenderImage>> {
-        static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
         let key = ThumbKey::from_page(page);
         if let Some(image) = self.get(&key) {
             return Some(image);
         }
-        {
-            let mut l = self.inner.lock().ok()?;
-            if l.pending.len() >= 32 || l.failed.contains(&key) || !l.pending.insert(key.clone()) {
+        if let Ok(l) = self.inner.lock() {
+            if l.failed.contains(&key) {
                 return None;
             }
         }
-        let cache = self.clone();
-        let page = page.clone();
-        POOL.get_or_init(|| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .build()
-                .expect("thumbnail pool")
-        })
-        .spawn(move || {
-            let decoded = std::panic::catch_unwind(|| resize_page_to_thumb_rgba(&page))
-                .ok()
-                .flatten();
-            let failed = decoded.is_none();
-            if let Some(rgba) = decoded {
-                let n = rgba.as_raw().len();
-                cache.insert_with_bytes(key.clone(), rgba_to_render_image(rgba), n);
+        let (lock, cvar) = &**thumb_work_queue();
+        if let Ok(mut q) = lock.lock() {
+            if q.in_flight.contains(&key) {
+                return None;
             }
-            if let Ok(mut l) = cache.inner.lock() {
-                l.pending.remove(&key);
-                if failed {
-                    l.failed.insert(key);
+            if q.queued.contains(&key) {
+                // Promote already-queued visible page to LIFO back so it decodes next.
+                if let Some(pos) = q.queue.iter().position(|j| j.key == key) {
+                    if let Some(job) = q.queue.remove(pos) {
+                        q.queue.push_back(job);
+                    }
                 }
-                l.dirty = true;
-            };
-        });
+                return None;
+            }
+            while q.queue.len() >= MAX_QUEUED_THUMBS {
+                if let Some(stale) = q.queue.pop_front() {
+                    q.queued.remove(&stale.key);
+                }
+            }
+            q.queued.insert(key.clone());
+            q.queue.push_back(ThumbJob {
+                cache: self.clone(),
+                key,
+                page: page.clone(),
+            });
+            cvar.notify_one();
+        }
         None
     }
 
