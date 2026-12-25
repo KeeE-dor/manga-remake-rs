@@ -255,6 +255,23 @@ def _protect_external_lineart(cover, active_plain_rooms, base_gray, top_gray):
     return np.zeros_like(shared)
 
 
+def _merge_overlapping_prior(cover, active_rooms_mask, prior):
+    # Complement RF-DETR with upstream CTD+UNet `prior` only where a prior
+    # component overlaps an already-confirmed non-bubble text region in `cover`.
+    non_bubble = cover & ~active_rooms_mask
+    prior_bin = (prior >= 128) & ~active_rooms_mask
+    if not non_bubble.any() or not prior_bin.any():
+        return cover
+    n_lbl, labels = cv2.connectedComponents(prior_bin.astype(np.uint8), connectivity=8)
+    hit = np.unique(labels[prior_bin & non_bubble])
+    hit = hit[hit > 0]
+    if hit.size == 0:
+        return cover
+    keep = np.zeros(n_lbl, dtype=bool)
+    keep[hit] = True
+    return cover | keep[labels]
+
+
 def compose(base, top, raw, translated, prior):
     h, w = base.shape[:2]
     r = max(2, min(9, round(min(h, w) / 430)))
@@ -264,9 +281,10 @@ def compose(base, top, raw, translated, prior):
     rim, rooms = _extract_bubble_rooms(bubbles, r)
     if rim is None:
         rim = np.zeros((h, w), bool)
-    cover, text, active_plain_rooms, _ = _collect_changed_regions(
+    cover, text, active_plain_rooms, active_rooms_mask = _collect_changed_regions(
         raw, translated, rooms, base_gray, top_gray, r
     )
+    cover = _merge_overlapping_prior(cover, active_rooms_mask, prior)
     protected_shared = _protect_external_lineart(
         cover, active_plain_rooms, base_gray, top_gray
     )
