@@ -116,10 +116,13 @@ impl AppState {
                     self.cached_similarity_matrix = Some(similarity_matrix);
                     let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                     self.reset_batch_history();
+                    self.cancel_background_pair_scoring();
                     self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
                     self.editor_queue_loading = false;
                     self.editor_saved_rows = saved_rows;
                     self.selected_candidate = None;
+                    self.selected_rows.clear();
+                    self.selection_anchor = None;
                     self.match_items = items;
                     self.match_stats = MatchStats::from_items(&self.match_items);
                     self.selected_row = if self.match_items.is_empty() {
@@ -162,6 +165,8 @@ impl AppState {
                     self.reset_batch_history();
                     self.editor_saved_rows = saved_rows;
                     self.selected_candidate = None;
+                    self.selected_rows.clear();
+                    self.selection_anchor = None;
                     self.match_items = items;
                     self.cached_similarity_matrix = None;
                     self.match_stats = MatchStats::from_items(&self.match_items);
@@ -182,6 +187,37 @@ impl AppState {
                         )
                     };
                     self.persist_match_state();
+                    self.start_background_pair_scoring();
+                }
+                WorkerEvent::PairScoresUpdated { seq, scores } => {
+                    if seq != self.score_seq {
+                        continue;
+                    }
+                    let mut applied = false;
+                    for (row_idx, raw_path, raw_region, match_path, match_region, score) in scores {
+                        if let Some(item) = self.match_items.get_mut(row_idx) {
+                            let raw_ok =
+                                item.raw_page.path == raw_path && item.raw_page.region == raw_region;
+                            let match_ok = item.match_page.as_ref().is_some_and(|mp| {
+                                mp.path == match_path && mp.region == match_region
+                            });
+                            if raw_ok && match_ok {
+                                item.similarity = Some(score);
+                                self.scoring_rows.remove(&row_idx);
+                                applied = true;
+                            }
+                        }
+                    }
+                    if applied {
+                        changed = true;
+                        self.persist_match_state();
+                    }
+                }
+                WorkerEvent::PairScoresFinished { seq } => {
+                    if seq == self.score_seq && !self.scoring_rows.is_empty() {
+                        self.scoring_rows.clear();
+                        changed = true;
+                    }
                 }
                 WorkerEvent::BatchProgress { job_id, progress } => {
                     if job_id != self.active_job_id {
@@ -391,6 +427,9 @@ impl AppState {
                     self.editor_queue_loading = false;
                     changed = true;
                     if self.match_items.is_empty() {
+                        self.cancel_background_pair_scoring();
+                        self.selected_rows.clear();
+                        self.selection_anchor = None;
                         if items.is_empty() {
                             self.excluded.clear();
                             self.editor_saved_rows.clear();
@@ -500,7 +539,10 @@ impl AppState {
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);
         self.selected_row = None;
+        self.selected_rows.clear();
+        self.selection_anchor = None;
         self.selected_candidate = None;
+        self.cancel_background_pair_scoring();
         self.reset_batch_history();
         self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
         self.editor_queue_loading = false;

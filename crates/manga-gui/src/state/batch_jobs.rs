@@ -168,6 +168,78 @@ impl AppState {
         self.spawn_batch_pages(indexed_pages, no_mask, false);
     }
 
+    pub fn run_batch_job_for_selected(&mut self, no_mask: bool) {
+        if self.run_state.is_running {
+            return;
+        }
+        if !self
+            .match_items
+            .iter()
+            .enumerate()
+            .any(|(idx, item)| self.selected_rows.contains(&idx) && self.included(item))
+        {
+            self.error_message = Some("选中的页面中没有可重嵌的已配对页面".to_string());
+            return;
+        }
+        if no_mask && matches!(self.effective_output(), OutputMode::DirectImage) {
+            let msg = "空白蒙版工程（no_mask）禁止直接导出普通图片（会导出纯底图），请改用原生 PSD 或分层包导出"
+                .to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
+        let mut active = self.config.clone();
+        active.matcher_model = MatcherModel::ResNet50;
+        if no_mask {
+            active.segment_model = SegmentModel::ResNetUNet;
+            active.enable_bubble_upscale = false;
+        }
+        let blockers = unavailable_capability_warnings_with_registry(&active, &self.capabilities);
+        if !blockers.is_empty() {
+            let msg = format!("已阻止批量导出：{}", blockers.join("；"));
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
+
+        let indexed_pages: Vec<(usize, PagePlan)> = self
+            .match_items
+            .iter()
+            .enumerate()
+            .filter_map(|(row_idx, item)| {
+                if !self.selected_rows.contains(&row_idx) || !self.included(item) {
+                    return None;
+                }
+                item.match_page.as_ref().map(|m| {
+                    (
+                        row_idx,
+                        PagePlan {
+                            raw: PageRecord::from_page_ref(
+                                &item.raw_page,
+                                "raw",
+                                item.raw_page.path.clone(),
+                                item.raw_page.content_fingerprint.clone(),
+                            ),
+                            matched: Some(PageRecord::from_page_ref(
+                                m,
+                                "cand",
+                                m.path.clone(),
+                                m.content_fingerprint.clone(),
+                            )),
+                            decision: item.decision.clone(),
+                            no_mask,
+                        },
+                    )
+                })
+            })
+            .collect();
+        if indexed_pages.is_empty() {
+            self.error_message = Some("选中的页面中没有可重嵌的已配对页面".to_string());
+            return;
+        }
+        self.spawn_batch_pages(indexed_pages, no_mask, false);
+    }
+
     fn spawn_batch_pages(
         &mut self,
         indexed_pages: Vec<(usize, PagePlan)>,

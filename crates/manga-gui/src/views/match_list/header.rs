@@ -317,6 +317,8 @@ pub(super) fn render_tools_bar(
         .count();
     let sort_label = if state.sort_anomalies {
         "异常优先"
+    } else if state.sort_locked {
+        "锁定优先"
     } else if state.sort_scores.is_some() {
         "相似度"
     } else {
@@ -329,6 +331,14 @@ pub(super) fn render_tools_bar(
     };
     let ent_sort_toggle = entity.clone();
     let ent_sort_dir = entity.clone();
+    let selected_count = state.selected_rows.len();
+    let batch_active = state.batch_lifecycle.is_active();
+    let ent_sel_lock = entity.clone();
+    let ent_sel_unlock = entity.clone();
+    let ent_sel_unpair = entity.clone();
+    let ent_sel_batch = entity.clone();
+    let ent_sel_excl = entity.clone();
+    let ent_sel_clear = entity.clone();
     let ent_large = entity;
 
     div()
@@ -396,6 +406,82 @@ pub(super) fn render_tools_bar(
                     });
                 }),
         )
+        .when(selected_count > 0, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .ml(px(8.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal.accent))
+                            .child(format!("已选 {selected_count}")),
+                    )
+                    .child(small_btn(pal, "锁定", move |_, cx| {
+                        ent_sel_lock.update(cx, |this, cx| {
+                            this.state.lock_selected_rows(true);
+                            cx.notify();
+                        });
+                    }))
+                    .child(small_btn(pal, "解锁", move |_, cx| {
+                        ent_sel_unlock.update(cx, |this, cx| {
+                            this.state.lock_selected_rows(false);
+                            cx.notify();
+                        });
+                    }))
+                    .child(small_btn(pal, "解除配对", move |_, cx| {
+                        ent_sel_unpair.update(cx, |this, cx| {
+                            this.state.clear_selected_matches();
+                            cx.notify();
+                        });
+                    }))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .when(!batch_active, |el| {
+                                el.bg(rgb(pal.accent))
+                                    .text_color(rgb(pal.accent_text))
+                                    .cursor_pointer()
+                            })
+                            .when(batch_active, |el| {
+                                el.bg(rgb(pal.bg_card))
+                                    .border_1()
+                                    .border_color(rgb(pal.border))
+                                    .text_color(rgb(pal.text_subtle))
+                                    .opacity(0.6)
+                            })
+                            .child("重嵌选中")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                if !batch_active {
+                                    ent_sel_batch.update(cx, |this, cx| {
+                                        this.state.run_batch_job_for_selected(false);
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    )
+                    .child(small_btn(pal, "排除", move |_, cx| {
+                        ent_sel_excl.update(cx, |this, cx| {
+                            this.state.exclude_selected_rows(true);
+                            cx.notify();
+                        });
+                    }))
+                    .child(small_btn(pal, "清空选择", move |_, cx| {
+                        ent_sel_clear.update(cx, |this, cx| {
+                            this.state.clear_row_selection();
+                            cx.notify();
+                        });
+                    })),
+            )
+        })
         .child(small_btn(
             pal,
             if state.large_pairs {
@@ -435,7 +521,7 @@ pub(super) fn render_table_header(pal: &ThemePalette) -> AnyElement {
         .text_xs()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(pal.text_subtle))
-        .child(div().w(px(48.0)).child("#"))
+        .child(div().w(px(64.0)).child("#"))
         .child(div().flex_1().flex().justify_center().child("底图"))
         .child(
             div()

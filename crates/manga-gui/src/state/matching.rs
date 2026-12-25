@@ -421,6 +421,26 @@ impl AppState {
         let top_dir = self.config.match_from_dir.clone();
         let recursive = self.config.match_from_son;
         let tx = self.event_tx.clone();
+        let locked_snapshot: Vec<(
+            PageRef,
+            Option<PageRef>,
+            Option<f32>,
+            MatchSource,
+            Option<MatchDecision>,
+        )> = self
+            .match_items
+            .iter()
+            .filter(|it| it.is_locked())
+            .map(|it| {
+                (
+                    it.raw_page.clone(),
+                    it.match_page.clone(),
+                    it.similarity,
+                    it.source,
+                    it.decision.clone(),
+                )
+            })
+            .collect();
 
         if let Err(err) = std::thread::Builder::new()
             .name("simple-match-worker".into())
@@ -450,7 +470,66 @@ impl AppState {
                     match_by_order(&raw_pages, &candidate_pages)
                 };
                 match matched {
-                    Ok(items) => {
+                    Ok(mut items) => {
+                        if !locked_snapshot.is_empty() {
+                            let locked_map: std::collections::HashMap<
+                                (PathBuf, CropRegion),
+                                &(
+                                    PageRef,
+                                    Option<PageRef>,
+                                    Option<f32>,
+                                    MatchSource,
+                                    Option<MatchDecision>,
+                                ),
+                            > = locked_snapshot
+                                .iter()
+                                .map(|entry| ((entry.0.path.clone(), entry.0.region), entry))
+                                .collect();
+                            let mut locked_cands: HashSet<(PathBuf, CropRegion)> = HashSet::new();
+                            let mut restored_rows = HashSet::new();
+                            for (idx, item) in items.iter_mut().enumerate() {
+                                if let Some((_, locked_match, sim, source, decision)) =
+                                    locked_map.get(&(item.raw_page.path.clone(), item.raw_page.region))
+                                {
+                                    let resolved_match = locked_match.as_ref().map(|mp| {
+                                        candidate_pages
+                                            .iter()
+                                            .find(|c| c.path == mp.path && c.region == mp.region)
+                                            .cloned()
+                                            .unwrap_or_else(|| mp.clone())
+                                    });
+                                    if let Some(ref mp) = resolved_match {
+                                        locked_cands.insert((mp.path.clone(), mp.region));
+                                    }
+                                    item.match_page = resolved_match;
+                                    item.similarity = *sim;
+                                    item.source = *source;
+                                    item.decision = decision.clone();
+                                    restored_rows.insert(idx);
+                                }
+                            }
+                            if !locked_cands.is_empty() {
+                                for (idx, item) in items.iter_mut().enumerate() {
+                                    if restored_rows.contains(&idx) {
+                                        continue;
+                                    }
+                                    if item.match_page.as_ref().is_some_and(|mp| {
+                                        locked_cands.contains(&(mp.path.clone(), mp.region))
+                                    }) {
+                                        item.match_page = None;
+                                        item.similarity = None;
+                                        item.decision = Some(MatchDecision::auto(
+                                            page_id_from_ref(&item.raw_page),
+                                            None,
+                                            None,
+                                            Vec::new(),
+                                            MatchStatus::Unmatched,
+                                            Some("候选页已被锁定行占用".to_string()),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                         let saved_rows: HashSet<usize> = items
                             .iter()
                             .enumerate()
@@ -797,6 +876,342 @@ impl AppState {
         self.persist_match_state();
     }
 
+    pub fn toggle_lock_row(&mut self, row_idx: usize) {
+        let Some(item) = self.match_items.get(row_idx) else {
+            return;
+        };
+        if item.match_page.is_none() && !item.is_locked() {
+            return;
+        }
+        let target_locked = !item.is_locked();
+        self.set_rows_locked(&[row_idx], target_locked);
+    }
+
+    pub fn set_rows_locked(&mut self, rows: &[usize], locked: bool) {
+        if self.run_state.is_running || rows.is_empty() {
+            return;
+        }
+        let mut updated = 0usize;
+        for &row_idx in rows {
+            let Some(item) = self.match_items.get_mut(row_idx) else {
+                continue;
+            };
+            if locked {
+                if item.match_page.is_none() {
+                    continue;
+                }
+                let raw_id = page_id_from_ref(&item.raw_page);
+                let cand_id = item.match_page.as_ref().map(page_id_from_ref);
+                if let Some(ref mut d) = item.decision {
+                    d.locked = true;
+                } else {
+                    let mut d = MatchDecision::auto(
+                        raw_id,
+                        cand_id,
+                        item.similarity,
+                        Vec::new(),
+                        MatchStatus::Confirmed,
+                        Some("已锁定".to_string()),
+                    );
+                    d.source = item.source;
+                    d.locked = true;
+                    item.decision = Some(d);
+                }
+                updated += 1;
+            } else {
+                if let Some(ref mut d) = item.decision {
+                    d.locked = false;
+                }
+                if item.source == MatchSource::Manual {
+                    item.source = MatchSource::Auto;
+                }
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            self.match_stats = MatchStats::from_items(&self.match_items);
+            self.status_message = if locked {
+                format!("已锁定 {updated} 项配对")
+            } else {
+                format!("已解锁 {updated} 项配对")
+            };
+            self.persist_match_state();
+        }
+    }
+
+    pub fn handle_row_click(
+        &mut self,
+        row_idx: usize,
+        ctrl: bool,
+        shift: bool,
+        visible_order: &[usize],
+    ) {
+        if row_idx >= self.match_items.len() {
+            return;
+        }
+        if shift {
+            if let Some(anchor) = self.selection_anchor {
+                if !ctrl {
+                    self.selected_rows.clear();
+                }
+                if let (Some(pos_a), Some(pos_b)) = (
+                    visible_order.iter().position(|&i| i == anchor),
+                    visible_order.iter().position(|&i| i == row_idx),
+                ) {
+                    let (start, end) = if pos_a <= pos_b {
+                        (pos_a, pos_b)
+                    } else {
+                        (pos_b, pos_a)
+                    };
+                    for &idx in &visible_order[start..=end] {
+                        self.selected_rows.insert(idx);
+                    }
+                } else {
+                    self.selected_rows.insert(row_idx);
+                }
+                if self.selected_row != Some(row_idx) {
+                    self.selected_candidate = None;
+                }
+                self.selected_row = Some(row_idx);
+                return;
+            }
+        }
+        if ctrl {
+            if !self.selected_rows.remove(&row_idx) {
+                self.selected_rows.insert(row_idx);
+            }
+        } else {
+            self.selected_rows.clear();
+            self.selected_rows.insert(row_idx);
+        }
+        self.selection_anchor = Some(row_idx);
+        if self.selected_row != Some(row_idx) {
+            self.selected_candidate = None;
+        }
+        self.selected_row = Some(row_idx);
+    }
+
+    pub fn toggle_row_checkbox(&mut self, row_idx: usize) {
+        if row_idx >= self.match_items.len() {
+            return;
+        }
+        if !self.selected_rows.remove(&row_idx) {
+            self.selected_rows.insert(row_idx);
+        }
+        self.selection_anchor = Some(row_idx);
+        if self.selected_row != Some(row_idx) {
+            self.selected_candidate = None;
+        }
+        self.selected_row = Some(row_idx);
+    }
+
+    pub fn clear_row_selection(&mut self) {
+        self.selected_rows.clear();
+        self.selection_anchor = None;
+    }
+
+    pub fn lock_selected_rows(&mut self, locked: bool) {
+        let rows: Vec<usize> = self.selected_rows.iter().copied().collect();
+        self.set_rows_locked(&rows, locked);
+    }
+
+    pub fn exclude_selected_rows(&mut self, excluded: bool) {
+        if self.run_state.is_running || self.selected_rows.is_empty() {
+            return;
+        }
+        let rows: Vec<usize> = self.selected_rows.iter().copied().collect();
+        let mut count = 0usize;
+        for row_idx in rows {
+            let Some(item) = self.match_items.get(row_idx) else {
+                continue;
+            };
+            let pid = page_id_from_ref(&item.raw_page);
+            if excluded {
+                self.excluded.insert(pid);
+            } else {
+                self.excluded.remove(&pid);
+            }
+            count += 1;
+        }
+        if count > 0 {
+            self.reset_batch_history();
+            self.status_message = if excluded {
+                format!("已排除 {count} 项配对")
+            } else {
+                format!("已恢复 {count} 项配对")
+            };
+            self.persist_match_state();
+        }
+    }
+
+    pub fn clear_selected_matches(&mut self) {
+        if self.run_state.is_running || self.selected_rows.is_empty() {
+            return;
+        }
+        let mut rows: Vec<usize> = self.selected_rows.iter().copied().collect();
+        rows.sort_unstable();
+        let mut count = 0usize;
+        for row_idx in rows {
+            if let Some(item) = self.match_items.get_mut(row_idx) {
+                if item.match_page.is_some() {
+                    item.match_page = None;
+                    item.similarity = None;
+                    item.source = MatchSource::Auto;
+                    item.decision = None;
+                    self.scoring_rows.remove(&row_idx);
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 {
+            self.reset_batch_history();
+            self.match_stats = MatchStats::from_items(&self.match_items);
+            self.status_message = format!("已批量解除 {count} 页配对");
+            self.persist_match_state();
+        }
+    }
+
+    pub fn cancel_background_pair_scoring(&mut self) {
+        self.score_cancel.store(true, Ordering::Relaxed);
+        self.score_seq = self.score_seq.wrapping_add(1);
+        self.scoring_rows.clear();
+    }
+
+    pub fn start_background_pair_scoring(&mut self) {
+        self.score_cancel.store(true, Ordering::Relaxed);
+        self.score_seq = self.score_seq.wrapping_add(1);
+        let seq = self.score_seq;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.score_cancel = cancel.clone();
+
+        let pairs: Vec<(usize, PageRef, PageRef)> = self
+            .match_items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                if item.similarity.is_none() {
+                    item.match_page
+                        .as_ref()
+                        .map(|mp| (idx, item.raw_page.clone(), mp.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if pairs.is_empty() {
+            self.scoring_rows.clear();
+            return;
+        }
+        self.scoring_rows = pairs.iter().map(|(idx, _, _)| *idx).collect();
+
+        let tx = self.event_tx.clone();
+        let session_manager = Arc::clone(&self.session_manager);
+        let capabilities = self.capabilities.clone();
+        let matcher_model = self.config.matcher_model;
+        let use_gpu = self.config.use_gpu_directml;
+
+        if std::thread::Builder::new()
+            .name("pair-score-worker".into())
+            .spawn(move || {
+                let finish = || {
+                    let _ = tx.send(WorkerEvent::PairScoresFinished { seq });
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    finish();
+                    return;
+                }
+                let matcher_id = match matcher_model {
+                    MatcherModel::ResNet50 => ids::MATCHER_RESNET50,
+                    MatcherModel::Dinov2 => ids::MATCHER_DINOV2,
+                };
+                let managed = match capabilities.load_matcher_session(
+                    &session_manager,
+                    matcher_id,
+                    None,
+                    use_gpu,
+                ) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        finish();
+                        return;
+                    }
+                };
+
+                let mut unique_pages: Vec<PageRef> = Vec::new();
+                let mut page_to_idx: std::collections::HashMap<(PathBuf, CropRegion), usize> =
+                    std::collections::HashMap::new();
+                for (_, raw_p, match_p) in &pairs {
+                    for p in [raw_p, match_p] {
+                        let key = (p.path.clone(), p.region);
+                        page_to_idx.entry(key).or_insert_with(|| {
+                            let idx = unique_pages.len();
+                            unique_pages.push(p.clone());
+                            idx
+                        });
+                    }
+                }
+
+                if cancel.load(Ordering::Relaxed) {
+                    finish();
+                    return;
+                }
+
+                let ctx = RunContext::with_cancel(cancel.clone());
+                let mut extractor =
+                    ResNet50FeatureExtractor::new(managed).with_stage_label("pair_score");
+                let embeddings = match extractor.extract(&unique_pages, &ctx) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        finish();
+                        return;
+                    }
+                };
+
+                let mut chunk = Vec::with_capacity(16);
+                for (row_idx, raw_p, match_p) in pairs {
+                    if cancel.load(Ordering::Relaxed) {
+                        finish();
+                        return;
+                    }
+                    let Some(&ri) = page_to_idx.get(&(raw_p.path.clone(), raw_p.region)) else {
+                        continue;
+                    };
+                    let Some(&ci) = page_to_idx.get(&(match_p.path.clone(), match_p.region)) else {
+                        continue;
+                    };
+                    let (Some(er), Some(ec)) = (embeddings.get(ri), embeddings.get(ci)) else {
+                        continue;
+                    };
+                    let sim = cosine_similarity(&er.vector, &ec.vector);
+                    if let Some(score) = sim {
+                        chunk.push((
+                            row_idx,
+                            raw_p.path,
+                            raw_p.region,
+                            match_p.path,
+                            match_p.region,
+                            score,
+                        ));
+                        if chunk.len() >= 16 {
+                            let _ = tx.send(WorkerEvent::PairScoresUpdated {
+                                seq,
+                                scores: std::mem::take(&mut chunk),
+                            });
+                        }
+                    }
+                }
+                if !chunk.is_empty() && !cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(WorkerEvent::PairScoresUpdated { seq, scores: chunk });
+                }
+                finish();
+            })
+            .is_err()
+        {
+            self.scoring_rows.clear();
+        }
+    }
+
     pub fn persist_match_state(&self) {
         if self.match_items.is_empty() || !self.config.match_to_dir.is_dir() {
             return;
@@ -814,6 +1229,7 @@ impl AppState {
                 matched_region: item.match_page.as_ref().map(|m| m.region),
                 similarity: item.similarity,
                 source: item.source,
+                locked: item.is_locked(),
             })
             .collect();
         let excluded = self
@@ -863,4 +1279,29 @@ fn populate_missing_similarities(
             item.similarity = Some(score);
         }
     }
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f32> {
+    if a.is_empty() || a.len() != b.len() {
+        return None;
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = x as f64;
+        let yf = y as f64;
+        if !xf.is_finite() || !yf.is_finite() {
+            return None;
+        }
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if !denom.is_finite() || denom <= 1e-12 {
+        return None;
+    }
+    let val = (dot / denom).clamp(-1.0, 1.0) as f32;
+    val.is_finite().then_some(val)
 }

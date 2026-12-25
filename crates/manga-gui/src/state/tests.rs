@@ -608,6 +608,7 @@
             match_filter: MatchFilter::All,
             sort_scores: None,
             sort_anomalies: false,
+            sort_locked: false,
             sort_desc: false,
             sort_menu_open: false,
             editor_sort_anomalies: false,
@@ -616,7 +617,12 @@
             large_pairs: false,
             excluded: Default::default(),
             selected_row: None,
+            selected_rows: HashSet::new(),
+            selection_anchor: None,
             selected_candidate: None,
+            scoring_rows: HashSet::new(),
+            score_seq: 0,
+            score_cancel: Arc::new(AtomicBool::new(false)),
             drawer_open: false,
             folder_pending: false,
             run_state: RunState::default(),
@@ -1587,4 +1593,182 @@
         assert_eq!(st.selected_row, Some(0));
         assert!(st.preview.is_none());
         assert!(!st.preview_loading);
+    }
+
+    #[test]
+    fn test_toggle_lock_row_and_persisted_locked_flag() {
+        let mut st = make_test_state();
+        let tmp = std::env::temp_dir().join(format!(
+            "lock-persist-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        st.config.match_to_dir = tmp.clone();
+        st.config.match_from_dir = tmp.clone();
+
+        let make_page = |root: &str, name: &str| PageRef {
+            path: tmp.join(format!("{root}_{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        st.match_items.push(MatchItem {
+            raw_page: make_page("raw", "01"),
+            match_page: Some(make_page("cand", "01")),
+            source: MatchSource::Auto,
+            similarity: Some(0.88),
+            decision: None,
+        });
+
+        assert!(!st.match_items[0].is_locked());
+        st.toggle_lock_row(0);
+        assert!(st.match_items[0].is_locked());
+        assert_eq!(st.match_items[0].similarity, Some(0.88));
+
+        let loaded = load_match_state(&tmp).unwrap().expect("persisted match state");
+        assert!(loaded.items[0].locked);
+
+        st.toggle_lock_row(0);
+        assert!(!st.match_items[0].is_locked());
+        let loaded2 = load_match_state(&tmp).unwrap().expect("persisted match state");
+        assert!(!loaded2.items[0].locked);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_sort_locked_orders_locked_rows_first_and_reverses() {
+        let mut st = make_test_state();
+        let make_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        for i in 0..4 {
+            st.match_items.push(MatchItem {
+                raw_page: make_page("raw", &format!("{i:02}")),
+                match_page: Some(make_page("cand", &format!("{i:02}"))),
+                source: MatchSource::Auto,
+                similarity: Some(0.9),
+                decision: None,
+            });
+        }
+        st.toggle_lock_row(1);
+        st.toggle_lock_row(3);
+        st.sort_locked = true;
+        st.sort_desc = false;
+        assert_eq!(crate::views::match_list::visible_pairs(&st), vec![1, 3, 0, 2]);
+        st.sort_desc = true;
+        assert_eq!(crate::views::match_list::visible_pairs(&st), vec![2, 0, 3, 1]);
+    }
+
+    #[test]
+    fn test_multi_select_click_ctrl_shift_and_checkbox() {
+        let mut st = make_test_state();
+        let make_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        for i in 0..5 {
+            st.match_items.push(MatchItem {
+                raw_page: make_page("raw", &format!("{i:02}")),
+                match_page: Some(make_page("cand", &format!("{i:02}"))),
+                source: MatchSource::Auto,
+                similarity: Some(0.9),
+                decision: None,
+            });
+        }
+        let order = vec![0, 2, 4, 1, 3];
+
+        // Plain click selects single row and sets anchor
+        st.handle_row_click(2, false, false, &order);
+        assert_eq!(st.selected_rows, HashSet::from([2]));
+        assert_eq!(st.selection_anchor, Some(2));
+
+        // Shift+click selects contiguous range along visible_order
+        st.handle_row_click(1, false, true, &order);
+        assert_eq!(st.selected_rows, HashSet::from([2, 4, 1]));
+
+        // Ctrl+click toggles single row without clearing others
+        st.handle_row_click(3, true, false, &order);
+        assert_eq!(st.selected_rows, HashSet::from([2, 4, 1, 3]));
+        st.handle_row_click(4, true, false, &order);
+        assert_eq!(st.selected_rows, HashSet::from([2, 1, 3]));
+
+        // Checkbox toggle adds/removes
+        st.toggle_row_checkbox(0);
+        assert!(st.selected_rows.contains(&0));
+        st.toggle_row_checkbox(0);
+        assert!(!st.selected_rows.contains(&0));
+
+        // Clear selection
+        st.clear_row_selection();
+        assert!(st.selected_rows.is_empty());
+        assert_eq!(st.selection_anchor, None);
+    }
+
+    #[test]
+    fn clear_selected_matches_unpairs_only_selected_rows() {
+        let mut st = make_test_state();
+        let make_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        st.match_items.clear();
+        for i in 0..4 {
+            let raw = make_page("raw", &format!("r{i}"));
+            let matched = make_page("cand", &format!("c{i}"));
+            st.match_items.push(MatchItem {
+                raw_page: raw.clone(),
+                match_page: Some(matched.clone()),
+                source: MatchSource::Manual,
+                similarity: Some(0.9),
+                decision: Some(MatchDecision::manual(
+                    page_id_from_ref(&raw),
+                    Some(page_id_from_ref(&matched)),
+                    MatchStatus::NeedsReview,
+                    None,
+                )),
+            });
+            st.scoring_rows.insert(i);
+        }
+        st.match_stats = MatchStats::from_items(&st.match_items);
+        st.selected_rows = HashSet::from([1, 3]);
+
+        st.clear_selected_matches();
+
+        for i in [1, 3] {
+            let item = &st.match_items[i];
+            assert!(item.match_page.is_none());
+            assert!(item.similarity.is_none());
+            assert_eq!(item.source, MatchSource::Auto);
+            assert!(item.decision.is_none());
+            assert!(!st.scoring_rows.contains(&i));
+        }
+        for i in [0, 2] {
+            let item = &st.match_items[i];
+            assert!(item.match_page.is_some());
+            assert_eq!(item.similarity, Some(0.9));
+            assert_eq!(item.source, MatchSource::Manual);
+            assert!(item.decision.is_some());
+            assert!(st.scoring_rows.contains(&i));
+        }
+        assert_eq!(st.status_message, "已批量解除 2 页配对");
     }

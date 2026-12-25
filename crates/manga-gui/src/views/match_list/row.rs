@@ -22,7 +22,8 @@ pub(super) fn render_match_row(
     let paired = item.match_page.is_some();
     let kept = item.is_locked() && paired && !excluded;
 
-    let selected = state.selected_row == Some(idx);
+    let is_multi_selected = state.selected_rows.contains(&idx);
+    let selected = state.selected_row == Some(idx) || is_multi_selected;
     let raw_thumb = thumb_cache.request(&item.raw_page);
     let top_thumb = item.match_page.as_ref().and_then(|m| thumb_cache.request(m));
 
@@ -61,12 +62,16 @@ pub(super) fn render_match_row(
         .map(|v| format!("{:.1}%", v * 100.0))
         .unwrap_or_else(|| {
             if paired {
-                "无评分".into()
+                if state.scoring_rows.contains(&idx) {
+                    "计算中...".into()
+                } else {
+                    "无评分".into()
+                }
             } else {
                 "未匹配".into()
             }
         });
-    let label = if excluded {
+    let _label = if excluded {
         "已排除"
     } else if row_failure.is_some() {
         "处理失败"
@@ -116,6 +121,8 @@ pub(super) fn render_match_row(
     let ent_prev = entity.clone();
     let ent_ovr = entity.clone();
     let ent_clr = entity.clone();
+    let ent_chk = entity.clone();
+    let ent_lock = entity.clone();
     let ent_clear = entity;
 
     Some(
@@ -124,7 +131,11 @@ pub(super) fn render_match_row(
             .w_full()
             .px(px(12.0))
             .border_b_1()
-            .border_color(rgb(pal.border_row))
+            .border_color(if is_multi_selected {
+                rgb(pal.accent)
+            } else {
+                rgb(pal.border_row)
+            })
             .bg(if selected {
                 rgb(pal.bg_hover)
             } else {
@@ -134,18 +145,57 @@ pub(super) fn render_match_row(
             .flex_row()
             .items_center()
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+            .on_mouse_down(MouseButton::Left, move |ev, _win, cx| {
+                let ctrl = ev.modifiers.control || ev.modifiers.platform;
+                let shift = ev.modifiers.shift;
                 ent_sel.update(cx, |this, cx| {
                     if this.state.selected_row != Some(idx) {
                         this.state.selected_candidate = None;
                     }
-                    this.state.selected_row = Some(idx);
+                    let visible_order = crate::views::match_list::visible_pairs(&this.state);
+                    this.state.handle_row_click(idx, ctrl, shift, &visible_order);
                     cx.notify();
                 });
             })
             .child(
                 div()
-                    .w(px(48.0))
+                    .w(px(64.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex_shrink_0()
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(rgb(if is_multi_selected {
+                                pal.accent
+                            } else {
+                                pal.border
+                            }))
+                            .bg(if is_multi_selected {
+                                rgb(pal.accent)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(pal.accent_text))
+                            .cursor_pointer()
+                            .when(is_multi_selected, |el| el.child("✓"))
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                cx.stop_propagation();
+                                ent_chk.update(cx, |this, cx| {
+                                    this.state.toggle_row_checkbox(idx);
+                                    cx.notify();
+                                });
+                            }),
+                    )
                     .text_xs()
                     .font_family(crate::ui::theme::MONO_FONT)
                     .text_color(rgb(pal.text_subtle))
@@ -225,7 +275,15 @@ pub(super) fn render_match_row(
                             } else {
                                 pal.text_subtle
                             }))
-                            .child(label),
+                            .child(if excluded {
+                                "已排除"
+                            } else if row_failure.is_some() {
+                                "处理失败"
+                            } else if kept {
+                                "已锁定"
+                            } else {
+                                ""
+                            }),
                     ),
             )
             .child(
@@ -290,7 +348,17 @@ pub(super) fn render_match_row(
                         },
                     ))
                     .when(paired, |el| {
-                        el.child(small_btn(pal, "解除配对", move |_win, cx| {
+                        el.child(small_btn(
+                            pal,
+                            if item.is_locked() { "解锁" } else { "锁定" },
+                            move |_win, cx| {
+                                ent_lock.update(cx, |this, cx| {
+                                    this.state.toggle_lock_row(idx);
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(small_btn(pal, "解除配对", move |_win, cx| {
                             ent_clear.update(cx, |this, cx| {
                                 this.state.clear_match_row(idx);
                                 cx.notify();
@@ -351,6 +419,7 @@ pub(super) fn small_btn(
         .text_color(rgb(pal.text_main))
         .child(label)
         .on_mouse_down(MouseButton::Left, move |_ev, win, cx| {
+            cx.stop_propagation();
             on_click(win, cx);
         })
 }

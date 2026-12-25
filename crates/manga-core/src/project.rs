@@ -18,6 +18,8 @@ pub struct PersistedMatchEntry {
     pub matched_region: Option<CropRegion>,
     pub similarity: Option<f32>,
     pub source: crate::domain::types::MatchSource,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -760,6 +762,7 @@ mod tests {
                     matched_region: Some(CropRegion::RightHalf),
                     similarity: Some(0.9375),
                     source: crate::domain::types::MatchSource::Manual,
+                    locked: true,
                 },
                 PersistedMatchEntry {
                     raw_relative_path: PathBuf::from("ch1/002.png"),
@@ -768,6 +771,7 @@ mod tests {
                     matched_region: None,
                     similarity: None,
                     source: crate::domain::types::MatchSource::Auto,
+                    locked: false,
                 },
             ],
             excluded: vec![PersistedExcludedKey {

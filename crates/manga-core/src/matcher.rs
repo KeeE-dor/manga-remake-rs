@@ -1025,11 +1025,14 @@ pub fn match_by_name(
                 MatchStatus::Confirmed,
                 Some("按文件名匹配（忽略后缀）".to_string()),
             );
+            let mut decision = decision;
+            decision.source = MatchSource::Auto;
+            decision.locked = false;
             items.push(MatchItem {
                 raw_page: raw_page.clone(),
                 match_page: Some(cand),
                 similarity: None,
-                source: MatchSource::Manual,
+                source: MatchSource::Auto,
                 decision: Some(decision),
             });
         } else {
@@ -1039,11 +1042,14 @@ pub fn match_by_name(
                 MatchStatus::Unmatched,
                 Some("未找到同名上层图".to_string()),
             );
+            let mut decision = decision;
+            decision.source = MatchSource::Auto;
+            decision.locked = false;
             items.push(MatchItem {
                 raw_page: raw_page.clone(),
                 match_page: None,
                 similarity: None,
-                source: MatchSource::Manual,
+                source: MatchSource::Auto,
                 decision: Some(decision),
             });
         }

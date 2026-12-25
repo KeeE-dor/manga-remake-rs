@@ -52,6 +52,17 @@ pub(crate) fn visible_pairs(state: &AppState) -> Vec<usize> {
                 ord
             }
         });
+    } else if state.sort_locked {
+        indices.sort_by(|&a, &b| {
+            let lock_a = state.match_items[a].is_locked();
+            let lock_b = state.match_items[b].is_locked();
+            let ord = lock_b.cmp(&lock_a).then_with(|| a.cmp(&b));
+            if state.sort_desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
     } else if let Some(desc) = state.sort_scores {
         indices.sort_by(|&a, &b| {
             match (
@@ -104,8 +115,9 @@ pub fn render_match_list(
         let ent_list = entity.clone();
         let colors = pal.clone();
         let id = format!(
-            "pairs-{}-{:?}-{}-{:?}-{}",
+            "pairs-{}-{}-{:?}-{}-{:?}-{}",
             state.sort_anomalies,
+            state.sort_locked,
             state.sort_scores,
             state.sort_desc,
             state.match_filter,
@@ -288,9 +300,16 @@ fn render_sort_dropdown(
     if !state.sort_menu_open {
         return None;
     }
-    let sort_options: [(&str, u8); 3] = [("按页数", 0), ("异常优先", 1), ("相似度", 2)];
+    let sort_options: [(&str, u8); 4] = [
+        ("按页数", 0),
+        ("异常优先", 1),
+        ("相似度", 2),
+        ("锁定优先", 3),
+    ];
     let active_mode: u8 = if state.sort_anomalies {
         1
+    } else if state.sort_locked {
+        3
     } else if state.sort_scores.is_some() {
         2
     } else {
@@ -335,14 +354,22 @@ fn render_sort_dropdown(
                             match mode {
                                 0 => {
                                     this.state.sort_anomalies = false;
+                                    this.state.sort_locked = false;
                                     this.state.sort_scores = None;
                                 }
                                 1 => {
                                     this.state.sort_anomalies = true;
+                                    this.state.sort_locked = false;
+                                    this.state.sort_scores = None;
+                                }
+                                3 => {
+                                    this.state.sort_anomalies = false;
+                                    this.state.sort_locked = true;
                                     this.state.sort_scores = None;
                                 }
                                 _ => {
                                     this.state.sort_anomalies = false;
+                                    this.state.sort_locked = false;
                                     this.state.sort_scores = Some(this.state.sort_desc);
                                 }
                             }

@@ -915,12 +915,35 @@ impl AppState {
                                     } else {
                                         entry.similarity
                                     };
+                                    let is_locked =
+                                        entry.locked || entry.source == MatchSource::Manual;
+                                    let decision = if is_locked {
+                                        let raw_id = page_id_from_ref(rp);
+                                        let cand_id = match_page.as_ref().map(page_id_from_ref);
+                                        let mut d = MatchDecision::auto(
+                                            raw_id,
+                                            cand_id,
+                                            similarity,
+                                            Vec::new(),
+                                            if match_page.is_some() {
+                                                MatchStatus::Confirmed
+                                            } else {
+                                                MatchStatus::Unmatched
+                                            },
+                                            Some("已锁定".to_string()),
+                                        );
+                                        d.source = entry.source;
+                                        d.locked = true;
+                                        Some(d)
+                                    } else {
+                                        None
+                                    };
                                     MatchItem {
                                         raw_page: rp.clone(),
                                         match_page,
                                         source: entry.source,
                                         similarity,
-                                        decision: None,
+                                        decision,
                                     }
                                 } else {
                                     MatchItem {
