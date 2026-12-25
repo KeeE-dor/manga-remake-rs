@@ -663,7 +663,7 @@
             editor_pan: (0.0, 0.0),
             editor_panning: false,
             editor_pan_last: None,
-            editor_hover_img_pos: None,
+            editor_hover_window_pos: None,
             brush_slider_dragging: false,
             hardness_slider_dragging: false,
             editor_auto_save_on_switch: true,

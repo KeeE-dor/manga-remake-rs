@@ -3,8 +3,9 @@ use crate::editor::BrushStrokeMode;
 use crate::state::{AppState, PreviewData};
 use crate::ui::theme::ThemePalette;
 use gpui::{
-    canvas, div, img, prelude::*, px, rgb, AnyElement, Bounds, CursorStyle, Entity, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollWheelEvent,
+    canvas, div, img, point, prelude::*, px, rgb, size, AnyElement, BorderStyle, Bounds, Corners,
+    CursorStyle, Edges, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels,
+    ScrollDelta, ScrollWheelEvent,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -71,7 +72,8 @@ pub(super) fn render_editor_canvas(
     let img_w = preview.width;
     let img_h = preview.height;
     let brush_r_screen = ((state.editor_brush_radius as f32) * scale).max(3.0);
-    let hover_img_pos = state.editor_hover_img_pos;
+    let hover_window_pos = state.editor_hover_window_pos;
+    let is_panning = state.editor_panning;
     let active_brush = editor.and_then(|e| e.active_brush);
 
     // Build seamless full-image GPU editable canvas (zero tile seams or tearing during strokes).
@@ -82,11 +84,11 @@ pub(super) fn render_editor_canvas(
         let bounds_move = canvas_bounds.clone();
         let ent_l = entity.clone();
         let ent_r = entity.clone();
-        let ent_mid_down = entity.clone();
-        let ent_mid_up = entity.clone();
         let ent_m = entity.clone();
         let ent_ul = entity.clone();
+        let ent_ul_out = entity.clone();
         let ent_ur = entity.clone();
+        let ent_ur_out = entity.clone();
 
         let mut stage = div()
             .relative()
@@ -97,7 +99,11 @@ pub(super) fn render_editor_canvas(
             .flex_shrink_0()
             .overflow_hidden()
             .bg(rgb(pal.bg_panel))
-            .cursor(CursorStyle::None);
+            .cursor(if is_panning {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::None
+            });
 
         if state.compare_raw_only {
             if let Some(ri) = raw_ri.clone() {
@@ -130,42 +136,57 @@ pub(super) fn render_editor_canvas(
                 .border_color(rgb(pal.border)),
         );
 
-        // Photoshop-style circular brush cursor ring (outer black + inner white high-contrast ring)
-        if let Some((hx, hy)) = hover_img_pos {
-            let cx_px = hx * scale;
-            let cy_px = hy * scale;
-            let inner_color = match active_brush {
-                Some(BrushStrokeMode::RevealTop) => 0x4ade80,   // bright green while painting overlay
-                Some(BrushStrokeMode::RestoreBase) => 0xf87171, // bright red while restoring raw
-                None => 0xffffff,
-            };
-            stage = stage.child(
-                div()
-                    .absolute()
-                    .left(px(cx_px - brush_r_screen))
-                    .top(px(cy_px - brush_r_screen))
-                    .w(px(brush_r_screen * 2.0))
-                    .h(px(brush_r_screen * 2.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(0x000000))
-                    .child(
-                        div()
-                            .size_full()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(inner_color)),
-                    ),
-            );
-        }
+        let inner_color = match active_brush {
+            Some(BrushStrokeMode::RevealTop) => 0x4ade80,   // bright green while painting overlay
+            Some(BrushStrokeMode::RestoreBase) => 0xf87171, // bright red while restoring raw
+            None => 0xffffff,
+        };
 
         stage
             .child(
+                // Prepaint records fresh stage bounds; paint draws the Photoshop-style circular
+                // brush cursor at the exact physical window mouse position (completely independent
+                // of image zoom/pan so the cursor never sticks to the image when zooming).
                 canvas(
                     move |bounds, _win, _cx| {
                         bounds_for_prepaint.set(bounds);
                     },
-                    |_bounds, _state, _win, _cx| {},
+                    move |bounds, _state, win, _cx| {
+                        if is_panning {
+                            return;
+                        }
+                        let Some((wx, wy)) = hover_window_pos else {
+                            return;
+                        };
+                        let pt = point(px(wx), px(wy));
+                        if !bounds.contains(&pt) {
+                            return;
+                        }
+                        let r = brush_r_screen;
+                        win.paint_quad(PaintQuad {
+                            bounds: Bounds {
+                                origin: point(px(wx - r), px(wy - r)),
+                                size: size(px(r * 2.0), px(r * 2.0)),
+                            },
+                            corner_radii: Corners::all(px(r)),
+                            background: gpui::transparent_black().into(),
+                            border_widths: Edges::all(px(1.0)),
+                            border_color: rgb(0x000000).into(),
+                            border_style: BorderStyle::Solid,
+                        });
+                        let ir = (r - 1.0).max(1.0);
+                        win.paint_quad(PaintQuad {
+                            bounds: Bounds {
+                                origin: point(px(wx - ir), px(wy - ir)),
+                                size: size(px(ir * 2.0), px(ir * 2.0)),
+                            },
+                            corner_radii: Corners::all(px(ir)),
+                            background: gpui::transparent_black().into(),
+                            border_widths: Edges::all(px(1.0)),
+                            border_color: rgb(inner_color).into(),
+                            border_style: BorderStyle::Solid,
+                        });
+                    },
                 )
                 .absolute()
                 .inset_0(),
@@ -175,7 +196,8 @@ pub(super) fn render_editor_canvas(
                     map_window_to_image(ev.position, bounds_down_l.get(), img_w, img_h)
                 {
                     let _ = ent_l.update(cx, |this, cx| {
-                        this.state.editor_hover_img_pos = Some((ix, iy));
+                        this.state.editor_hover_window_pos =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                         if !this.state.compare_raw_only {
                             let mode = this.state.editor_brush_mode;
                             let (_, dropped) = this.state.editor_begin_stroke(mode, ix, iy);
@@ -192,7 +214,8 @@ pub(super) fn render_editor_canvas(
                     map_window_to_image(ev.position, bounds_down_r.get(), img_w, img_h)
                 {
                     let _ = ent_r.update(cx, |this, cx| {
-                        this.state.editor_hover_img_pos = Some((ix, iy));
+                        this.state.editor_hover_window_pos =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                         if !this.state.compare_raw_only {
                             let mode = this.state.editor_brush_mode.opposite();
                             let (_, dropped) = this.state.editor_begin_stroke(mode, ix, iy);
@@ -204,40 +227,31 @@ pub(super) fn render_editor_canvas(
                     });
                 }
             })
-            .on_mouse_down(MouseButton::Middle, move |ev: &MouseDownEvent, _win, cx| {
-                let _ = ent_mid_down.update(cx, |this, cx| {
-                    this.state.editor_panning = true;
-                    this.state.editor_pan_last =
-                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                    cx.notify();
-                });
-            })
-            .on_mouse_up(MouseButton::Middle, move |_ev, _win, cx| {
-                let _ = ent_mid_up.update(cx, |this, cx| {
-                    this.state.editor_panning = false;
-                    this.state.editor_pan_last = None;
-                    cx.notify();
-                });
-            })
             .on_mouse_move(move |ev: &MouseMoveEvent, win, cx| {
                 let b = bounds_move.get();
                 let pos = map_window_to_image(ev.position, b, img_w, img_h);
                 let _ = ent_m.update(cx, |this, cx| {
                     if this.state.editor_panning {
-                        let cur = (f32::from(ev.position.x), f32::from(ev.position.y));
-                        if let Some((lx, ly)) = this.state.editor_pan_last {
-                            this.state.editor_pan.0 += cur.0 - lx;
-                            this.state.editor_pan.1 += cur.1 - ly;
+                        if ev.pressed_button != Some(MouseButton::Middle) {
+                            this.state.editor_panning = false;
+                            this.state.editor_pan_last = None;
+                            cx.notify();
                         }
-                        this.state.editor_pan_last = Some(cur);
-                        cx.notify();
                         return;
                     }
-                    if pos.is_none() && this.state.editor_hover_img_pos.is_none() {
+                    let next_win_pos = pos
+                        .map(|_| (f32::from(ev.position.x), f32::from(ev.position.y)));
+                    if next_win_pos.is_none() && this.state.editor_hover_window_pos.is_none() {
                         return;
                     }
-                    this.state.editor_hover_img_pos = pos;
-                    if let Some((ix, iy)) = pos {
+                    this.state.editor_hover_window_pos = next_win_pos;
+                    let brush_pressed =
+                        matches!(ev.pressed_button, Some(MouseButton::Left | MouseButton::Right));
+                    if !brush_pressed {
+                        for old in this.state.editor_end_stroke() {
+                            let _ = win.drop_image(old);
+                        }
+                    } else if let Some((ix, iy)) = pos {
                         let (_, dropped) = this.state.editor_continue_stroke(ix, iy);
                         for old in dropped {
                             let _ = win.drop_image(old);
@@ -254,6 +268,14 @@ pub(super) fn render_editor_canvas(
                     cx.notify();
                 });
             })
+            .on_mouse_up_out(MouseButton::Left, move |_ev, win, cx| {
+                let _ = ent_ul_out.update(cx, |this, cx| {
+                    for old in this.state.editor_end_stroke() {
+                        let _ = win.drop_image(old);
+                    }
+                    cx.notify();
+                });
+            })
             .on_mouse_up(MouseButton::Right, move |_ev, win, cx| {
                 let _ = ent_ur.update(cx, |this, cx| {
                     for old in this.state.editor_end_stroke() {
@@ -262,16 +284,30 @@ pub(super) fn render_editor_canvas(
                     cx.notify();
                 });
             })
+            .on_mouse_up_out(MouseButton::Right, move |_ev, win, cx| {
+                let _ = ent_ur_out.update(cx, |this, cx| {
+                    for old in this.state.editor_end_stroke() {
+                        let _ = win.drop_image(old);
+                    }
+                    cx.notify();
+                });
+            })
     };
 
-    // Wheel zoom helper (shared by both panes for instant synced zoom!)
+    // Wheel zoom & viewport middle-button pan helpers (shared across dual/single panes)
     let ent_wheel_l = entity.clone();
     let ent_wheel_r = entity.clone();
     let ent_pan_l_down = entity.clone();
     let ent_pan_l_mid = entity.clone();
     let ent_pan_l_move = entity.clone();
     let ent_pan_l_up = entity.clone();
+    let ent_pan_l_up_out = entity.clone();
     let ent_pan_l_up_mid = entity.clone();
+    let ent_pan_l_up_mid_out = entity.clone();
+    let ent_pan_r_mid_down = entity.clone();
+    let ent_pan_r_move = entity.clone();
+    let ent_pan_r_mid_up = entity.clone();
+    let ent_pan_r_mid_up_out = entity.clone();
 
     if dual_mode {
         div()
@@ -348,6 +384,15 @@ pub(super) fn render_editor_canvas(
                             .on_mouse_move(move |ev, _win, cx| {
                                 let _ = ent_pan_l_move.update(cx, |this, cx| {
                                     if this.state.editor_panning {
+                                        if !matches!(
+                                            ev.pressed_button,
+                                            Some(MouseButton::Left | MouseButton::Middle)
+                                        ) {
+                                            this.state.editor_panning = false;
+                                            this.state.editor_pan_last = None;
+                                            cx.notify();
+                                            return;
+                                        }
                                         let cur = (
                                             f32::from(ev.position.x),
                                             f32::from(ev.position.y),
@@ -368,8 +413,22 @@ pub(super) fn render_editor_canvas(
                                     cx.notify();
                                 });
                             })
+                            .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
+                                let _ = ent_pan_l_up_out.update(cx, |this, cx| {
+                                    this.state.editor_panning = false;
+                                    this.state.editor_pan_last = None;
+                                    cx.notify();
+                                });
+                            })
                             .on_mouse_up(MouseButton::Middle, move |_ev, _win, cx| {
                                 let _ = ent_pan_l_up_mid.update(cx, |this, cx| {
+                                    this.state.editor_panning = false;
+                                    this.state.editor_pan_last = None;
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_up_out(MouseButton::Middle, move |_ev, _win, cx| {
+                                let _ = ent_pan_l_up_mid_out.update(cx, |this, cx| {
                                     this.state.editor_panning = false;
                                     this.state.editor_pan_last = None;
                                     cx.notify();
@@ -430,10 +489,60 @@ pub(super) fn render_editor_canvas(
                                 if dy.abs() > 1e-4 {
                                     let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
                                     let _ = ent_wheel_r.update(cx, |this, cx| {
+                                        this.state.editor_hover_window_pos = Some((
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        ));
                                         this.state.editor_zoom_by(factor);
                                         cx.notify();
                                     });
                                 }
+                            })
+                            .on_mouse_down(MouseButton::Middle, move |ev, _win, cx| {
+                                let _ = ent_pan_r_mid_down.update(cx, |this, cx| {
+                                    this.state.editor_panning = true;
+                                    this.state.editor_pan_last = Some((
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                    ));
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_move(move |ev, _win, cx| {
+                                let _ = ent_pan_r_move.update(cx, |this, cx| {
+                                    if this.state.editor_panning {
+                                        if ev.pressed_button != Some(MouseButton::Middle) {
+                                            this.state.editor_panning = false;
+                                            this.state.editor_pan_last = None;
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let cur = (
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        );
+                                        if let Some((lx, ly)) = this.state.editor_pan_last {
+                                            this.state.editor_pan.0 += cur.0 - lx;
+                                            this.state.editor_pan.1 += cur.1 - ly;
+                                        }
+                                        this.state.editor_pan_last = Some(cur);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .on_mouse_up(MouseButton::Middle, move |_ev, _win, cx| {
+                                let _ = ent_pan_r_mid_up.update(cx, |this, cx| {
+                                    this.state.editor_panning = false;
+                                    this.state.editor_pan_last = None;
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_up_out(MouseButton::Middle, move |_ev, _win, cx| {
+                                let _ = ent_pan_r_mid_up_out.update(cx, |this, cx| {
+                                    this.state.editor_panning = false;
+                                    this.state.editor_pan_last = None;
+                                    cx.notify();
+                                });
                             })
                             .child(build_editable_stage()),
                     ),
@@ -457,10 +566,55 @@ pub(super) fn render_editor_canvas(
                 if dy.abs() > 1e-4 {
                     let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
                     let _ = ent_wheel_r.update(cx, |this, cx| {
+                        this.state.editor_hover_window_pos = Some((
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                        ));
                         this.state.editor_zoom_by(factor);
                         cx.notify();
                     });
                 }
+            })
+            .on_mouse_down(MouseButton::Middle, move |ev, _win, cx| {
+                let _ = ent_pan_r_mid_down.update(cx, |this, cx| {
+                    this.state.editor_panning = true;
+                    this.state.editor_pan_last =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                    cx.notify();
+                });
+            })
+            .on_mouse_move(move |ev, _win, cx| {
+                let _ = ent_pan_r_move.update(cx, |this, cx| {
+                    if this.state.editor_panning {
+                        if ev.pressed_button != Some(MouseButton::Middle) {
+                            this.state.editor_panning = false;
+                            this.state.editor_pan_last = None;
+                            cx.notify();
+                            return;
+                        }
+                        let cur = (f32::from(ev.position.x), f32::from(ev.position.y));
+                        if let Some((lx, ly)) = this.state.editor_pan_last {
+                            this.state.editor_pan.0 += cur.0 - lx;
+                            this.state.editor_pan.1 += cur.1 - ly;
+                        }
+                        this.state.editor_pan_last = Some(cur);
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_up(MouseButton::Middle, move |_ev, _win, cx| {
+                let _ = ent_pan_r_mid_up.update(cx, |this, cx| {
+                    this.state.editor_panning = false;
+                    this.state.editor_pan_last = None;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up_out(MouseButton::Middle, move |_ev, _win, cx| {
+                let _ = ent_pan_r_mid_up_out.update(cx, |this, cx| {
+                    this.state.editor_panning = false;
+                    this.state.editor_pan_last = None;
+                    cx.notify();
+                });
             })
             .child(build_editable_stage())
             .into_any_element()
