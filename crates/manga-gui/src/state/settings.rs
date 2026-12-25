@@ -177,14 +177,8 @@ impl AppState {
 
     #[cfg(not(test))]
     pub fn settings_path() -> Option<PathBuf> {
-        ProjectDirs::from("com", "MangaRemake", "MangaRemakeGPUI")
+        directories::ProjectDirs::from("com", "MangaRemake", "MangaRemakeGPUI")
             .map(|d| d.config_dir().join("settings.json"))
-    }
-
-    pub fn feature_cache_dir() -> PathBuf {
-        ProjectDirs::from("com", "MangaRemake", "MangaRemakeGPUI")
-            .map(|d| d.cache_dir().join("feature_cache"))
-            .unwrap_or_else(|| std::env::temp_dir().join("manga_remake_feature_cache"))
     }
 
     pub fn save_settings(&self) {

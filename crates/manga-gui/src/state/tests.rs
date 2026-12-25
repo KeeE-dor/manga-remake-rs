@@ -962,7 +962,7 @@
         );
 
         // Lock row 0 -> c0 manually (explicitly allowing temporary duplicate with auto row 1), raise threshold to 0.80.
-        // Row 0 stays locked on c0 (no score), row 1 cannot take c0 and falls unmatched below 0.80.
+        // Row 0 stays locked on c0 (preserving similarity from cached_similarity_matrix), row 1 cannot take c0 and falls unmatched below 0.80.
         state.allow_duplicate_manual = true;
         state.override_match_row(0, 0);
         state.allow_duplicate_manual = false;
@@ -972,7 +972,7 @@
         assert_eq!(extract_calls.load(Ordering::Relaxed), 0);
         assert!(state.match_items[0].is_locked());
         assert_eq!(state.match_items[0].source, MatchSource::Manual);
-        assert!(state.match_items[0].similarity.is_none());
+        assert_eq!(state.match_items[0].similarity, Some(0.99));
         assert_eq!(
             state.match_items[0]
                 .match_page
@@ -1369,4 +1369,127 @@
         st.editor_saved_rows.insert(0);
         assert!(st.editor_row_has_saved_project(0));
         assert!(!st.editor_row_has_saved_project(1));
+    }
+
+    #[test]
+    fn test_manual_override_populates_similarity_from_cached_matrix() {
+        let mut state = make_test_state();
+        let raw = PageRef {
+            path: PathBuf::from("raw.png"),
+            region: CropRegion::Full,
+            display_name: "raw".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("raw.png"),
+            content_fingerprint: None,
+        };
+        let cand = PageRef {
+            path: PathBuf::from("cand.png"),
+            region: CropRegion::Full,
+            display_name: "cand".to_string(),
+            source_root_id: "cand".to_string(),
+            relative_path: PathBuf::from("cand.png"),
+            content_fingerprint: None,
+        };
+        state.raw_pages.push(raw.clone());
+        state.candidate_pages.push(cand);
+        state.cached_similarity_matrix = Some(vec![vec![Some(0.876)]]);
+        state.match_items.push(MatchItem {
+            raw_page: raw,
+            match_page: None,
+            source: MatchSource::Auto,
+            similarity: None,
+            decision: None,
+        });
+
+        state.override_match_row(0, 0);
+        assert_eq!(state.match_items[0].source, MatchSource::Manual);
+        assert_eq!(state.match_items[0].similarity, Some(0.876));
+        assert!(state.status_message.contains("87.6%"));
+    }
+
+    #[test]
+    fn test_match_state_persistence_restore_and_fresh_folder_no_ghost_matches() {
+        let tmp = std::env::temp_dir().join(format!(
+            "match-state-gui-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let raw_dir = tmp.join("raw");
+        let cand_dir = tmp.join("cand");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::create_dir_all(&cand_dir).unwrap();
+        for name in ["01.png", "02.png"] {
+            RgbImage::from_pixel(16, 24, image::Rgb([100, 120, 140]))
+                .save(raw_dir.join(name))
+                .unwrap();
+            RgbImage::from_pixel(16, 24, image::Rgb([100, 120, 140]))
+                .save(cand_dir.join(name))
+                .unwrap();
+        }
+
+        let wait_queue = |st: &mut AppState| {
+            for _ in 0..500 {
+                st.poll_channels();
+                if !st.editor_queue_loading {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("editor queue load timeout");
+        };
+
+        // 1. Fresh folder with no match_state.json and no .mrp -> no ghost matches.
+        let mut st = make_test_state();
+        st.config.match_to_dir = raw_dir.clone();
+        st.config.match_from_dir = cand_dir.clone();
+        st.start_editor_queue_load_async();
+        wait_queue(&mut st);
+        assert!(st.match_items.is_empty());
+        assert_eq!(st.status_message, "就绪 · 点击「匹配」开始配对");
+
+        // 2. Persist match state with similarity, manual lock, and exclusion.
+        st.run_by_order_match();
+        st.match_items[0].source = MatchSource::Manual;
+        st.match_items[0].similarity = Some(0.925);
+        st.exclude_pair(1);
+        st.persist_match_state();
+        assert!(manga_core::project::match_state_path(&raw_dir).is_file());
+
+        // Add a new raw page after saving match_state.json; it must restore as unmatched.
+        RgbImage::from_pixel(16, 24, image::Rgb([50, 60, 70]))
+            .save(raw_dir.join("03.png"))
+            .unwrap();
+
+        let mut restored = make_test_state();
+        restored.config.match_to_dir = raw_dir.clone();
+        restored.config.match_from_dir = cand_dir.clone();
+        restored.start_editor_queue_load_async();
+        wait_queue(&mut restored);
+        assert_eq!(restored.match_items.len(), 3);
+        assert_eq!(restored.match_items[0].source, MatchSource::Manual);
+        assert!(restored.match_items[0].is_locked());
+        assert_eq!(restored.match_items[0].similarity, Some(0.925));
+        assert!(!restored.excluded(&restored.match_items[0]));
+        assert!(restored.excluded(&restored.match_items[1]));
+        assert!(restored.match_items[2].match_page.is_none());
+        assert!(restored.status_message.contains("已恢复匹配记录: 2/3 页"));
+
+        // 3. Delete match_state.json and create a legacy .mrp -> falls back for Editor.
+        fs::remove_file(manga_core::project::match_state_path(&raw_dir)).unwrap();
+        let legacy_mrp = project_path_for_page(&raw_dir, &restored.raw_pages[0]);
+        fs::create_dir_all(legacy_mrp.parent().unwrap()).unwrap();
+        fs::write(&legacy_mrp, b"MRP1").unwrap();
+
+        let mut legacy = make_test_state();
+        legacy.config.match_to_dir = raw_dir.clone();
+        legacy.config.match_from_dir = cand_dir;
+        legacy.start_editor_queue_load_async();
+        wait_queue(&mut legacy);
+        assert_eq!(legacy.match_items.len(), 3);
+        assert!(legacy.editor_row_has_saved_project(0));
+
+        let _ = fs::remove_dir_all(&tmp);
     }

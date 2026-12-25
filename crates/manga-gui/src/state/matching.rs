@@ -21,6 +21,7 @@ impl AppState {
             let name = item.raw_page.display_name.clone();
             self.match_stats = MatchStats::from_items(&self.match_items);
             self.status_message = format!("已取消匹配：{name}（已锁定）");
+            self.persist_match_state();
         }
     }
 
@@ -155,6 +156,7 @@ impl AppState {
         } else {
             format!("第 {} 页已配对，第 {} 页已解除配对", row + 1, owner + 1)
         };
+        self.persist_match_state();
     }
 
     pub fn override_match_row(&mut self, row_idx: usize, cand_idx: usize) {
@@ -190,6 +192,14 @@ impl AppState {
             }
         }
         self.reset_batch_history();
+        let similarity = self
+            .cached_similarity_matrix
+            .as_ref()
+            .and_then(|mat| mat.get(row_idx))
+            .and_then(|row| row.get(cand_idx))
+            .copied()
+            .flatten()
+            .filter(|s| s.is_finite());
         let item = &mut self.match_items[row_idx];
         let name = item.raw_page.display_name.clone();
         let cand_name = cand.display_name.clone();
@@ -198,7 +208,7 @@ impl AppState {
         self.excluded.remove(&raw_id);
         item.match_page = Some(cand);
         item.source = MatchSource::Manual;
-        item.similarity = None;
+        item.similarity = similarity;
         item.decision = Some(MatchDecision::manual(
             raw_id,
             Some(cand_id),
@@ -211,7 +221,14 @@ impl AppState {
         ));
         self.error_message = None;
         self.match_stats = MatchStats::from_items(&self.match_items);
-        self.status_message = format!("已手动覆盖 {name} -> {cand_name}（已锁定，无模型分数）");
+        self.status_message = match similarity {
+            Some(s) => format!(
+                "已手动覆盖 {name} -> {cand_name}（已锁定 · 相似度 {:.1}%）",
+                s * 100.0
+            ),
+            None => format!("已手动覆盖 {name} -> {cand_name}（已锁定，无模型分数）"),
+        };
+        self.persist_match_state();
     }
 
     /// Recomputes assignments purely from `cached_similarity_matrix` (0 model inference calls),
@@ -266,6 +283,7 @@ impl AppState {
                 ));
             }
         }
+        populate_missing_similarities(&mut items, &self.candidate_pages, sim_matrix);
         self.reset_batch_history();
         self.selected_candidate = None;
         self.match_items = items;
@@ -278,6 +296,7 @@ impl AppState {
             self.match_stats.manual_count,
             self.match_stats.unmatched_count,
         );
+        self.persist_match_state();
         true
     }
 
@@ -359,6 +378,7 @@ impl AppState {
                 };
                 self.status_message =
                     format!("按页序配对完成：{matched_cnt}/{total} 页（无模型分数，待人工复核）");
+                self.persist_match_state();
             }
             Err(e) => {
                 let msg = format!("按页序配对失败: {e}");
@@ -571,20 +591,8 @@ impl AppState {
                     }));
                 },
             ));
-            let cache_store = FeatureCacheStore::new(FeatureCacheConfig::new(
-                Self::feature_cache_dir(),
-                256 * 1024 * 1024,
-            ));
-            let cache_version=if matches!(cfg.matcher_model,MatcherModel::Dinov2) {"dinov2_cls_224_v2"} else {"imagenet_pad_224_v1"};
-            let mut raw_extractor = CachedFeatureExtractor::new(
-                Box::new(
-                    ResNet50FeatureExtractor::new(Arc::clone(&managed))
-                        .with_stage_label("extract_raw"),
-                ),
-                cache_store.clone(),
-                "v1",
-                cache_version,
-            );
+            let mut raw_extractor = ResNet50FeatureExtractor::new(Arc::clone(&managed))
+                .with_stage_label("extract_raw");
             let raw_embeddings = match raw_extractor.extract(&raw_pages, &ctx_raw) {
                 Ok(v) => v,
                 Err(e) => {
@@ -594,7 +602,6 @@ impl AppState {
                     return;
                 }
             };
-            let raw_cache_metrics = raw_extractor.metrics();
 
             let tx_prog2 = tx.clone();
             let ctx_cand = RunContext::with_cancel(cancel.clone()).with_progress(Arc::new(
@@ -606,14 +613,8 @@ impl AppState {
                     }));
                 },
             ));
-            let mut cand_extractor = CachedFeatureExtractor::new(
-                Box::new(
-                    ResNet50FeatureExtractor::new(managed).with_stage_label("extract_candidate"),
-                ),
-                cache_store,
-                "v1",
-                cache_version,
-            );
+            let mut cand_extractor =
+                ResNet50FeatureExtractor::new(managed).with_stage_label("extract_candidate");
             let cand_embeddings = match cand_extractor.extract(&candidate_pages, &ctx_cand) {
                 Ok(v) => v,
                 Err(e) => {
@@ -623,9 +624,8 @@ impl AppState {
                     return;
                 }
             };
-            let cand_cache_metrics = cand_extractor.metrics();
-            let cache_hits = raw_cache_metrics.hits + cand_cache_metrics.hits;
-            let cache_total = raw_cache_metrics.total() + cand_cache_metrics.total();
+            let cache_hits = 0usize;
+            let cache_total = 0usize;
 
             let similarity_matrix = compute_similarity_matrix(&raw_embeddings, &cand_embeddings);
             let locate = |pages: &[PageRef], prev: &PageRef| {
@@ -651,7 +651,8 @@ impl AppState {
             };
             let decisions =
                 assign_matches(&raw_pages, &candidate_pages, &similarity_matrix, &options);
-            let items = decisions_to_match_items(&raw_pages, &candidate_pages, decisions);
+            let mut items = decisions_to_match_items(&raw_pages, &candidate_pages, decisions);
+            populate_missing_similarities(&mut items, &candidate_pages, &similarity_matrix);
             let saved_rows: HashSet<usize> = items
                 .iter()
                 .enumerate()
@@ -688,6 +689,7 @@ impl AppState {
             self.excluded.remove(&page_id_from_ref(&item.raw_page));
             self.reset_batch_history();
             self.status_message = format!("第 {} 页已恢复原配对状态", idx + 1);
+            self.persist_match_state();
         }
     }
 
@@ -792,6 +794,73 @@ impl AppState {
         self.excluded.insert(page_id_from_ref(&item.raw_page));
         self.reset_batch_history();
         self.status_message = format!("第 {} 页已排除", idx + 1);
+        self.persist_match_state();
     }
 
+    pub fn persist_match_state(&self) {
+        if self.match_items.is_empty() || !self.config.match_to_dir.is_dir() {
+            return;
+        }
+        let items = self
+            .match_items
+            .iter()
+            .map(|item| PersistedMatchEntry {
+                raw_relative_path: item.raw_page.relative_path.clone(),
+                raw_region: item.raw_page.region,
+                matched_relative_path: item
+                    .match_page
+                    .as_ref()
+                    .map(|m| m.relative_path.clone()),
+                matched_region: item.match_page.as_ref().map(|m| m.region),
+                similarity: item.similarity,
+                source: item.source,
+            })
+            .collect();
+        let excluded = self
+            .excluded
+            .iter()
+            .map(|pid| PersistedExcludedKey {
+                relative_path: pid.relative_path.clone(),
+                region: pid.region,
+            })
+            .collect();
+        let state = PersistedMatchState {
+            version: 1,
+            candidate_dir: self.config.match_from_dir.clone(),
+            items,
+            excluded,
+        };
+        let _ = save_match_state(&self.config.match_to_dir, &state);
+    }
+}
+
+fn populate_missing_similarities(
+    items: &mut [MatchItem],
+    candidate_pages: &[PageRef],
+    sim_matrix: &[Vec<Option<f32>>],
+) {
+    for (raw_idx, item) in items.iter_mut().enumerate() {
+        if item.similarity.is_some() {
+            continue;
+        }
+        let Some(ref cand) = item.match_page else {
+            continue;
+        };
+        let cand_id = page_id_from_ref(cand);
+        let Some(cand_idx) = candidate_pages
+            .iter()
+            .position(|c| page_id_from_ref(c) == cand_id)
+        else {
+            continue;
+        };
+        if let Some(score) = sim_matrix
+            .get(raw_idx)
+            .and_then(|row| row.get(cand_idx))
+            .copied()
+            .flatten()
+            .filter(|s| s.is_finite())
+        {
+            item.similarity = Some(score);
+        }
+    }
 }

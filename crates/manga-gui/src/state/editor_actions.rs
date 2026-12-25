@@ -820,6 +820,7 @@ impl AppState {
                         candidate_pages: Vec::new(),
                         items: Vec::new(),
                         saved_rows: HashSet::new(),
+                        excluded: HashSet::new(),
                     });
                     return;
                 };
@@ -830,17 +831,113 @@ impl AppState {
                         candidate_pages,
                         items: Vec::new(),
                         saved_rows: HashSet::new(),
+                        excluded: HashSet::new(),
                     });
                     return;
                 }
-                // Prefer exact filename-stem matching (ignoring extension); fall back to page order
-                // only when no filenames match so users can open Editor directly from any two folders.
-                let by_name = match_by_name(&raw_pages, &candidate_pages).ok();
-                let use_items = match by_name {
-                    Some(items) if items.iter().any(|i| i.match_page.is_some()) => Some(items),
-                    _ => match_by_order(&raw_pages, &candidate_pages).ok(),
+
+                let raw_keys: HashSet<(PathBuf, CropRegion)> = raw_pages
+                    .iter()
+                    .map(|p| (p.relative_path.clone(), p.region))
+                    .collect();
+                let cand_map: std::collections::HashMap<(PathBuf, CropRegion), PageRef> =
+                    candidate_pages
+                        .iter()
+                        .map(|p| ((p.relative_path.clone(), p.region), p.clone()))
+                        .collect();
+
+                let mut restored = None;
+                if let Ok(Some(saved_state)) = load_match_state(&raw_dir) {
+                    let has_matching_path = saved_state.items.iter().any(|entry| {
+                        let raw_ok =
+                            raw_keys.contains(&(entry.raw_relative_path.clone(), entry.raw_region));
+                        let cand_ok = entry
+                            .matched_relative_path
+                            .as_ref()
+                            .zip(entry.matched_region)
+                            .is_some_and(|(mp, mr)| cand_map.contains_key(&(mp.clone(), mr)));
+                        raw_ok && cand_ok
+                    });
+                    if saved_state.candidate_dir == top_dir || has_matching_path {
+                        let entry_map: std::collections::HashMap<
+                            (PathBuf, CropRegion),
+                            &PersistedMatchEntry,
+                        > = saved_state
+                            .items
+                            .iter()
+                            .map(|e| ((e.raw_relative_path.clone(), e.raw_region), e))
+                            .collect();
+                        let items: Vec<MatchItem> = raw_pages
+                            .iter()
+                            .map(|rp| {
+                                if let Some(entry) =
+                                    entry_map.get(&(rp.relative_path.clone(), rp.region))
+                                {
+                                    let match_page = entry
+                                        .matched_relative_path
+                                        .as_ref()
+                                        .zip(entry.matched_region)
+                                        .and_then(|(mp, mr)| {
+                                            cand_map.get(&(mp.clone(), mr)).cloned()
+                                        });
+                                    let similarity = if entry.matched_relative_path.is_some()
+                                        && match_page.is_none()
+                                    {
+                                        None
+                                    } else {
+                                        entry.similarity
+                                    };
+                                    MatchItem {
+                                        raw_page: rp.clone(),
+                                        match_page,
+                                        source: entry.source,
+                                        similarity,
+                                        decision: None,
+                                    }
+                                } else {
+                                    MatchItem {
+                                        raw_page: rp.clone(),
+                                        match_page: None,
+                                        source: MatchSource::Auto,
+                                        similarity: None,
+                                        decision: None,
+                                    }
+                                }
+                            })
+                            .collect();
+                        let excluded_keys: HashSet<(PathBuf, CropRegion)> = saved_state
+                            .excluded
+                            .iter()
+                            .map(|k| (k.relative_path.clone(), k.region))
+                            .collect();
+                        let excluded: HashSet<PageId> = raw_pages
+                            .iter()
+                            .filter(|rp| {
+                                excluded_keys.contains(&(rp.relative_path.clone(), rp.region))
+                            })
+                            .map(page_id_from_ref)
+                            .collect();
+                        restored = Some((items, excluded));
+                    }
+                }
+
+                let (items, excluded) = if let Some((items, excluded)) = restored {
+                    (items, excluded)
+                } else if raw_pages
+                    .iter()
+                    .any(|rp| resolve_existing_project_path(&raw_dir, rp).is_file())
+                {
+                    // Legacy folders with existing .mrp projects still fall back cleanly for Editor.
+                    let by_name = match_by_name(&raw_pages, &candidate_pages).ok();
+                    let use_items = match by_name {
+                        Some(items) if items.iter().any(|i| i.match_page.is_some()) => Some(items),
+                        _ => match_by_order(&raw_pages, &candidate_pages).ok(),
+                    };
+                    (use_items.unwrap_or_default(), HashSet::new())
+                } else {
+                    (Vec::new(), HashSet::new())
                 };
-                let items = use_items.unwrap_or_default();
+
                 let saved_rows: HashSet<usize> = items
                     .iter()
                     .enumerate()
@@ -856,6 +953,7 @@ impl AppState {
                     candidate_pages,
                     items,
                     saved_rows,
+                    excluded,
                 });
             })
             .is_err()

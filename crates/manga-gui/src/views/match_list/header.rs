@@ -352,7 +352,7 @@ pub(super) fn render_table_header(pal: &ThemePalette) -> AnyElement {
                 .w(px(136.0))
                 .flex()
                 .justify_center()
-                .child("相似度 / 复核"),
+                .child("相似度"),
         )
         .child(div().flex_1().flex().justify_center().child("汉化图"))
         .child(div().w(px(112.0)).flex().justify_center().child("操作"))

@@ -1,14 +1,11 @@
 use std::collections::HashSet;
-use directories::ProjectDirs;
 use crate::editor::{
     BrushStrokeMode, EditorSession, EditorViewMode, DEFAULT_BRUSH_RADIUS, MAX_BRUSH_RADIUS,
     MIN_BRUSH_RADIUS,
 };
 use flume::{Receiver, Sender};
 use image::{GrayImage, Luma, RgbImage};
-use manga_core::adapters::{
-    CachedFeatureExtractor, FeatureCacheConfig, FeatureCacheStore, SessionManager,
-};
+use manga_core::adapters::SessionManager;
 use manga_core::application::{
     is_fatal_batch_error, resolve_page_input_fingerprint, save_persisted_job_record,
     select_failed_pages_for_retry, BatchLifecycleState, PersistedJobRecord, PersistedPageEntry,
@@ -34,11 +31,13 @@ use manga_core::matcher::{
 use manga_core::ports::OutputPlan;
 use manga_core::ports::{FeatureExtractor, RunContext};
 use manga_core::project::{
-    compute_project_issue_pixels, load_lightweight_project_layers, output_png_path_for_page,
-    project_path_for_page, resolve_existing_project_path, save_lightweight_project, ProjectMeta,
+    compute_project_issue_pixels, load_lightweight_project_layers, load_match_state,
+    output_png_path_for_page, project_path_for_page, resolve_existing_project_path,
+    save_lightweight_project, save_match_state, PersistedExcludedKey, PersistedMatchEntry,
+    PersistedMatchState, ProjectMeta,
 };
 use manga_core::rename::{execute_rename_pages, RenameItem, RenameReport};
-use manga_core::split::{scan_pages, PageRef};
+use manga_core::split::{scan_pages, CropRegion, PageRef};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -219,6 +218,7 @@ pub enum WorkerEvent {
         candidate_pages: Vec<PageRef>,
         items: Vec<MatchItem>,
         saved_rows: HashSet<usize>,
+        excluded: HashSet<PageId>,
     },
     RenameFinished(RenameReport),
     JobError {

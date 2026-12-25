@@ -7,7 +7,77 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const REMAKE_WORKSPACE_DIR: &str = "remake";
+pub const MATCH_STATE_FILENAME: &str = "match_state.json";
 const MRP_MAGIC: &[u8; 4] = b"MRP1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersistedMatchEntry {
+    pub raw_relative_path: PathBuf,
+    pub raw_region: CropRegion,
+    pub matched_relative_path: Option<PathBuf>,
+    pub matched_region: Option<CropRegion>,
+    pub similarity: Option<f32>,
+    pub source: crate::domain::types::MatchSource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistedExcludedKey {
+    pub relative_path: PathBuf,
+    pub region: CropRegion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersistedMatchState {
+    pub version: u32,
+    pub candidate_dir: PathBuf,
+    pub items: Vec<PersistedMatchEntry>,
+    #[serde(default)]
+    pub excluded: Vec<PersistedExcludedKey>,
+}
+
+pub fn match_state_path(raw_root: &Path) -> PathBuf {
+    raw_root
+        .join(REMAKE_WORKSPACE_DIR)
+        .join(MATCH_STATE_FILENAME)
+}
+
+pub fn save_match_state(raw_root: &Path, state: &PersistedMatchState) -> Result<PathBuf, CoreError> {
+    let path = match_state_path(raw_root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(state)
+        .map_err(|e| CoreError::InvalidInput(format!("匹配状态序列化失败: {e}")))?;
+    let tmp_path = path.with_extension("json.tmp");
+    if let Err(err) = fs::write(&tmp_path, json.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    if let Err(rename_err) = fs::rename(&tmp_path, &path) {
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+            if let Err(retry_err) = fs::rename(&tmp_path, &path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(retry_err.into());
+            }
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(rename_err.into());
+        }
+    }
+    Ok(path)
+}
+
+pub fn load_match_state(raw_root: &Path) -> Result<Option<PersistedMatchState>, CoreError> {
+    let path = match_state_path(raw_root);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path)?;
+    let parsed = serde_json::from_str::<PersistedMatchState>(&text)
+        .map_err(|e| CoreError::InvalidInput(format!("匹配状态反序列化失败: {e}")))?;
+    Ok(Some(parsed))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProjectMeta {
@@ -662,6 +732,60 @@ mod tests {
         fs::create_dir_all(new_path.parent().unwrap()).unwrap();
         fs::write(&new_path, b"new").unwrap();
         assert_eq!(resolve_existing_project_path(&tmp, &page), new_path);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn match_state_roundtrip_and_absent_returns_none() {
+        let tmp = std::env::temp_dir().join(format!(
+            "match_state_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+
+        assert_eq!(load_match_state(&tmp).unwrap(), None);
+
+        let state = PersistedMatchState {
+            version: 1,
+            candidate_dir: tmp.join("cand"),
+            items: vec![
+                PersistedMatchEntry {
+                    raw_relative_path: PathBuf::from("ch1/001.png"),
+                    raw_region: CropRegion::Full,
+                    matched_relative_path: Some(PathBuf::from("ch1/001_cn.png")),
+                    matched_region: Some(CropRegion::RightHalf),
+                    similarity: Some(0.9375),
+                    source: crate::domain::types::MatchSource::Manual,
+                },
+                PersistedMatchEntry {
+                    raw_relative_path: PathBuf::from("ch1/002.png"),
+                    raw_region: CropRegion::LeftHalf,
+                    matched_relative_path: None,
+                    matched_region: None,
+                    similarity: None,
+                    source: crate::domain::types::MatchSource::Auto,
+                },
+            ],
+            excluded: vec![PersistedExcludedKey {
+                relative_path: PathBuf::from("ch1/002.png"),
+                region: CropRegion::LeftHalf,
+            }],
+        };
+
+        let saved_path = save_match_state(&tmp, &state).unwrap();
+        assert_eq!(
+            saved_path,
+            tmp.join(REMAKE_WORKSPACE_DIR).join(MATCH_STATE_FILENAME)
+        );
+        assert!(saved_path.is_file());
+        assert!(!saved_path.with_extension("json.tmp").exists());
+
+        let loaded = load_match_state(&tmp).unwrap();
+        assert_eq!(loaded, Some(state));
 
         let _ = fs::remove_dir_all(&tmp);
     }

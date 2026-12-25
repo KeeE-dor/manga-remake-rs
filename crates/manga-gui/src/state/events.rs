@@ -16,9 +16,7 @@ impl AppState {
                         Ok(Some(folder)) if !self.run_state.is_running => {
                             self.change_folder(folder, raw);
                             self.save_settings();
-                            if self.active_tab == ActiveTab::Editor {
-                                self.start_editor_queue_load_async();
-                            }
+                            self.start_editor_queue_load_async();
                         }
                         Ok(Some(_)) => self.error_message = Some("任务进行中，未更改目录".into()),
                         Ok(None) => (),
@@ -131,13 +129,20 @@ impl AppState {
                     };
                     self.run_state.is_running = false;
                     self.run_state.elapsed_ms = elapsed_ms;
+                    let cache_part = if cache_total > 0 {
+                        format!(" · 缓存命中 {cache_hits}/{cache_total}")
+                    } else {
+                        String::new()
+                    };
                     self.status_message = format!(
-                        "匹配完成：{matched_cnt}/{} 页（自动 {} · 待复核 {} · 人工 {} · 缓存命中 {cache_hits}/{cache_total} · 耗时 {elapsed_ms} ms）",
+                        "匹配完成：{matched_cnt}/{} 页（自动 {} · 待复核 {} · 人工 {}{} · 耗时 {elapsed_ms} ms）",
                         self.match_items.len(),
                         self.match_stats.auto_accepted_count,
                         self.match_stats.needs_review_count,
                         self.match_stats.manual_count,
+                        cache_part,
                     );
+                    self.persist_match_state();
                 }
                 WorkerEvent::SimpleMatchFinished {
                     by_name,
@@ -176,6 +181,7 @@ impl AppState {
                             "按页数匹配完成：{matched_cnt}/{total} 页（无模型分数，待人工复核 · 耗时 {elapsed_ms} ms）"
                         )
                     };
+                    self.persist_match_state();
                 }
                 WorkerEvent::BatchProgress { job_id, progress } => {
                     if job_id != self.active_job_id {
@@ -360,26 +366,38 @@ impl AppState {
                     candidate_pages,
                     items,
                     saved_rows,
+                    excluded,
                 } => {
                     if load_seq != self.editor_queue_load_seq {
                         continue;
                     }
                     self.editor_queue_loading = false;
                     changed = true;
-                    if self.match_items.is_empty() && !items.is_empty() {
-                        self.raw_pages = raw_pages;
-                        self.candidate_pages = candidate_pages;
-                        self.match_items = items;
-                        self.match_stats = MatchStats::from_items(&self.match_items);
-                        self.editor_saved_rows = saved_rows;
-                        self.selected_row = self.editable_rows().first().copied();
-                        self.trigger_editor_anomaly_scan(false);
-                        if self.active_tab == ActiveTab::Editor
-                            && self.preview.is_none()
-                            && !self.run_state.is_running
-                        {
-                            if let Some(row) = self.selected_row {
-                                self.run_preview_job(row, false);
+                    if self.match_items.is_empty() {
+                        if items.is_empty() {
+                            self.excluded.clear();
+                            self.editor_saved_rows.clear();
+                            self.status_message = "就绪 · 点击「匹配」开始配对".to_string();
+                        } else {
+                            let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
+                            let total_cnt = items.len();
+                            self.raw_pages = raw_pages;
+                            self.candidate_pages = candidate_pages;
+                            self.match_items = items;
+                            self.excluded = excluded;
+                            self.match_stats = MatchStats::from_items(&self.match_items);
+                            self.editor_saved_rows = saved_rows;
+                            self.selected_row = self.editable_rows().first().copied();
+                            self.status_message =
+                                format!("已恢复匹配记录: {matched_cnt}/{total_cnt} 页");
+                            self.trigger_editor_anomaly_scan(false);
+                            if self.active_tab == ActiveTab::Editor
+                                && self.preview.is_none()
+                                && !self.run_state.is_running
+                            {
+                                if let Some(row) = self.selected_row {
+                                    self.run_preview_job(row, false);
+                                }
                             }
                         }
                     }
