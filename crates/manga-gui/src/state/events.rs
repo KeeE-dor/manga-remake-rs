@@ -69,8 +69,6 @@ impl AppState {
                     raw_pages,
                     candidate_pages,
                     items,
-                    raw_embeddings,
-                    cand_embeddings,
                     similarity_matrix,
                     cache_hits,
                     cache_total,
@@ -79,8 +77,6 @@ impl AppState {
                     changed = true;
                     self.raw_pages = raw_pages;
                     self.candidate_pages = candidate_pages;
-                    self.cached_raw_embeddings = Some(raw_embeddings);
-                    self.cached_cand_embeddings = Some(cand_embeddings);
                     self.cached_similarity_matrix = Some(similarity_matrix);
                     let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                     self.reset_batch_history();
@@ -122,8 +118,6 @@ impl AppState {
                     self.reset_batch_history();
                     self.selected_candidate = None;
                     self.match_items = items;
-                    self.cached_raw_embeddings = None;
-                    self.cached_cand_embeddings = None;
                     self.cached_similarity_matrix = None;
                     self.match_stats = MatchStats::from_items(&self.match_items);
                     self.selected_row = if self.match_items.is_empty() {
@@ -388,8 +382,6 @@ impl AppState {
         self.candidate_pages.clear();
         self.excluded.clear();
         self.match_items.clear();
-        self.cached_raw_embeddings = None;
-        self.cached_cand_embeddings = None;
         self.cached_similarity_matrix = None;
         self.match_stats = MatchStats::default();
         self.preview = None;
@@ -407,7 +399,6 @@ impl AppState {
 
     pub(super) fn reset_batch_history(&mut self) {
         self.last_job_plan = None;
-        self.last_batch_persisted_path = None;
         self.last_results.clear();
         self.page_reports.clear();
         self.page_outcomes.clear();

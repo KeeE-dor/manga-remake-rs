@@ -11,17 +11,11 @@ pub const DEFAULT_BRUSH_RADIUS: u32 = 24;
 const STROKE_FLUSH_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_UNDO_STEPS: usize = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditorViewMode {
     Single,
+    #[default]
     SideBySide,
-    Swipe,
-}
-
-impl Default for EditorViewMode {
-    fn default() -> Self {
-        Self::SideBySide
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,11 +67,11 @@ pub struct EditorSession {
     pub active_brush: Option<BrushStrokeMode>,
     pub last_img_pos: Option<(f32, f32)>,
     pub dirty: bool,
-    pub from_project: bool,
     pub saved_output_path: Option<std::path::PathBuf>,
 }
 
 impl EditorSession {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         row_idx: usize,
         raw_page: PageRef,
@@ -86,7 +80,6 @@ impl EditorSession {
         top: RgbImage,
         mask: Option<GrayImage>,
         review_text: Option<GrayImage>,
-        from_project: bool,
         saved_output_path: Option<std::path::PathBuf>,
     ) -> Self {
         let (w, h) = base.dimensions();
@@ -127,7 +120,6 @@ impl EditorSession {
             active_brush: None,
             last_img_pos: None,
             dirty: false,
-            from_project,
             saved_output_path,
         }
     }
@@ -146,7 +138,7 @@ impl EditorSession {
             let (w, h) = self.dimensions();
             let raw = self.top.as_raw();
             let mut bgra = Vec::with_capacity((w as usize) * (h as usize) * 4);
-            for px in raw.chunks_exact(3) {
+            for px in raw.as_chunks::<3>().0 {
                 bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
             self.top_image = bgra_to_render_image(w, h, bgra);
@@ -196,10 +188,6 @@ impl EditorSession {
             self.mask_dirty = false;
         }
         dropped
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo_stack.is_empty()
     }
 
     pub fn make_out_render_image(&self) -> Option<Arc<gpui::RenderImage>> {
@@ -593,7 +581,6 @@ mod tests {
             top.clone(),
             None,
             None,
-            false,
             None,
         );
 
@@ -663,7 +650,6 @@ mod tests {
             top,
             None,
             None,
-            false,
             None,
         );
         assert!(!session.dirty);

@@ -219,9 +219,11 @@
                 warnings: Vec::new(),
             },
         });
-        let mut thresholds = AlignQualityThresholds::default();
-        thresholds.ransac_reproj_thresh_px = 10.0;
-        thresholds.max_median_reproj_error_px = 2.0;
+        let thresholds = AlignQualityThresholds {
+            ransac_reproj_thresh_px: 10.0,
+            max_median_reproj_error_px: 2.0,
+            ..Default::default()
+        };
         let mut aligner = TpsAligner::new(provider, thresholds, false);
         let ctx = RunContext::new();
         let aligned = aligner.align(&base, &top, &ctx).expect("tps align ok");
@@ -464,8 +466,8 @@
         for y in 0..h {
             for x in 0..w {
                 let mut v = 240i32;
-                if (x >= 24 && x <= 488 && (y == 24 || y == 25 || y == 487 || y == 488 || y == 256 || y == 257))
-                    || (y >= 24 && y <= 488 && (x == 24 || x == 25 || x == 487 || x == 488 || x == 256 || x == 257))
+                if ((24..=488).contains(&x) && (y == 24 || y == 25 || y == 487 || y == 488 || y == 256 || y == 257))
+                    || ((24..=488).contains(&y) && (x == 24 || x == 25 || x == 487 || x == 488 || x == 256 || x == 257))
                 {
                     v = 20;
                 }

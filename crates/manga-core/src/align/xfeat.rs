@@ -3,10 +3,12 @@ use nalgebra::Vector3;
 use ndarray::Array4;
 use ort::value::Tensor;
 
+pub(super) type XFeatFeatures = (Vec<[f64; 2]>, Vec<Vec<f32>>);
+
 pub(super) fn extract_xfeat(
     img: &RgbImage,
     session: &mut Session,
-) -> Result<(Vec<[f64; 2]>, Vec<Vec<f32>>), CoreError> {
+) -> Result<XFeatFeatures, CoreError> {
     let (orig_w, orig_h) = img.dimensions();
     // Scale down to keep longest side <= 1024 and divisible by 32 for XFeat compatibility.
     let max_side = 1024.0f32;

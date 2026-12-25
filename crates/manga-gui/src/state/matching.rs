@@ -30,7 +30,6 @@ impl AppState {
         }
         self.selected_row = Some(row);
         self.selected_candidate = None;
-        self.drawer_mode = DrawerMode::Candidates;
         self.drawer_open = true;
         self.status_message = format!("正在为第 {} 页选择汉化图", row + 1);
     }
@@ -341,8 +340,6 @@ impl AppState {
                 self.editor_queue_loading = false;
                 self.selected_candidate = None;
                 self.match_items = items;
-                self.cached_raw_embeddings = None;
-                self.cached_cand_embeddings = None;
                 self.cached_similarity_matrix = None;
                 self.match_stats = MatchStats::from_items(&self.match_items);
                 self.selected_row = if self.match_items.is_empty() {
@@ -355,66 +352,6 @@ impl AppState {
             }
             Err(e) => {
                 let msg = format!("按页序配对失败: {e}");
-                self.error_message = Some(msg.clone());
-                self.status_message = format!("错误：{msg}");
-            }
-        }
-    }
-
-    pub fn run_by_name_match(&mut self) {
-        if self.run_state.is_running {
-            return;
-        }
-        self.error_message = None;
-        let raw_pages =
-            match scan_pages(&self.config.match_to_dir, self.config.match_from_son, true) {
-                Ok(p) => p,
-                Err(e) => {
-                    let msg = format!("底图扫描失败: {e}");
-                    self.error_message = Some(msg.clone());
-                    self.status_message = format!("错误：{msg}");
-                    return;
-                }
-            };
-        let candidate_pages = match scan_pages(
-            &self.config.match_from_dir,
-            self.config.match_from_son,
-            true,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                let msg = format!("上层图扫描失败: {e}");
-                self.error_message = Some(msg.clone());
-                self.status_message = format!("错误：{msg}");
-                return;
-            }
-        };
-        match match_by_name(&raw_pages, &candidate_pages) {
-            Ok(items) => {
-                let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
-                let total = items.len();
-                self.raw_pages = raw_pages;
-                self.candidate_pages = candidate_pages;
-                self.reset_batch_history();
-                self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
-                self.editor_queue_loading = false;
-                self.selected_candidate = None;
-                self.match_items = items;
-                self.cached_raw_embeddings = None;
-                self.cached_cand_embeddings = None;
-                self.cached_similarity_matrix = None;
-                self.match_stats = MatchStats::from_items(&self.match_items);
-                self.selected_row = if self.match_items.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                };
-                self.status_message = format!(
-                    "按名字匹配完成：{matched_cnt}/{total} 页（仅匹配同名文件，忽略后缀）"
-                );
-            }
-            Err(e) => {
-                let msg = format!("按名字匹配失败: {e}");
                 self.error_message = Some(msg.clone());
                 self.status_message = format!("错误：{msg}");
             }
@@ -700,8 +637,6 @@ impl AppState {
                 raw_pages,
                 candidate_pages,
                 items,
-                raw_embeddings,
-                cand_embeddings,
                 similarity_matrix,
                 cache_hits,
                 cache_total,
@@ -811,60 +746,6 @@ impl AppState {
             .get(idx)
             .is_some_and(|item| item.status() == MatchStatus::NeedsReview);
         outcome_review || self.alignment_review(idx) || match_review
-    }
-
-    pub fn model_device_statuses(&self) -> Vec<ModelDeviceStatus> {
-        let diagnostics = self.session_manager.session_diagnostics();
-        let models: [(&'static str, &'static str, bool); 6] = [
-            ("匹配 (ResNet50)", "matcher_resnet50.onnx", false),
-            ("气泡分割 (UNet)", "bubble_unet.onnx", false),
-            ("文字检测 (CTD)", "ctd.onnx", false),
-            ("特征对齐 (XFeat)", "xfeat_backbone.onnx", true),
-            ("Koharu 高清直覆", "koharu.safetensors", false),
-            ("RoMa V2 分镜校准","roma.pt",false),
-        ];
-        models
-            .into_iter()
-            .map(|(label, file_name, needs_data)| {
-                let file_ready = if needs_data {
-                    model_present(file_name) && model_present("xfeat_backbone.onnx.data")
-                } else {
-                    model_present(file_name)
-                };
-                let matched_diag = diagnostics.iter().rev().find(|d| {
-                    d.model_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case(file_name))
-                });
-                if let Some(diag) = matched_diag {
-                    let device_label = match diag.actual_device {
-                        ActualDevice::DirectMl => "DirectML".to_string(),
-                        ActualDevice::Cpu => "CPU".to_string(),
-                        ActualDevice::Unknown => "未知".to_string(),
-                    };
-                    ModelDeviceStatus {
-                        label,
-                        file_ready,
-                        device_label,
-                        device_warning: diag.device_warning.clone(),
-                        is_fallback: diag.device_warning.is_some(),
-                    }
-                } else {
-                    ModelDeviceStatus {
-                        label,
-                        file_ready,
-                        device_label: if file_ready {
-                            "就绪 · 未加载".to_string()
-                        } else {
-                            "缺失".to_string()
-                        },
-                        device_warning: None,
-                        is_fallback: false,
-                    }
-                }
-            })
-            .collect()
     }
 
     pub fn included(&self, item: &MatchItem) -> bool {

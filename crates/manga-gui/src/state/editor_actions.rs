@@ -106,7 +106,6 @@ impl AppState {
                                 top,
                                 Some(snap.mask),
                                 snap.review_text,
-                                true,
                                 snap.meta.saved_png_path.clone(),
                             );
                             let out_image = session.out_image.clone();
@@ -150,7 +149,6 @@ impl AppState {
                                     loaded.top,
                                     Some(loaded.mask),
                                     loaded.review_text,
-                                    true,
                                     loaded.meta.saved_png_path.clone(),
                                 );
                                 let out_image = session.out_image.clone();
@@ -231,7 +229,6 @@ impl AppState {
                                     layers.top,
                                     layers.mask,
                                     layers.review_text,
-                                    false,
                                     None,
                                 );
                                 let out_image = session.out_image.clone();
@@ -462,12 +459,10 @@ impl AppState {
 
     pub fn editor_zoom_by(&mut self, factor: f32) {
         self.editor_zoom = (self.editor_zoom * factor).clamp(0.25, 6.0);
-        self.zoom_percent = (self.editor_zoom * 100.0).round() as u32;
     }
 
     pub fn editor_reset_view(&mut self) {
         self.editor_zoom = 1.0;
-        self.zoom_percent = 100;
         self.editor_pan = (0.0, 0.0);
     }
 
@@ -549,62 +544,6 @@ impl AppState {
         (ok, dropped)
     }
 
-    pub fn save_current_editor_page(&mut self) -> Result<PathBuf, String> {
-        let raw_root = self.config.match_to_dir.clone();
-        let Some(preview) = self.preview.as_mut() else {
-            return Err("当前没有打开编辑中的页面".to_string());
-        };
-        let Some(editor) = preview.editor.as_mut() else {
-            return Err("当前预览不支持编辑保存".to_string());
-        };
-        let png_path = editor
-            .saved_output_path
-            .clone()
-            .unwrap_or_else(|| output_png_path_for_page(&raw_root, &editor.raw_page));
-        let mrp_path = project_path_for_page(&raw_root, &editor.raw_page);
-        if let Some(parent) = png_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("无法创建成图输出目录: {e}"))?;
-        }
-        let flattened = editor.compose_flattened_rgb();
-        flattened
-            .save(&png_path)
-            .map_err(|e| format!("保存成图失败: {e}"))?;
-
-        let (w, h) = editor.dimensions();
-        let issue_pixel_count = editor.issue_pixel_count;
-        let meta = ProjectMeta {
-            version: 1,
-            raw_path: editor.raw_page.path.clone(),
-            raw_region: editor.raw_page.region,
-            top_path: editor.top_page.as_ref().map(|p| p.path.clone()),
-            width: w,
-            height: h,
-            saved_png_path: Some(png_path.clone()),
-            edited: true,
-            issue_pixel_count: Some(issue_pixel_count),
-        };
-        save_lightweight_project(
-            &mrp_path,
-            &meta,
-            &editor.top,
-            &editor.mask,
-            editor.review_text.as_ref(),
-        )
-        .map_err(|e| format!("保存轻量化工程 (.mrp) 失败: {e}"))?;
-
-        let row_idx = editor.row_idx;
-        editor.mark_saved();
-        editor.from_project = true;
-        editor.saved_output_path = Some(png_path.clone());
-        self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
-        self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
-        self.editor_saved_rows.insert(row_idx);
-        self.editor_last_saved_path = Some(png_path.clone());
-        self.error_message = None;
-        self.status_message = format!("已保存：{}", png_path.display());
-        Ok(png_path)
-    }
-
     pub fn save_current_editor_page_async(&mut self) -> Result<PathBuf, String> {
         let raw_root = self.config.match_to_dir.clone();
         let Some(preview) = self.preview.as_mut() else {
@@ -638,7 +577,6 @@ impl AppState {
         let row_idx = editor.row_idx;
 
         editor.mark_saved();
-        editor.from_project = true;
         editor.saved_output_path = Some(png_path.clone());
         self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
         self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
@@ -776,48 +714,6 @@ impl AppState {
         self.run_preview_job(target_row, force_no_mask);
     }
 
-    pub fn editor_step_page(&mut self, forward: bool) {
-        let rows = self.editable_rows();
-        if rows.is_empty() {
-            return;
-        }
-        let cur_row = self
-            .selected_row
-            .or_else(|| {
-                self.preview
-                    .as_ref()
-                    .and_then(|p| p.editor.as_ref().map(|e| e.row_idx))
-            })
-            .unwrap_or(rows[0]);
-        let pos = rows.iter().position(|&r| r == cur_row).unwrap_or(0);
-        let next_pos = if forward {
-            if pos + 1 < rows.len() {
-                pos + 1
-            } else {
-                // Already on the last page: auto-save only when enabled and dirty.
-                if self.editor_auto_save_on_switch
-                    && self
-                        .preview
-                        .as_ref()
-                        .and_then(|p| p.editor.as_ref())
-                        .is_some_and(|e| e.dirty)
-                {
-                    if let Err(err) = self.save_current_editor_page_async() {
-                        self.error_message = Some(err);
-                    }
-                }
-                return;
-            }
-        } else if pos > 0 {
-            pos - 1
-        } else {
-            return;
-        };
-        let target_row = rows[next_pos];
-        let auto_save = self.editor_auto_save_on_switch;
-        self.editor_navigate_to(target_row, auto_save);
-    }
-
     pub fn open_editor_for_row(&mut self, row_idx: usize) {
         self.active_tab = ActiveTab::Editor;
         self.drawer_open = false;
@@ -825,10 +721,6 @@ impl AppState {
         self.selected_candidate = None;
         self.compare_raw_only = false;
         self.run_preview_job(row_idx, self.blank_patch());
-    }
-
-    pub fn ensure_editor_queue_from_folders(&mut self) {
-        self.start_editor_queue_load_async();
     }
 
     pub fn start_editor_queue_load_async(&mut self) {

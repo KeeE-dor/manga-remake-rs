@@ -21,9 +21,6 @@ impl AppState {
         {
             self.active_tab = tab;
         }
-        if let Some(v) = obj.get("show_all_matches").and_then(|v| v.as_bool()) {
-            self.show_all_matches = v;
-        }
         if let Some(v) = obj.get("drawer_open").and_then(|v| v.as_bool()) {
             self.drawer_open = v;
         }
@@ -85,7 +82,6 @@ impl AppState {
         self.config = saved.config;
         self.theme = saved.theme;
         self.active_tab = saved.active_tab;
-        self.show_all_matches = saved.show_all_matches;
         self.drawer_open = saved.drawer_open;
         self.editor_auto_save_on_switch = saved.editor_auto_save_on_switch;
 
@@ -102,23 +98,15 @@ impl AppState {
     }
 
     pub fn blank_patch(&self) -> bool {
-        self.active_tab == ActiveTab::PatchMask && !self.patch_prepaint
+        false
     }
 
     pub fn effective_output(&self) -> OutputMode {
-        match self.active_tab {
-            ActiveTab::PatchMask if self.patch_layers => OutputMode::LayeredFolder,
-            ActiveTab::PatchMask => OutputMode::NativePsd,
-            _ => self.config.output_mode,
-        }
+        self.config.output_mode
     }
 
     pub fn effective_blend(&self) -> BlendMode {
-        if self.active_tab == ActiveTab::PatchMask {
-            BlendMode::SoftAlpha
-        } else {
-            self.config.blend_mode
-        }
+        self.config.blend_mode
     }
 
     pub(super) fn render_config(&self) -> ConfigV2 {
@@ -193,40 +181,12 @@ impl AppState {
             config: self.config.clone(),
             theme: self.theme,
             active_tab: self.active_tab,
-            show_all_matches: self.show_all_matches,
             drawer_open: self.drawer_open,
             editor_auto_save_on_switch: self.editor_auto_save_on_switch,
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = write_file_atomic(&path, &json);
         }
-    }
-
-
-    pub fn cycle_blend_mode(&mut self) {
-        self.config.blend_mode = match self.config.blend_mode {
-            BlendMode::SoftAlpha => BlendMode::Poisson,
-            BlendMode::Poisson => BlendMode::SoftAlpha,
-        };
-        self.save_settings();
-    }
-
-    pub fn cycle_output_mode(&mut self) {
-        self.config.output_mode = match self.config.output_mode {
-            OutputMode::DirectImage => OutputMode::NativePsd,
-            OutputMode::NativePsd => OutputMode::LayeredFolder,
-            OutputMode::LayeredFolder => OutputMode::DirectImage,
-        };
-        self.save_settings();
-    }
-
-    pub fn cycle_output_format(&mut self) {
-        self.config.output_format = match self.config.output_format {
-            OutputFormat::Png => OutputFormat::Jpg,
-            OutputFormat::Jpg => OutputFormat::Webp,
-            OutputFormat::Webp => OutputFormat::Png,
-        };
-        self.save_settings();
     }
 }
 

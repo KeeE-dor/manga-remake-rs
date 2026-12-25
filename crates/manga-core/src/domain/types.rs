@@ -169,17 +169,14 @@ impl MatchDecision {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ConflictPolicy {
+    #[default]
     FailOnConflict,
     SaveNewVersion,
     Overwrite,
 }
 
-impl Default for ConflictPolicy {
-    fn default() -> Self {
-        Self::FailOnConflict
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PagePlan {

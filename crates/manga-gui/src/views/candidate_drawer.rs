@@ -37,7 +37,7 @@ pub fn render_candidate_drawer(
                 .text_color(rgb(pal.text_muted))
                 .child("×")
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.state.drawer_open = false;
                         this.save_config();
                         cx.notify();
@@ -130,7 +130,7 @@ fn render_candidates_panel(
                 .text_color(rgb(pal.accent_text))
                 .child("同时配对")
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    let _ = reuse.update(cx, |this, cx| {
+                    reuse.update(cx, |this, cx| {
                         this.state.confirm_reuse(row, cand);
                         cx.notify();
                     });
@@ -148,7 +148,7 @@ fn render_candidates_panel(
                     .text_color(rgb(pal.text_main))
                     .child(if swap { "交换" } else { "转移" })
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        let _ = confirm.update(cx, |this, cx| {
+                        confirm.update(cx, |this, cx| {
                             this.state.confirm_transfer(row, cand, owner);
                             cx.notify();
                         });
@@ -161,7 +161,7 @@ fn render_candidates_panel(
                 .p(px(6.))
                 .child("取消")
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    let _ = cancel.update(cx, |this, cx| {
+                    cancel.update(cx, |this, cx| {
                         this.state.selected_candidate = None;
                         cx.notify();
                     });
@@ -237,7 +237,7 @@ fn render_candidates_panel(
                             })
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                let _ = ent.update(cx, |this, cx| {
+                                ent.update(cx, |this, cx| {
                                     this.state.pick_candidate(row, idx);
                                     cx.notify();
                                 });

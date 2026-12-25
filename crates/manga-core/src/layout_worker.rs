@@ -27,11 +27,9 @@ fn push_unique_file(out: &mut Vec<PathBuf>, path: PathBuf) {
 }
 
 fn collect_conda_env_candidates(base_dir: &Path, env_name: &str, out: &mut Vec<PathBuf>) {
-    for root in [Some(base_dir), base_dir.parent()] {
-        if let Some(root) = root {
-            for rel in ["python.exe", "bin/python"] {
-                push_unique_file(out, root.join("envs").join(env_name).join(rel));
-            }
+    for root in [Some(base_dir), base_dir.parent()].into_iter().flatten() {
+        for rel in ["python.exe", "bin/python"] {
+            push_unique_file(out, root.join("envs").join(env_name).join(rel));
         }
     }
 }

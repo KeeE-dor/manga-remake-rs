@@ -1,4 +1,5 @@
     use super::*;
+    use manga_core::ports::Embedding;
     use manga_core::split::CropRegion;
 
     #[test]
@@ -31,7 +32,7 @@
             st.config.roma_refine=std::env::var_os("CHECK_ROMA").is_some();
         }
         st.run_by_order_match();
-        st.active_tab = ActiveTab::PatchMask;
+        st.config.output_mode = OutputMode::NativePsd;
         st.run_batch_job(st.blank_patch());
         for _ in 0..24000 {
             st.poll_events();
@@ -76,25 +77,10 @@
     }
 
     #[test]
-    fn patch_defaults_to_painted_psd_without_changing_remake_settings() {
+    fn legacy_patch_mask_tab_alias_deserializes_to_remake() {
         let mut st = make_test_state();
-        st.config.output_mode = OutputMode::DirectImage;
-        st.config.blend_mode = BlendMode::Poisson;
-        st.active_tab = ActiveTab::PatchMask;
-        assert!(!st.blank_patch());
-        let plan = st.freeze_job_plan("batch", vec![]).unwrap();
-        assert!(plan.output_root.ends_with("remake_psd"));
-        let cfg = plan.config_snapshot.to_legacy();
-        assert!(matches!(cfg.output_mode, OutputMode::NativePsd));
-        assert!(matches!(cfg.blend_mode, BlendMode::SoftAlpha));
-        st.patch_prepaint = false;
-        st.patch_layers = true;
-        assert!(st.blank_patch());
-        assert!(matches!(st.effective_output(), OutputMode::LayeredFolder));
-        st.active_tab = ActiveTab::Remake;
-        assert!(!st.blank_patch());
-        assert!(matches!(st.effective_output(), OutputMode::DirectImage));
-        assert!(matches!(st.effective_blend(), BlendMode::Poisson));
+        st.apply_loaded_settings_json(r#"{"active_tab":"PatchMask"}"#);
+        assert_eq!(st.active_tab, ActiveTab::Remake);
     }
 
     #[test]
@@ -310,9 +296,11 @@
     #[test]
     fn legacy_alignment_loads_usable_resize_and_preserves_filters() {
         let mut st = make_test_state();
-        let mut cfg = RemakeConfig::default();
-        cfg.align_mode = AlignMode::Homography;
-        cfg.similar_threshold = 0.81;
+        let cfg = RemakeConfig {
+            align_mode: AlignMode::Homography,
+            similar_threshold: 0.81,
+            ..Default::default()
+        };
         let json = serde_json::json!({"config":cfg});
         st.apply_loaded_settings_json(&json.to_string());
         if model_present("xfeat_backbone.onnx.data") {
@@ -577,13 +565,15 @@
 
     #[test]
     fn test_new_p0_p1_settings_roundtrip_persistence() {
-        let mut cfg = RemakeConfig::default();
-        cfg.segment_model = SegmentModel::HybridTextBubble;
-        cfg.preserve_bubble_border = false;
-        cfg.enable_nonrigid_refine = true;
-        cfg.align_review_mae_threshold = 34.0;
-        cfg.selection_contract = 3;
-        cfg.selection_feather = 2.5;
+        let cfg = RemakeConfig {
+            segment_model: SegmentModel::HybridTextBubble,
+            preserve_bubble_border: false,
+            enable_nonrigid_refine: true,
+            align_review_mae_threshold: 34.0,
+            selection_contract: 3,
+            selection_feather: 2.5,
+            ..Default::default()
+        };
 
         let v2 = ConfigV2::from_legacy(&cfg);
         let json = serde_json::to_string_pretty(&v2).expect("serialize ConfigV2");
@@ -591,8 +581,8 @@
         let roundtrip = parsed.to_legacy();
 
         assert_eq!(roundtrip.segment_model, SegmentModel::HybridTextBubble);
-        assert_eq!(roundtrip.preserve_bubble_border, false);
-        assert_eq!(roundtrip.enable_nonrigid_refine, true);
+        assert!(!roundtrip.preserve_bubble_border);
+        assert!(roundtrip.enable_nonrigid_refine);
         assert!((roundtrip.align_review_mae_threshold - 34.0).abs() < 1e-4);
         assert_eq!(roundtrip.selection_contract, 3);
         assert!((roundtrip.selection_feather - 2.5).abs() < 1e-4);
@@ -601,20 +591,15 @@
     fn make_test_state() -> AppState {
         let (event_tx, event_rx) = flume::unbounded();
         AppState {
-            patch_prepaint: true,
-            patch_layers: false,
             config: RemakeConfig::default(),
             active_tab: ActiveTab::Remake,
             theme: ThemeMode::Dark,
             raw_pages: Vec::new(),
             candidate_pages: Vec::new(),
             match_items: Vec::new(),
-            cached_raw_embeddings: None,
-            cached_cand_embeddings: None,
             cached_similarity_matrix: None,
             allow_duplicate_manual: false,
             match_stats: MatchStats::default(),
-            show_all_matches: true,
             match_filter: MatchFilter::All,
             sort_scores: None,
             sort_anomalies: false,
@@ -628,7 +613,6 @@
             selected_row: None,
             selected_candidate: None,
             drawer_open: false,
-            drawer_mode: DrawerMode::Candidates,
             folder_pending: false,
             run_state: RunState::default(),
             active_job_id: 0,
@@ -638,7 +622,6 @@
             cancel_flag: Arc::new(AtomicBool::new(false)),
             page_outcomes: BTreeMap::new(),
             page_reports: BTreeMap::new(),
-            last_batch_persisted_path: None,
             status_message: String::new(),
             error_message: None,
             config_warning: None,
@@ -652,7 +635,6 @@
             preview: None,
             preview_open: false,
             preview_loading: false,
-            split_ratio: 0.5,
             show_mask_overlay: false,
             show_issue_overlay: false,
             compare_raw_only: false,
@@ -686,7 +668,6 @@
             editor_save_seq: 0,
             editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
-            zoom_percent: 100,
             last_results: Vec::new(),
             last_rename_report: None,
             rename_output_dir: None,
@@ -697,18 +678,19 @@
 
     #[test]
     fn test_old_config_with_unavailable_options_is_not_rewritten_and_warns() {
-        let mut cfg = RemakeConfig::default();
-        cfg.matcher_model = MatcherModel::Dinov2;
-        cfg.segment_model = SegmentModel::ComicTextDetector;
-        cfg.align_mode = AlignMode::Tps;
-        cfg.enable_bubble_upscale = true;
+        let cfg = RemakeConfig {
+            matcher_model: MatcherModel::Dinov2,
+            segment_model: SegmentModel::ComicTextDetector,
+            align_mode: AlignMode::Tps,
+            enable_bubble_upscale: true,
+            ..Default::default()
+        };
 
         let mut state = make_test_state();
         state.apply_loaded_settings(PersistedSettings {
             config: cfg.clone(),
             theme: ThemeMode::Dark,
             active_tab: ActiveTab::Remake,
-            show_all_matches: true,
             drawer_open: true,
             editor_auto_save_on_switch: true,
         });
@@ -722,9 +704,11 @@
 
     #[test]
     fn test_try_build_predictor_rejects_comic_text_detector() {
-        let mut cfg = RemakeConfig::default();
-        cfg.align_mode = AlignMode::DirectResize;
-        cfg.segment_model = SegmentModel::ComicTextDetector;
+        let cfg = RemakeConfig {
+            align_mode: AlignMode::DirectResize,
+            segment_model: SegmentModel::ComicTextDetector,
+            ..Default::default()
+        };
         let cfg_v2 = ConfigV2::from_legacy(&cfg);
         let state = make_test_state();
         let res =

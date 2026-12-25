@@ -49,12 +49,7 @@ pub fn render_settings_view(
         .border_color(rgb(pal.border))
         .child(sliding_underline)
         .children(tabs.iter().map(|&(sec, label)| {
-            let active = state.settings_section == sec
-                || (sec == SettingsSection::Models
-                    && matches!(
-                        state.settings_section,
-                        SettingsSection::Match | SettingsSection::Enhance
-                    ));
+            let active = state.settings_section == sec;
             let ent = entity.clone();
             div()
                 .w(px(SETTINGS_TAB_WIDTH))
@@ -65,7 +60,7 @@ pub fn render_settings_view(
                 .justify_center()
                 .py(px(2.0))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.state.settings_section = sec;
                         this.state.open_settings_dropdown = None;
                         this.state.hovered_setting_id = None;
@@ -95,7 +90,7 @@ pub fn render_settings_view(
         }));
 
     let content = match state.settings_section {
-        SettingsSection::Models | SettingsSection::Match | SettingsSection::Enhance => {
+        SettingsSection::Models => {
             render_general_section(state, pal, anim, entity)
         }
         SettingsSection::AlignSegment => render_koharu_align_section(state, pal, anim, entity),
@@ -346,7 +341,7 @@ fn render_koharu_align_section(
                     pal,
                     format!("{:.1}", state.config.align_review_mae_threshold),
                     move |cx| {
-                        let _ = ent_mae_dec.update(cx, |this, cx| {
+                        ent_mae_dec.update(cx, |this, cx| {
                             this.state.config.align_review_mae_threshold =
                                 (this.state.config.align_review_mae_threshold - 2.0)
                                     .clamp(6.0, 60.0);
@@ -355,7 +350,7 @@ fn render_koharu_align_section(
                         });
                     },
                     move |cx| {
-                        let _ = ent_mae_inc.update(cx, |this, cx| {
+                        ent_mae_inc.update(cx, |this, cx| {
                             this.state.config.align_review_mae_threshold =
                                 (this.state.config.align_review_mae_threshold + 2.0)
                                     .clamp(6.0, 60.0);
@@ -511,7 +506,7 @@ fn render_export_rename_section(
                             .text_color(rgb(pal.text_main))
                             .child("选择目录...")
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = pick_ent.update(cx, |this, cx| {
+                                pick_ent.update(cx, |this, cx| {
                                     this.state.pick_folder_for_rename_output();
                                     cx.notify();
                                 });
@@ -529,7 +524,7 @@ fn render_export_rename_section(
                                 .text_color(rgb(pal.text_muted))
                                 .child("恢复默认")
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    let _ = reset_ent.update(cx, |this, cx| {
+                                    reset_ent.update(cx, |this, cx| {
                                         this.state.rename_output_dir = None;
                                         cx.notify();
                                     });
@@ -592,6 +587,7 @@ fn setting_group(pal: &ThemePalette, title: &'static str, rows: Vec<AnyElement>)
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setting_row(
     state: &AppState,
     pal: &ThemePalette,
@@ -634,7 +630,7 @@ fn setting_row(
                         .text_sm()
                         .text_color(rgb(pal.text_main))
                         .on_hover(move |hovered, _, cx| {
-                            let _ = entity.update(cx, |this, cx| {
+                            entity.update(cx, |this, cx| {
                                 if *hovered {
                                     if this.state.hovered_setting_id != Some(row_id) {
                                         this.state.hovered_setting_id = Some(row_id);
@@ -677,6 +673,7 @@ fn setting_row(
     row.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setting_toggle_row(
     state: &AppState,
     pal: &ThemePalette,
@@ -709,7 +706,7 @@ fn setting_toggle_row(
                 .bg(rgb(0xffffff)),
         )
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            let _ = ent_toggle.update(cx, |this, cx| {
+            ent_toggle.update(cx, |this, cx| {
                 toggle(this);
                 this.save_config();
                 cx.notify();
@@ -732,6 +729,7 @@ fn setting_toggle_row(
 
 type SelectOption = (&'static str, bool, Box<dyn Fn(&mut MangaRemakeApp)>);
 
+#[allow(clippy::too_many_arguments)]
 fn setting_select_row(
     state: &AppState,
     pal: &ThemePalette,
@@ -790,7 +788,7 @@ fn setting_select_row(
                         .child(if is_open { "▴" } else { "▾" }),
                 )
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    let _ = ent_toggle.update(cx, |this, cx| {
+                    ent_toggle.update(cx, |this, cx| {
                         let next = if is_open { None } else { Some(dropdown_id) };
                         this.state.open_settings_dropdown = next;
                         this.anim.notify_dropdown_state(next);
@@ -855,7 +853,7 @@ fn setting_select_row(
                                 .child(if selected { "✓" } else { "" }),
                         )
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            let _ = ent_opt.update(cx, |this, cx| {
+                            ent_opt.update(cx, |this, cx| {
                                 on_select(this);
                                 this.state.open_settings_dropdown = None;
                                 this.anim.notify_dropdown_state(None);

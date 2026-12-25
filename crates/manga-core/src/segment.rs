@@ -1113,8 +1113,10 @@ mod tests {
             }
         }
 
-        let mut cfg = RemakeConfig::default();
-        cfg.tiled_inference = false;
+        let cfg = RemakeConfig {
+            tiled_inference: false,
+            ..Default::default()
+        };
         let dual = detector
             .predict_dual(&base, &top, &cfg)
             .expect("CTD dual text inference should succeed");

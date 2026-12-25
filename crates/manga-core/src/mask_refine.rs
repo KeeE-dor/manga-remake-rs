@@ -169,7 +169,7 @@ pub fn preserve_shared_lineart_and_borders(
         let mb = min_base_3x3[idx];
         let cs_val = cs_raw.map(|raw| raw[idx]);
 
-        let cs_ok = cs_val.map_or(true, |v| v <= 55);
+        let cs_ok = cs_val.is_none_or(|v| v <= 55);
         let luma_diff = (lb - lt).abs();
         let no_drastic_contrast = luma_diff <= 115.0 && lt <= 185.0;
 
@@ -198,7 +198,7 @@ pub fn preserve_shared_lineart_and_borders(
         let in_border_ring = (1..=5).contains(&d);
         let factor = if in_border_ring {
             1.0 - 0.95 * lineart_conf
-        } else if cs_val.map_or(true, |v| v <= 40) {
+        } else if cs_val.is_none_or(|v| v <= 40) {
             1.0 - 0.85 * lineart_conf
         } else {
             1.0 - 0.55 * lineart_conf
@@ -277,7 +277,7 @@ mod tests {
         // 3px black speech-bubble border covering [20..100, 20..100]
         for y in 20..100 {
             for x in 20..100 {
-                let on_border = x < 23 || x >= 97 || y < 23 || y >= 97;
+                let on_border = !(23..97).contains(&x) || !(23..97).contains(&y);
                 if on_border {
                     base.put_pixel(x, y, Rgb([12, 12, 12]));
                     top.put_pixel(x, y, Rgb([16, 16, 16]));

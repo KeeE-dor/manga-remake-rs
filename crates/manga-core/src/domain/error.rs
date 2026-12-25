@@ -161,7 +161,7 @@ impl From<EngineError> for CoreError {
     fn from(err: EngineError) -> Self {
         let msg = err.to_string();
         match err.code {
-            ErrorCode::Io => CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, msg)),
+            ErrorCode::Io => CoreError::Io(std::io::Error::other(msg)),
             ErrorCode::InvalidConfig
             | ErrorCode::MissingModel
             | ErrorCode::InputChanged

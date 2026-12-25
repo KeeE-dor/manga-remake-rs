@@ -26,16 +26,13 @@ pub enum CropRegion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ReadingDirection {
+    #[default]
     RightToLeft,
     LeftToRight,
 }
 
-impl Default for ReadingDirection {
-    fn default() -> Self {
-        Self::RightToLeft
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanOptions {

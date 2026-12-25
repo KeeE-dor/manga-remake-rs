@@ -145,13 +145,15 @@ mod tests {
 
     #[test]
     fn test_config_migration_is_idempotent_and_preserves_unknown_fields() {
-        let mut legacy = RemakeConfig::default();
-        legacy.matcher_model = MatcherModel::Dinov2;
-        legacy.align_mode = AlignMode::Tps;
-        legacy.segment_model = SegmentModel::ComicTextDetector;
-        legacy.blend_mode = BlendMode::Poisson;
-        legacy.output_mode = OutputMode::NativePsd;
-        legacy.similar_threshold = 0.82;
+        let legacy = RemakeConfig {
+            matcher_model: MatcherModel::Dinov2,
+            align_mode: AlignMode::Tps,
+            segment_model: SegmentModel::ComicTextDetector,
+            blend_mode: BlendMode::Poisson,
+            output_mode: OutputMode::NativePsd,
+            similar_threshold: 0.82,
+            ..Default::default()
+        };
 
         let mut unknown = BTreeMap::new();
         unknown.insert(

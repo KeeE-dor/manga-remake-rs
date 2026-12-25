@@ -105,7 +105,7 @@ pub(super) fn render_editor_toolbar(
         )
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
             if let Some(r) = map_slider_x_to_radius(ev.position.x, sb_down.get()) {
-                let _ = ent_sb_down.update(cx, |this, cx| {
+                ent_sb_down.update(cx, |this, cx| {
                     this.state.brush_slider_dragging = true;
                     this.state.editor_brush_radius = r;
                     cx.notify();
@@ -114,7 +114,7 @@ pub(super) fn render_editor_toolbar(
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
             let b = sb_move.get();
-            let _ = ent_sb_move.update(cx, |this, cx| {
+            ent_sb_move.update(cx, |this, cx| {
                 if this.state.brush_slider_dragging {
                     if let Some(r) = map_slider_x_to_radius(ev.position.x, b) {
                         this.state.editor_brush_radius = r;
@@ -124,13 +124,13 @@ pub(super) fn render_editor_toolbar(
             });
         })
         .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
-            let _ = ent_sb_up.update(cx, |this, cx| {
+            ent_sb_up.update(cx, |this, cx| {
                 this.state.brush_slider_dragging = false;
                 cx.notify();
             });
         })
         .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
-            let _ = ent_sb_up_out.update(cx, |this, cx| {
+            ent_sb_up_out.update(cx, |this, cx| {
                 this.state.brush_slider_dragging = false;
                 cx.notify();
             });
@@ -195,7 +195,7 @@ pub(super) fn render_editor_toolbar(
         )
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
             if let Some(p) = map_slider_x_to_percent(ev.position.x, hb_down.get()) {
-                let _ = ent_hb_down.update(cx, |this, cx| {
+                ent_hb_down.update(cx, |this, cx| {
                     this.state.hardness_slider_dragging = true;
                     this.state.editor_brush_hardness = p;
                     cx.notify();
@@ -204,7 +204,7 @@ pub(super) fn render_editor_toolbar(
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
             let b = hb_move.get();
-            let _ = ent_hb_move.update(cx, |this, cx| {
+            ent_hb_move.update(cx, |this, cx| {
                 if this.state.hardness_slider_dragging {
                     if let Some(p) = map_slider_x_to_percent(ev.position.x, b) {
                         this.state.editor_brush_hardness = p;
@@ -214,13 +214,13 @@ pub(super) fn render_editor_toolbar(
             });
         })
         .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
-            let _ = ent_hb_up.update(cx, |this, cx| {
+            ent_hb_up.update(cx, |this, cx| {
                 this.state.hardness_slider_dragging = false;
                 cx.notify();
             });
         })
         .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
-            let _ = ent_hb_up_out.update(cx, |this, cx| {
+            ent_hb_up_out.update(cx, |this, cx| {
                 this.state.hardness_slider_dragging = false;
                 cx.notify();
             });
@@ -316,7 +316,7 @@ pub(super) fn render_editor_toolbar(
                             pal,
                             if dual_mode { "双图" } else { "单图" },
                             move |_win, cx| {
-                                let _ = ent_view_toggle.update(cx, |this, cx| {
+                                ent_view_toggle.update(cx, |this, cx| {
                                     this.state.editor_view_mode =
                                         if this.state.editor_view_mode == EditorViewMode::SideBySide
                                         {
@@ -329,7 +329,7 @@ pub(super) fn render_editor_toolbar(
                             },
                         ))
                         .child(accent_btn(pal, "保存", move |_win, cx| {
-                            let _ = ent_save.update(cx, |this, cx| {
+                            ent_save.update(cx, |this, cx| {
                                 if let Err(e) = this.state.save_current_editor_page_async() {
                                     this.state.error_message = Some(e);
                                 }
@@ -379,7 +379,7 @@ pub(super) fn render_editor_toolbar(
                                         .child(if is_paint_white { "涂白" } else { "涂黑" }),
                                 )
                                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                    let _ = ent_brush_mode.update(cx, |this, cx| {
+                                    ent_brush_mode.update(cx, |this, cx| {
                                         this.state.editor_brush_mode =
                                             this.state.editor_brush_mode.opposite();
                                         cx.notify();
@@ -393,14 +393,14 @@ pub(super) fn render_editor_toolbar(
                                 .child("大小"),
                         )
                         .child(ctrl_btn(pal, "-", move |_win, cx| {
-                            let _ = ent_brush_dec.update(cx, |this, cx| {
+                            ent_brush_dec.update(cx, |this, cx| {
                                 this.state.editor_adjust_brush(-2);
                                 cx.notify();
                             });
                         }))
                         .child(continuous_brush_slider)
                         .child(ctrl_btn(pal, "+", move |_win, cx| {
-                            let _ = ent_brush_inc.update(cx, |this, cx| {
+                            ent_brush_inc.update(cx, |this, cx| {
                                 this.state.editor_adjust_brush(2);
                                 cx.notify();
                             });
@@ -420,14 +420,14 @@ pub(super) fn render_editor_toolbar(
                                 .child("硬度"),
                         )
                         .child(ctrl_btn(pal, "-", move |_win, cx| {
-                            let _ = ent_hard_dec.update(cx, |this, cx| {
+                            ent_hard_dec.update(cx, |this, cx| {
                                 this.state.editor_adjust_hardness(-10);
                                 cx.notify();
                             });
                         }))
                         .child(continuous_hardness_slider)
                         .child(ctrl_btn(pal, "+", move |_win, cx| {
-                            let _ = ent_hard_inc.update(cx, |this, cx| {
+                            ent_hard_inc.update(cx, |this, cx| {
                                 this.state.editor_adjust_hardness(10);
                                 cx.notify();
                             });
@@ -452,7 +452,7 @@ pub(super) fn render_editor_toolbar(
                             "异常",
                             state.show_issue_overlay,
                             move |_win, cx| {
-                                let _ = ent_issue.update(cx, |this, cx| {
+                                ent_issue.update(cx, |this, cx| {
                                     this.state.show_issue_overlay = !this.state.show_issue_overlay;
                                     cx.notify();
                                 });
@@ -463,7 +463,7 @@ pub(super) fn render_editor_toolbar(
                             "蒙版",
                             state.show_mask_overlay,
                             move |win, cx| {
-                                let _ = ent_mask.update(cx, |this, cx| {
+                                ent_mask.update(cx, |this, cx| {
                                     for old in this.state.editor_toggle_mask_overlay() {
                                         let _ = win.drop_image(old);
                                     }
@@ -476,14 +476,14 @@ pub(super) fn render_editor_toolbar(
                             "原图",
                             state.compare_raw_only,
                             move |_win, cx| {
-                                let _ = ent_compare.update(cx, |this, cx| {
+                                ent_compare.update(cx, |this, cx| {
                                     this.state.compare_raw_only = !this.state.compare_raw_only;
                                     cx.notify();
                                 });
                             },
                         ))
                         .child(ctrl_btn(pal, "-", move |_win, cx| {
-                            let _ = ent_zoom_out.update(cx, |this, cx| {
+                            ent_zoom_out.update(cx, |this, cx| {
                                 this.state.editor_zoom_by(1.0 / 1.18);
                                 cx.notify();
                             });
@@ -493,16 +493,16 @@ pub(super) fn render_editor_toolbar(
                                 .text_xs()
                                 .font_family("Consolas")
                                 .text_color(rgb(pal.text_main))
-                                .child(format!("{}%", state.zoom_percent)),
+                                .child(format!("{}%", (state.editor_zoom * 100.0).round() as u32)),
                         )
                         .child(ctrl_btn(pal, "+", move |_win, cx| {
-                            let _ = ent_zoom_in.update(cx, |this, cx| {
+                            ent_zoom_in.update(cx, |this, cx| {
                                 this.state.editor_zoom_by(1.18);
                                 cx.notify();
                             });
                         }))
                         .child(ctrl_btn(pal, "重置", move |_win, cx| {
-                            let _ = ent_reset_view.update(cx, |this, cx| {
+                            ent_reset_view.update(cx, |this, cx| {
                                 this.state.editor_reset_view();
                                 cx.notify();
                             });

@@ -222,7 +222,8 @@ pub fn refine_local_mesh(
         .flat_map(|gy| (1..GRID_CELLS).map(move |gx| (gx, gy)))
         .collect();
 
-    let raw_hits: Vec<(usize, usize, Option<(f32, f32)>)> = interior_coords
+    type GridNodeHit = (usize, usize, Option<(f32, f32)>);
+    let raw_hits: Vec<GridNodeHit> = interior_coords
         .into_par_iter()
         .map(|(gx, gy)| {
             let cx = (gx as f32 * cell_w).round() as i32;

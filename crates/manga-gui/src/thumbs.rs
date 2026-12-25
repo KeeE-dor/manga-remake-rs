@@ -175,23 +175,6 @@ impl ThumbCache {
         None
     }
 
-    pub fn get_or_request(
-        &self,
-        key: &ThumbKey,
-        loader: impl FnOnce() -> Option<RgbaImage>,
-    ) -> Option<Arc<RenderImage>> {
-        if let Some(hit) = self.get(key) {
-            return Some(hit);
-        }
-        let rgba = loader()?;
-        let bytes = (rgba.width() as usize)
-            .saturating_mul(rgba.height() as usize)
-            .saturating_mul(4);
-        let img = rgba_to_render_image(rgba);
-        self.insert_with_bytes(key.clone(), img.clone(), bytes);
-        Some(img)
-    }
-
     pub fn insert(&self, key: ThumbKey, img: Arc<RenderImage>) {
         let estimated_bytes = (THUMB_W as usize)
             .saturating_mul(THUMB_H as usize)
@@ -214,35 +197,6 @@ impl ThumbCache {
         guard.map.insert(key, ThumbEntry { image: img, bytes });
         guard.evict_over_limits();
     }
-
-    pub fn prefetch_pages(&self, pages: &[PageRef], on_ready: impl Fn() + Send + Sync + 'static) {
-        let cache = self.clone();
-        let owned: Vec<PageRef> = pages.iter().take(64).cloned().collect();
-        std::thread::spawn(move || {
-            use rayon::prelude::*;
-            let batch: Vec<(ThumbKey, Arc<RenderImage>, usize)> = owned
-                .par_iter()
-                .filter_map(|page| {
-                    let key = ThumbKey::from_page(page);
-                    if cache.get(&key).is_some() {
-                        return None;
-                    }
-                    let rgba = resize_page_to_thumb_rgba(page)?;
-                    let bytes = (rgba.width() as usize)
-                        .saturating_mul(rgba.height() as usize)
-                        .saturating_mul(4);
-                    let render_img = rgba_to_render_image(rgba);
-                    Some((key, render_img, bytes))
-                })
-                .collect();
-            if !batch.is_empty() {
-                for (k, v, bytes) in batch {
-                    cache.insert_with_bytes(k, v, bytes);
-                }
-                on_ready();
-            }
-        });
-    }
 }
 
 pub fn resize_page_to_thumb_rgba(page: &PageRef) -> Option<RgbaImage> {
@@ -263,14 +217,14 @@ pub fn resize_page_to_thumb_rgba(page: &PageRef) -> Option<RgbaImage> {
 
     let buf = dst.into_vec();
     let mut rgba = Vec::with_capacity((dst_w * dst_h * 4) as usize);
-    for px in buf.chunks_exact(3) {
+    for px in buf.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
     }
     RgbaImage::from_raw(dst_w, dst_h, rgba)
 }
 
 pub fn rgba_to_render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let frame = Frame::new(rgba);

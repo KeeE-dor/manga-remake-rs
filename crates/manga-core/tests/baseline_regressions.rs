@@ -303,9 +303,11 @@ fn repro_t03_odd_width_spread_preserves_all_columns() {
 fn repro_t01_missing_predictor_must_not_output_full_top() {
     let raw = RgbImage::from_pixel(32, 32, Rgb([20, 20, 20]));
     let top = RgbImage::from_pixel(32, 32, Rgb([230, 230, 230]));
-    let mut cfg = RemakeConfig::default();
-    cfg.align_mode = AlignMode::DirectResize;
-    cfg.auto_color = false;
+    let cfg = RemakeConfig {
+        align_mode: AlignMode::DirectResize,
+        auto_color: false,
+        ..Default::default()
+    };
     let cfg_v2 = ConfigV2::from_legacy(&cfg);
     let plan = PagePlan {
         raw: PageRecord {

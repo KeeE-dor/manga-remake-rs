@@ -268,6 +268,7 @@ pub fn evaluate_tps_quality(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_fallback_or_err(
     requested_algorithm: &str,
     base: &RgbImage,

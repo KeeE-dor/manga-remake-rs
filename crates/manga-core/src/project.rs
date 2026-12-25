@@ -121,8 +121,8 @@ pub fn composite_direct_overlay(base: &RgbImage, top: &RgbImage, mask: &GrayImag
     let m_raw = mask.as_raw();
     let o_raw = out.as_mut();
     let px_count = (w as usize) * (h as usize);
-    for i in 0..px_count {
-        let m = m_raw[i];
+    for (i, &m) in m_raw.iter().take(px_count).enumerate() {
+
         let off = i * 3;
         if m == 255 {
             o_raw[off] = t_raw[off];

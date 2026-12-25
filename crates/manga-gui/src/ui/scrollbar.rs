@@ -116,7 +116,7 @@ pub fn render_vertical_scrollbar(
             drag_down.set(true);
             LAST_DRAG_NOTIFY.with(|cell| cell.set(Some(Instant::now())));
             scroll_to_y(ev.position.y, tb_down.get(), &base_down);
-            let _ = ent_down.update(cx, |_this, cx| cx.notify());
+            ent_down.update(cx, |_this, cx| cx.notify());
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
             if !drag_move.get() {
@@ -124,7 +124,7 @@ pub fn render_vertical_scrollbar(
             }
             if ev.pressed_button != Some(MouseButton::Left) {
                 drag_move.set(false);
-                let _ = ent_move.update(cx, |_this, cx| cx.notify());
+                ent_move.update(cx, |_this, cx| cx.notify());
                 return;
             }
             let now = Instant::now();
@@ -137,19 +137,19 @@ pub fn render_vertical_scrollbar(
             }
             if scroll_to_y(ev.position.y, tb_move.get(), &base_move) {
                 LAST_DRAG_NOTIFY.with(|cell| cell.set(Some(now)));
-                let _ = ent_move.update(cx, |_this, cx| cx.notify());
+                ent_move.update(cx, |_this, cx| cx.notify());
             }
         })
         .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
             if drag_up.replace(false) {
                 LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
-                let _ = ent_up.update(cx, |_this, cx| cx.notify());
+                ent_up.update(cx, |_this, cx| cx.notify());
             }
         })
         .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
             if drag_up_out.replace(false) {
                 LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
-                let _ = ent_up_out.update(cx, |_this, cx| cx.notify());
+                ent_up_out.update(cx, |_this, cx| cx.notify());
             }
         })
         .into_any_element()

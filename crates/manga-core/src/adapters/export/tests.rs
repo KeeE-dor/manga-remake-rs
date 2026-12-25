@@ -25,7 +25,7 @@
             for x in 0..w {
                 base.put_pixel(x, y, Rgb([(x * 10) as u8, (y * 10) as u8, 40]));
                 top.put_pixel(x, y, Rgb([240, (255 - x * 8) as u8, (y * 12) as u8]));
-                let m = if x >= 4 && x < 12 && y >= 4 && y < 12 {
+                let m = if (4..12).contains(&x) && (4..12).contains(&y) {
                     255
                 } else if x < 4 {
                     128
@@ -300,8 +300,8 @@
         for idx in [1, 2] {
             let m = info.layers[idx].mask_image.as_ref().expect("mask channel");
             assert_eq!(m, layers.mask.as_ref().unwrap());
-            assert!(m.as_raw().iter().any(|&v| v == 0));
-            assert!(m.as_raw().iter().any(|&v| v == 255));
+            assert!(m.as_raw().contains(&0));
+            assert!(m.as_raw().contains(&255));
         }
 
         // Preview image equals flattened pixel-for-pixel

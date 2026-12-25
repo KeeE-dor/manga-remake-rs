@@ -81,7 +81,7 @@ pub fn render_sidebar(
                         .child(*label),
                 )
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.set_tab(t);
                         this.kick_anim(cx);
                         cx.notify();
@@ -133,7 +133,7 @@ pub fn render_sidebar(
                 .overflow_hidden()
                 .child(raw_label)
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.state.pick_folder_for_raw();
                         cx.notify();
                     });
@@ -152,7 +152,7 @@ pub fn render_sidebar(
                 .overflow_hidden()
                 .child(top_label)
                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.state.pick_folder_for_top();
                         cx.notify();
                     });

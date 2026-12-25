@@ -129,14 +129,14 @@ fn separable_gaussian_f32(data: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f
         .into_par_iter()
         .flat_map_iter(|y| {
             let mut row = vec![0.0f32; w];
-            for x in 0..w {
+            for (x, slot) in row.iter_mut().enumerate() {
                 let mut acc = 0.0f32;
                 for (k_idx, &kv) in kernel.iter().enumerate() {
                     let offset = k_idx as isize - radius;
                     let nx = (x as isize + offset).clamp(0, w as isize - 1) as usize;
                     acc += data[y * w + nx] * kv;
                 }
-                row[x] = acc;
+                *slot = acc;
             }
             row
         })
@@ -232,7 +232,7 @@ pub fn contract_and_feather_mask(
             .flat_map_iter(|y| {
                 let yi = y as i32;
                 let mut row = vec![0.0f32; wu];
-                for x in 0..wu {
+                for (x, slot) in row.iter_mut().enumerate() {
                     let xi = x as i32;
                     let mut min_val = 1.0f32;
                     for dy in -r..=r {
@@ -245,7 +245,7 @@ pub fn contract_and_feather_mask(
                             }
                         }
                     }
-                    row[x] = min_val;
+                    *slot = min_val;
                 }
                 row
             })

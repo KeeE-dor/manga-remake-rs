@@ -201,12 +201,14 @@ fn e2e_real_manga_all_features() {
     );
 
     println!("\n=== [5/7] 真实 Koharu HighRes + RoMa V2 直接覆盖渲染（3 页真实漫画） ===");
-    let mut legacy_cfg = RemakeConfig::default();
-    legacy_cfg.koharu_layout = true;
-    legacy_cfg.roma_refine = true;
-    legacy_cfg.extract_non_white_text_alpha = true;
-    legacy_cfg.preserve_bubble_border = true;
-    legacy_cfg.tiled_inference = true;
+    let legacy_cfg = RemakeConfig {
+        koharu_layout: true,
+        roma_refine: true,
+        extract_non_white_text_alpha: true,
+        preserve_bubble_border: true,
+        tiled_inference: true,
+        ..Default::default()
+    };
     let mut cfg = ConfigV2::from_legacy(&legacy_cfg);
     cfg.mask.model_id = ids::MASK_HYBRID_TEXT_BUBBLE.to_string();
     cfg.mask.koharu_layout = true;

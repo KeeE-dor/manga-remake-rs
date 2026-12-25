@@ -7,7 +7,7 @@ use crate::editor::{
 use flume::{Receiver, Sender};
 use image::{GrayImage, Luma, RgbImage};
 use manga_core::adapters::{
-    ActualDevice, CachedFeatureExtractor, FeatureCacheConfig, FeatureCacheStore, SessionManager,
+    CachedFeatureExtractor, FeatureCacheConfig, FeatureCacheStore, SessionManager,
 };
 use manga_core::application::{
     is_fatal_batch_error, resolve_page_input_fingerprint, save_persisted_job_record,
@@ -32,7 +32,7 @@ use manga_core::matcher::{
     ResNet50FeatureExtractor,
 };
 use manga_core::ports::OutputPlan;
-use manga_core::ports::{Embedding, FeatureExtractor, RunContext};
+use manga_core::ports::{FeatureExtractor, RunContext};
 use manga_core::project::{
     compute_project_issue_pixels, load_lightweight_project_layers, output_png_path_for_page,
     project_path_for_page,
@@ -48,73 +48,44 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ActiveTab {
-    #[serde(alias = "Match", alias = "AutoRemake", alias = "BatchRename")]
+    #[default]
+    #[serde(
+        alias = "Match",
+        alias = "AutoRemake",
+        alias = "BatchRename",
+        alias = "PatchMask"
+    )]
     Remake,
     Editor,
     Settings,
-    PatchMask,
 }
 
-impl Default for ActiveTab {
-    fn default() -> Self {
-        Self::Remake
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SettingsSection {
+    #[default]
+    #[serde(alias = "Match", alias = "Enhance")]
     Models,
-    Match,
     AlignSegment,
-    Enhance,
     ExportRename,
 }
 
-impl Default for SettingsSection {
-    fn default() -> Self {
-        Self::Models
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawerMode {
-    Params,
-    Candidates,
-}
-
-impl Default for DrawerMode {
-    fn default() -> Self {
-        Self::Params
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MatchFilter {
     Review,
     Excluded,
+    #[default]
     All,
     Matched,
     Unmatched,
 }
 
-impl Default for MatchFilter {
-    fn default() -> Self {
-        Self::All
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
+    #[default]
     Dark,
     Light,
-}
-
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::Dark
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -178,8 +149,6 @@ pub enum WorkerEvent {
         raw_pages: Vec<PageRef>,
         candidate_pages: Vec<PageRef>,
         items: Vec<MatchItem>,
-        raw_embeddings: Vec<Embedding>,
-        cand_embeddings: Vec<Embedding>,
         similarity_matrix: Vec<Vec<Option<f32>>>,
         cache_hits: usize,
         cache_total: usize,
@@ -264,36 +233,21 @@ struct PersistedSettings {
     config: RemakeConfig,
     theme: ThemeMode,
     active_tab: ActiveTab,
-    show_all_matches: bool,
     drawer_open: bool,
     #[serde(default = "default_true")]
     editor_auto_save_on_switch: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ModelDeviceStatus {
-    pub label: &'static str,
-    pub file_ready: bool,
-    pub device_label: String,
-    pub device_warning: Option<String>,
-    pub is_fallback: bool,
-}
-
 pub struct AppState {
-    pub patch_prepaint: bool,
-    pub patch_layers: bool,
     pub config: RemakeConfig,
     pub active_tab: ActiveTab,
     pub theme: ThemeMode,
     pub raw_pages: Vec<PageRef>,
     pub candidate_pages: Vec<PageRef>,
     pub match_items: Vec<MatchItem>,
-    pub cached_raw_embeddings: Option<Vec<Embedding>>,
-    pub cached_cand_embeddings: Option<Vec<Embedding>>,
     pub cached_similarity_matrix: Option<Vec<Vec<Option<f32>>>>,
     pub allow_duplicate_manual: bool,
     pub match_stats: MatchStats,
-    pub show_all_matches: bool,
     pub match_filter: MatchFilter,
     pub sort_scores: Option<bool>,
     pub sort_anomalies: bool,
@@ -307,7 +261,6 @@ pub struct AppState {
     pub selected_row: Option<usize>,
     pub selected_candidate: Option<usize>,
     pub drawer_open: bool,
-    pub drawer_mode: DrawerMode,
     folder_pending: bool,
     pub run_state: RunState,
     pub active_job_id: u64,
@@ -317,7 +270,6 @@ pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
     pub page_outcomes: BTreeMap<usize, PageOutcome>,
     pub page_reports: BTreeMap<usize, Vec<StageReport>>,
-    pub last_batch_persisted_path: Option<PathBuf>,
     pub status_message: String,
     pub error_message: Option<String>,
     pub config_warning: Option<String>,
@@ -327,7 +279,6 @@ pub struct AppState {
     pub preview: Option<PreviewData>,
     pub preview_open: bool,
     pub preview_loading: bool,
-    pub split_ratio: f32,
     pub show_mask_overlay: bool,
     pub show_issue_overlay: bool,
     pub compare_raw_only: bool,
@@ -362,7 +313,6 @@ pub struct AppState {
     editor_pending_saves:
         Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PendingSaveSnapshot>>>,
     pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
-    pub zoom_percent: u32,
     pub last_results: Vec<PageResult>,
     pub last_rename_report: Option<RenameReport>,
     pub rename_output_dir: Option<PathBuf>,
@@ -374,20 +324,15 @@ impl AppState {
     pub fn load_or_default() -> Self {
         let (event_tx, event_rx) = flume::unbounded();
         let mut state = Self {
-            patch_prepaint: true,
-            patch_layers: false,
             config: RemakeConfig::default(),
             active_tab: ActiveTab::Remake,
             theme: ThemeMode::Dark,
             raw_pages: Vec::new(),
             candidate_pages: Vec::new(),
             match_items: Vec::new(),
-            cached_raw_embeddings: None,
-            cached_cand_embeddings: None,
             cached_similarity_matrix: None,
             allow_duplicate_manual: false,
             match_stats: MatchStats::default(),
-            show_all_matches: true,
             match_filter: MatchFilter::All,
             sort_scores: None,
             sort_anomalies: false,
@@ -401,7 +346,6 @@ impl AppState {
             selected_row: None,
             selected_candidate: None,
             drawer_open: false,
-            drawer_mode: DrawerMode::Candidates,
             folder_pending: false,
             run_state: RunState::default(),
             active_job_id: 0,
@@ -411,7 +355,6 @@ impl AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             page_outcomes: BTreeMap::new(),
             page_reports: BTreeMap::new(),
-            last_batch_persisted_path: None,
             status_message: "就绪 · 请选择底图与上层图目录".to_string(),
             error_message: None,
             config_warning: None,
@@ -421,7 +364,6 @@ impl AppState {
             preview: None,
             preview_open: false,
             preview_loading: false,
-            split_ratio: 0.5,
             show_mask_overlay: false,
             show_issue_overlay: false,
             compare_raw_only: false,
@@ -455,7 +397,6 @@ impl AppState {
             editor_save_seq: 0,
             editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
-            zoom_percent: 100,
             last_results: Vec::new(),
             last_rename_report: None,
             rename_output_dir: None,

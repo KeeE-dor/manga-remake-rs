@@ -96,9 +96,11 @@
         }
     }
 
+    type CapturedPage = (PageId, RgbImage, RgbImage, Option<GrayImage>);
+
     #[derive(Clone, Default)]
     struct InMemoryExporter {
-        captured: Arc<Mutex<Vec<(PageId, RgbImage, RgbImage, Option<GrayImage>)>>>,
+        captured: Arc<Mutex<Vec<CapturedPage>>>,
     }
 
     impl Exporter for InMemoryExporter {
@@ -629,7 +631,7 @@
         // 3px black bubble outline [16..80, 16..80]
         for y in 16..80 {
             for x in 16..80 {
-                if x < 19 || x >= 77 || y < 19 || y >= 77 {
+                if !(19..77).contains(&x) || !(19..77).contains(&y) {
                     base.put_pixel(x, y, Rgb([10, 10, 10]));
                     top.put_pixel(x, y, Rgb([14, 14, 14]));
                 }
@@ -727,7 +729,7 @@
         let mut poor_top = RgbImage::from_pixel(w, h, Rgb([40, 40, 40]));
         for y in 16..80 {
             for x in 16..80 {
-                if x < 19 || x >= 77 || y < 19 || y >= 77 {
+                if !(19..77).contains(&x) || !(19..77).contains(&y) {
                     poor_top.put_pixel(x, y, Rgb([14, 14, 14]));
                 }
             }

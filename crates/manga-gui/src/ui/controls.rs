@@ -48,15 +48,6 @@ pub fn toggle_btn(
     active: bool,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    toggle_btn_dyn(pal, label.to_string(), active, on_click)
-}
-
-pub fn toggle_btn_dyn(
-    pal: &ThemePalette,
-    label: String,
-    active: bool,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
     div()
         .px(px(8.0))
         .py(px(4.0))

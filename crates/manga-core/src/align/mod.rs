@@ -596,9 +596,9 @@ mod tests;
 
 pub use aligners::{HomographyAligner, TpsAligner};
 #[allow(unused_imports)]
-pub(self) use quality::sampled_g_mae;
+ use quality::sampled_g_mae;
 pub use quality::{evaluate_homography_quality, evaluate_tps_quality};
-pub(self) use tps::subsample_uniform;
+ use tps::subsample_uniform;
 pub use tps::{warp_tps, TpsModel};
-pub(self) use xfeat::{extract_xfeat, sample_bilinear_rgb};
+ use xfeat::{extract_xfeat, sample_bilinear_rgb};
 pub use xfeat::{apply_homography, compute_homography_dlt, match_descriptors_mnn, mutual_nearest_neighbor, ransac_homography, warp_perspective};

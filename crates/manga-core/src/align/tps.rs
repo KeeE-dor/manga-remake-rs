@@ -78,8 +78,8 @@ impl TpsModel {
 /// Sparse-grid accelerated TPS inverse warp with parallel bilinear interpolation.
 pub fn warp_tps(src: &RgbImage, tps: &TpsModel, out_w: u32, out_h: u32, step: u32) -> RgbImage {
     let step = step.max(1);
-    let gw = (out_w + step - 1) / step + 1;
-    let gh = (out_h + step - 1) / step + 1;
+    let gw = out_w.div_ceil(step) + 1;
+    let gh = out_h.div_ceil(step) + 1;
 
     let grid: Vec<[f64; 2]> = (0..gh)
         .into_par_iter()

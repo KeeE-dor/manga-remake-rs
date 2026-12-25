@@ -657,7 +657,7 @@ pub fn inspect_psd_bytes(bytes: &[u8]) -> Result<PsdInspection, CoreError> {
     if layer_and_mask_len > 0 {
         layer_info_offset = c.pos;
         layer_info_len = c.read_u32()?;
-        if layer_info_len % 2 != 0 {
+        if !layer_info_len.is_multiple_of(2) {
             return Err(CoreError::InvalidInput(format!(
                 "PSD layer_info_len must be even, got {layer_info_len}"
             )));
@@ -1108,8 +1108,8 @@ mod tests {
         // Verify both -2 mask channels contain both black (0) and white (255) regions
         for idx in [1, 2] {
             let m = info.layers[idx].mask_image.as_ref().expect("mask plane");
-            assert!(m.as_raw().iter().any(|&v| v == 0));
-            assert!(m.as_raw().iter().any(|&v| v == 255));
+            assert!(m.as_raw().contains(&0));
+            assert!(m.as_raw().contains(&255));
         }
 
         // Layer 3: 检测参考 (hidden, blue RGBA)

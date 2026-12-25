@@ -14,6 +14,7 @@ use gpui::{
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_editor_view(
     state: &AppState,
     pal: &ThemePalette,
@@ -143,7 +144,7 @@ pub fn render_editor_view(
         .flex_col()
         .track_focus(&editor_focus)
         .on_key_down(move |ev, win, cx| {
-            let _ = ent_key.update(cx, |this, cx| {
+            ent_key.update(cx, |this, cx| {
                 handle_editor_key_down(this, ev, win, cx);
             });
         })

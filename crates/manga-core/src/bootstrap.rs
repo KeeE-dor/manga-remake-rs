@@ -14,6 +14,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub type HybridModelsResult = (
+    Option<Box<dyn BubbleMaskModel>>,
+    Option<crate::segment::ComicTextDetectorOnnx>,
+    Vec<String>,
+);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CapabilityStatus {
     VerifiedFile { model_path: PathBuf },
@@ -193,14 +199,7 @@ impl CapabilityRegistry {
         manager: &SessionManager,
         user_models_dir: Option<&Path>,
         prefer_gpu: bool,
-    ) -> Result<
-        (
-            Option<Box<dyn BubbleMaskModel>>,
-            Option<crate::segment::ComicTextDetectorOnnx>,
-            Vec<String>,
-        ),
-        EngineError,
-    > {
+    ) -> Result<HybridModelsResult, EngineError> {
         self.ensure_available(ids::MASK_HYBRID_TEXT_BUBBLE, PipelineStage::Segment)?;
         let unet_desc = bubble_unet_descriptor();
         let ctd_desc = crate::adapters::onnx::ctd_descriptor();
@@ -613,6 +612,16 @@ pub fn probe_capabilities(
     probe_capabilities_with_manager(&temp_manager, user_models_dir, prefer_gpu, run_smoke_probe)
 }
 
+pub fn output_exporter(cfg: &crate::config::RemakeConfig) -> Box<dyn crate::ports::Exporter> {
+    use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter};
+    use crate::config::OutputMode;
+    match cfg.output_mode {
+        OutputMode::DirectImage => Box::new(ImageExporter::new()),
+        OutputMode::LayeredFolder => Box::new(LayeredDirExporter::new()),
+        OutputMode::NativePsd => Box::new(NativePsdExporter::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,15 +647,5 @@ mod tests {
         };
         assert_eq!(err.code, ErrorCode::MissingModel);
         assert!(err.message.contains("ComicTextDetector"));
-    }
-}
-
-pub fn output_exporter(cfg: &crate::config::RemakeConfig) -> Box<dyn crate::ports::Exporter> {
-    use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter};
-    use crate::config::OutputMode;
-    match cfg.output_mode {
-        OutputMode::DirectImage => Box::new(ImageExporter::new()),
-        OutputMode::LayeredFolder => Box::new(LayeredDirExporter::new()),
-        OutputMode::NativePsd => Box::new(NativePsdExporter::new()),
     }
 }

@@ -1,4 +1,4 @@
-use crate::state::{ActiveTab, AppState, DrawerMode, SettingsSection, ThemeMode};
+use crate::state::{ActiveTab, AppState, SettingsSection, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::ui::anim::UiAnimations;
 use crate::views::candidate_drawer::render_candidate_drawer;
@@ -33,7 +33,7 @@ pub struct MangaRemakeApp {
 
 pub fn sidebar_tab_index(tab: ActiveTab) -> usize {
     match tab {
-        ActiveTab::Remake | ActiveTab::PatchMask => 0,
+        ActiveTab::Remake => 0,
         ActiveTab::Editor => 1,
         ActiveTab::Settings => 2,
     }
@@ -41,7 +41,7 @@ pub fn sidebar_tab_index(tab: ActiveTab) -> usize {
 
 pub fn settings_tab_index(sec: SettingsSection) -> usize {
     match sec {
-        SettingsSection::Models | SettingsSection::Match | SettingsSection::Enhance => 0,
+        SettingsSection::Models => 0,
         SettingsSection::AlignSegment => 1,
         SettingsSection::ExportRename => 2,
     }
@@ -125,14 +125,6 @@ impl MangaRemakeApp {
         self.anim.clear_tooltip();
         self.state.save_settings();
     }
-
-    pub fn toggle_theme(&mut self) {
-        self.state.theme = match self.state.theme {
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
-        };
-        self.state.save_settings();
-    }
 }
 
 impl Render for MangaRemakeApp {
@@ -145,11 +137,10 @@ impl Render for MangaRemakeApp {
         if (self.anim.settings_tab.target - target_st).abs() > 0.01 {
             self.anim.settings_tab.set_target(target_st);
         }
-        if self.anim.needs_vsync_frame() {
-            if self.anim.step() {
+        if self.anim.needs_vsync_frame()
+            && self.anim.step() {
                 _window.request_animation_frame();
             }
-        }
         let pal = palette_for(self.state.theme);
         let entity = cx.entity();
 
@@ -189,7 +180,7 @@ impl Render for MangaRemakeApp {
                 .overflow_hidden()
                 .flex()
                 .child(render_settings_view(&self.state, &pal, &self.anim, entity.clone())),
-            ActiveTab::Remake | ActiveTab::PatchMask => {
+            ActiveTab::Remake => {
                 let match_list = render_match_list(
                     &self.state,
                     &pal,
@@ -363,7 +354,7 @@ impl Render for MangaRemakeApp {
                                     .text_color(rgb(pal.heat_mid_text))
                                     .child(format!("仅重试失败页 ({count})"))
                                     .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                        let _ = ent.update(cx, |this, cx| {
+                                        ent.update(cx, |this, cx| {
                                             this.state.retry_failed_pages(force_no_mask);
                                             cx.notify();
                                         });
@@ -387,7 +378,7 @@ impl Render for MangaRemakeApp {
                                     .text_color(rgb(pal.text_main))
                                     .child("暂停")
                                     .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                        let _ = ent.update(cx, |this, cx| {
+                                        ent.update(cx, |this, cx| {
                                             this.state.pause_batch_job();
                                             cx.notify();
                                         });
@@ -411,7 +402,7 @@ impl Render for MangaRemakeApp {
                                     .text_color(rgb(pal.heat_high_text))
                                     .child("继续")
                                     .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                        let _ = ent.update(cx, |this, cx| {
+                                        ent.update(cx, |this, cx| {
                                             this.state.resume_paused_job();
                                             cx.notify();
                                         });
@@ -432,7 +423,7 @@ impl Render for MangaRemakeApp {
                                 .text_color(rgb(pal.heat_low_text))
                                 .child("停止")
                                 .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                    let _ = ent.update(cx, |this, cx| {
+                                    ent.update(cx, |this, cx| {
                                         this.state.cancel_active_job();
                                         cx.notify();
                                     });
@@ -531,9 +522,4 @@ pub fn handle_editor_key_down(
         }
         _ => {}
     }
-}
-
-pub fn set_drawer_mode(app: &mut MangaRemakeApp, mode: DrawerMode) {
-    app.state.drawer_mode = mode;
-    app.state.drawer_open = true;
 }

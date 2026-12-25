@@ -219,7 +219,7 @@ impl FeatureCacheStore {
             return None;
         }
         let mut vec = Vec::with_capacity(vec_len);
-        for chunk in payload.chunks_exact(4) {
+        for chunk in payload.as_chunks::<4>().0 {
             let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             if !v.is_finite() {
                 return None;

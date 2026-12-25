@@ -29,16 +29,13 @@ const LEGACY_WEIGHT_SCALE: f64 = 1_000_000.0;
 pub use crate::domain::types::MatchSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum AssignmentStrategy {
+    #[default]
     Hungarian,
     Greedy,
 }
 
-impl Default for AssignmentStrategy {
-    fn default() -> Self {
-        Self::Hungarian
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentOptions {
@@ -1281,10 +1278,10 @@ mod tests {
         let cand_pages = vec![dummy_page("c0"), dummy_page("c_inf")];
         let decisions = assign_matches(&raw_pages, &cand_pages, &mat, &AssignmentOptions::default());
         assert_eq!(decisions[0].matched_page, Some(page_id_from_ref(&cand_pages[0])));
-        for i in 1..4 {
-            assert!(decisions[i].matched_page.is_none());
-            assert_eq!(decisions[i].status, MatchStatus::Unmatched);
-            assert!(decisions[i].reason.as_deref().unwrap().contains("无效特征或空白页"));
+        for d in &decisions[1..4] {
+            assert!(d.matched_page.is_none());
+            assert_eq!(d.status, MatchStatus::Unmatched);
+            assert!(d.reason.as_deref().unwrap().contains("无效特征或空白页"));
         }
     }
 

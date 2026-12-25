@@ -65,7 +65,7 @@ pub(super) fn render_editor_queue(
                         }))
                         .child(label)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            let _ = ent_opt.update(cx, |this, cx| {
+                            ent_opt.update(cx, |this, cx| {
                                 this.state.editor_sort_anomalies = anomalies;
                                 this.state.editor_sort_menu_open = false;
                                 if anomalies {
@@ -152,7 +152,7 @@ pub(super) fn render_editor_queue(
                                         .child(if sort_menu_open { "▴" } else { "▾" }),
                                 )
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    let _ = ent_sort_toggle.update(cx, |this, cx| {
+                                    ent_sort_toggle.update(cx, |this, cx| {
                                         this.state.editor_sort_menu_open =
                                             !this.state.editor_sort_menu_open;
                                         cx.notify();
@@ -172,7 +172,7 @@ pub(super) fn render_editor_queue(
                                 .text_color(rgb(pal.text_main))
                                 .child(if sort_desc { "倒序 ↓" } else { "正序 ↑" })
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    let _ = ent_sort_dir.update(cx, |this, cx| {
+                                    ent_sort_dir.update(cx, |this, cx| {
                                         this.state.editor_sort_desc = !this.state.editor_sort_desc;
                                         cx.notify();
                                     });
@@ -260,7 +260,7 @@ pub(super) fn render_editor_queue(
                                     .items_center()
                                     .gap(px(10.0))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        let _ = ent_click.update(cx, |this, cx| {
+                                        ent_click.update(cx, |this, cx| {
                                             let auto_save = this.state.editor_auto_save_on_switch;
                                             this.state.editor_navigate_to(row_idx, auto_save);
                                             cx.notify();

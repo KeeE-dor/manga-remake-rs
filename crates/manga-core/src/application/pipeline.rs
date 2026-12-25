@@ -130,7 +130,7 @@ where
         });
     }
 
-    results.sort_by(|a, b| a.index.cmp(&b.index));
+    results.sort_by_key(|a| a.index);
     let stats = PipelineStats {
         peak_in_flight_pixels: peak,
         total_elapsed_ms: total_start.elapsed().as_millis(),
@@ -271,7 +271,7 @@ where
         return Err(err);
     }
 
-    results.sort_by(|a, b| a.index.cmp(&b.index));
+    results.sort_by_key(|a| a.index);
     let stats = PipelineStats {
         peak_in_flight_pixels: pixel_budget.peak(),
         total_elapsed_ms: total_start.elapsed().as_millis(),

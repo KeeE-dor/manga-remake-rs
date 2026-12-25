@@ -1,10 +1,6 @@
 use super::*;
 
 impl AppState {
-    pub fn cancel_running_job(&mut self) {
-        self.cancel_active_job();
-    }
-
     pub fn cancel_active_job(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
         if matches!(
@@ -184,7 +180,6 @@ impl AppState {
         let cfg = cfg_v2.to_legacy();
         let persisted_path = frozen_plan.output_root.join(".manga_batch_state.json");
         let persisted_record_init = PersistedJobRecord::from_plan(&frozen_plan);
-        self.last_batch_persisted_path = Some(persisted_path.clone());
         if !is_retry {
             self.last_job_plan = Some(frozen_plan.clone());
             self.page_outcomes.clear();

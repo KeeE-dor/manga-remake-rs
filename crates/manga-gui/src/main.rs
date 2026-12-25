@@ -27,23 +27,10 @@ fn main() {
             ..Default::default()
         };
 
-        let _ = cx.open_window(window_opts, |window, cx| {
-            let font_name = detect_cjk_font(window);
-            let _ = font_name;
+        let _ = cx.open_window(window_opts, |_window, cx| {
             cx.new(|cx| MangaRemakeApp::new(state, theme, cx))
         });
     });
-}
-
-fn detect_cjk_font(_window: &gpui::Window) -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "Microsoft YaHei UI"
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "Segoe UI"
-    }
 }
 
 // No GPUI window, user settings, network or user images are needed for a package smoke check.
