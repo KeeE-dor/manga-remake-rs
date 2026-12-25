@@ -22,7 +22,7 @@ fn scroll_to_y(y: Pixels, b: Bounds<Pixels>, handle: &gpui::ScrollHandle) -> boo
     if th <= 1.0 || my <= 1.0 {
         return false;
     }
-    let cur_thumb_h = ((th / (th + my)) * th).clamp(32.0, th);
+    let cur_thumb_h = ((th / (th + my)) * th).clamp(64.0, th);
     let usable = (th - cur_thumb_h).max(1.0);
     let rel = (f32::from(y) - f32::from(b.origin.y) - cur_thumb_h * 0.5) / usable;
     let ratio = rel.clamp(0.0, 1.0);
@@ -51,7 +51,7 @@ pub fn render_vertical_scrollbar(
     let is_dragging = dragging.get();
 
     let thumb_h = if scrollable {
-        ((track_h / (track_h + max_y)) * track_h).clamp(32.0, track_h)
+        ((track_h / (track_h + max_y)) * track_h).clamp(64.0, track_h)
     } else {
         track_h
     };
