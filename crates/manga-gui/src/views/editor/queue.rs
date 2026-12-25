@@ -197,9 +197,7 @@ pub(super) fn render_editor_queue(
                 .into_any_element()
         } else {
             let drag_flag = queue_scrollbar_dragging.clone();
-            let issue_len = state.editor_issue_pixels.len();
-            let scanning = state.editor_anomaly_scanning;
-            let list_id = format!("editor-page-queue-{sort_anomalies}-{sort_desc}-{issue_len}-{scanning}");
+            let list_id = format!("editor-page-queue-{sort_anomalies}-{sort_desc}");
             let list_el = gpui::uniform_list(
                 SharedString::from(list_id),
                 queue_rows.len(),

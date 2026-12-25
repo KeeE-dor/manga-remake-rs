@@ -43,6 +43,15 @@ impl BrushStrokeMode {
 }
 
 #[derive(Debug, Clone)]
+pub struct MaskUndoPatch {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub prev: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
 pub struct EditorSession {
     pub row_idx: usize,
     pub raw_page: PageRef,
@@ -63,7 +72,10 @@ pub struct EditorSession {
     last_image_flush: Option<Instant>,
     pub issue_image: Option<Arc<gpui::RenderImage>>,
     pub issue_pixel_count: usize,
-    pub undo_stack: Vec<Vec<u8>>,
+    pub issue_overlay_dirty: bool,
+    pub undo_stack: Vec<MaskUndoPatch>,
+    stroke_baseline: Option<Vec<u8>>,
+    stroke_bbox: Option<(u32, u32, u32, u32)>,
     pub active_brush: Option<BrushStrokeMode>,
     pub last_img_pos: Option<(f32, f32)>,
     pub dirty: bool,
@@ -116,7 +128,10 @@ impl EditorSession {
             last_image_flush: None,
             issue_image,
             issue_pixel_count,
+            issue_overlay_dirty: false,
             undo_stack: Vec::new(),
+            stroke_baseline: None,
+            stroke_bbox: None,
             active_brush: None,
             last_img_pos: None,
             dirty: false,
@@ -209,10 +224,11 @@ impl EditorSession {
         hardness: f32,
         sync_mask_overlay: bool,
     ) -> (bool, Vec<Arc<gpui::RenderImage>>) {
-        if self.undo_stack.len() >= MAX_UNDO_STEPS {
-            self.undo_stack.remove(0);
+        if self.active_brush.is_some() {
+            let _ = self.commit_stroke_patch();
         }
-        self.undo_stack.push(self.mask.as_raw().clone());
+        self.stroke_baseline = Some(self.mask.as_raw().clone());
+        self.stroke_bbox = None;
         self.active_brush = Some(mode);
         self.last_img_pos = Some((x, y));
         let changed = self.paint_capsule(x, y, x, y, radius, hardness, mode.mask_value());
@@ -254,47 +270,107 @@ impl EditorSession {
         (changed, dropped)
     }
 
-    pub fn end_stroke(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
+    fn commit_stroke_patch(&mut self) -> bool {
+        let baseline = self.stroke_baseline.take();
+        let bbox = self.stroke_bbox.take();
+        let (Some(base_mask), Some((x0, y0, x1, y1))) = (baseline, bbox) else {
+            return false;
+        };
+        let pw = x1 - x0 + 1;
+        let ph = y1 - y0 + 1;
+        let (img_w, _) = self.dimensions();
+        let stride = img_w as usize;
+        let mut prev = Vec::with_capacity((pw as usize) * (ph as usize));
+        for py in y0..=y1 {
+            let row_start = (py as usize) * stride + (x0 as usize);
+            prev.extend_from_slice(&base_mask[row_start..row_start + (pw as usize)]);
+        }
+        if self.undo_stack.len() >= MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(MaskUndoPatch {
+            x: x0,
+            y: y0,
+            w: pw,
+            h: ph,
+            prev,
+        });
+        true
+    }
+
+    pub fn end_stroke(
+        &mut self,
+        sync_mask_overlay: bool,
+        sync_issue_overlay: bool,
+    ) -> Vec<Arc<gpui::RenderImage>> {
         let mut dropped = Vec::new();
-        if self.active_brush.is_some() {
-            self.active_brush = None;
+        if self.active_brush.take().is_some() {
             self.last_img_pos = None;
+            let had_changes = self.commit_stroke_patch();
             dropped.extend(self.flush_dirty_images(sync_mask_overlay));
-            if let Some(old_issue) = self.refresh_issue_overlay() {
-                dropped.push(old_issue);
+            if had_changes {
+                if sync_issue_overlay {
+                    if let Some(old_issue) = self.refresh_issue_overlay() {
+                        dropped.push(old_issue);
+                    }
+                } else {
+                    self.issue_overlay_dirty = true;
+                }
             }
             self.dirty = self.mask.as_raw() != &self.saved_mask;
         }
         dropped
     }
 
-    pub fn undo(&mut self, sync_mask_overlay: bool) -> (bool, Vec<Arc<gpui::RenderImage>>) {
-        let Some(prev_mask) = self.undo_stack.pop() else {
+    pub fn undo(
+        &mut self,
+        sync_mask_overlay: bool,
+        sync_issue_overlay: bool,
+    ) -> (bool, Vec<Arc<gpui::RenderImage>>) {
+        let Some(patch) = self.undo_stack.pop() else {
             return (false, Vec::new());
         };
         let (w, h) = self.dimensions();
-        if let Some(restored) = GrayImage::from_raw(w, h, prev_mask) {
-            self.mask = restored;
-            fill_full_bgra(
-                &self.base,
-                &self.top,
-                &self.mask,
-                &mut self.out_bgra,
-                &mut self.mask_bgra,
-            );
-            self.out_dirty = true;
-            self.mask_dirty = true;
-            let mut dropped = self.flush_dirty_images(sync_mask_overlay);
-            self.active_brush = None;
-            self.last_img_pos = None;
-            self.dirty = self.mask.as_raw() != &self.saved_mask;
+        let stride = w as usize;
+        let b_raw = self.base.as_raw();
+        let t_raw = self.top.as_raw();
+        let m_raw: &mut [u8] = self.mask.as_mut();
+        let x_end = patch.x.saturating_add(patch.w).min(w);
+        let y_end = patch.y.saturating_add(patch.h).min(h);
+        for (row_i, py) in (patch.y..y_end).enumerate() {
+            let row_off = (py as usize) * stride;
+            let patch_row_off = row_i * (patch.w as usize);
+            for (col_i, px) in (patch.x..x_end).enumerate() {
+                let idx = row_off + (px as usize);
+                let m = patch.prev[patch_row_off + col_i];
+                m_raw[idx] = m;
+                write_composited_pixel_bgra(
+                    b_raw,
+                    t_raw,
+                    m,
+                    idx * 3,
+                    idx * 4,
+                    &mut self.out_bgra,
+                    &mut self.mask_bgra,
+                );
+            }
+        }
+        self.out_dirty = true;
+        self.mask_dirty = true;
+        let mut dropped = self.flush_dirty_images(sync_mask_overlay);
+        self.active_brush = None;
+        self.last_img_pos = None;
+        self.stroke_baseline = None;
+        self.stroke_bbox = None;
+        self.dirty = self.mask.as_raw() != &self.saved_mask;
+        if sync_issue_overlay {
             if let Some(old_issue) = self.refresh_issue_overlay() {
                 dropped.push(old_issue);
             }
-            (true, dropped)
         } else {
-            (false, Vec::new())
+            self.issue_overlay_dirty = true;
         }
+        (true, dropped)
     }
 
     pub fn refresh_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
@@ -305,7 +381,16 @@ impl EditorSession {
             self.review_text.as_ref(),
         );
         self.issue_pixel_count = cnt;
+        self.issue_overlay_dirty = false;
         std::mem::replace(&mut self.issue_image, img)
+    }
+
+    pub fn ensure_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
+        if self.issue_overlay_dirty {
+            self.refresh_issue_overlay()
+        } else {
+            None
+        }
     }
 
     pub fn compose_flattened_rgb(&self) -> RgbImage {
@@ -352,6 +437,10 @@ impl EditorSession {
         let t_raw = self.top.as_raw();
         let m_raw: &mut [u8] = self.mask.as_mut();
         let mut changed = false;
+        let mut c_min_x = u32::MAX;
+        let mut c_min_y = u32::MAX;
+        let mut c_max_x = 0u32;
+        let mut c_max_y = 0u32;
 
         for py in min_y..=max_y {
             let fy = py as f32 + 0.5;
@@ -394,6 +483,10 @@ impl EditorSession {
                     if cur_m != new_m {
                         m_raw[idx] = new_m;
                         changed = true;
+                        c_min_x = c_min_x.min(px);
+                        c_min_y = c_min_y.min(py);
+                        c_max_x = c_max_x.max(px);
+                        c_max_y = c_max_y.max(py);
                         let rgb_off = idx * 3;
                         let bgra_off = idx * 4;
                         write_composited_pixel_bgra(
@@ -413,6 +506,15 @@ impl EditorSession {
         if changed {
             self.out_dirty = true;
             self.mask_dirty = true;
+            self.stroke_bbox = Some(match self.stroke_bbox {
+                Some((ax0, ay0, ax1, ay1)) => (
+                    ax0.min(c_min_x),
+                    ay0.min(c_min_y),
+                    ax1.max(c_max_x),
+                    ay1.max(c_max_y),
+                ),
+                None => (c_min_x, c_min_y, c_max_x, c_max_y),
+            });
         }
         changed
     }
@@ -600,7 +702,7 @@ mod tests {
         assert!(dropped_cont.is_empty());
         assert!(session.out_dirty);
 
-        let dropped_end = session.end_stroke(true);
+        let dropped_end = session.end_stroke(true, true);
         assert!(!dropped_end.is_empty());
         assert!(!session.out_dirty);
         assert!(session.dirty);
@@ -614,11 +716,26 @@ mod tests {
             session.begin_stroke(BrushStrokeMode::RestoreBase, 15.0, 10.0, 4, 1.0, true);
         assert!(changed_restore);
         assert!(!dropped_restore.is_empty());
-        let _ = session.end_stroke(true);
+        let _ = session.end_stroke(true, true);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
         assert_eq!(
             &session.out_bgra[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
             &[30, 20, 10]
+        );
+
+        let full_mask_bytes = (40 * 40) as usize;
+        assert_eq!(session.undo_stack.len(), 2);
+        assert!(
+            session.undo_stack[0].prev.len() < full_mask_bytes / 2,
+            "first undo patch ({} bytes) should be much smaller than full mask ({} bytes)",
+            session.undo_stack[0].prev.len(),
+            full_mask_bytes
+        );
+        assert!(
+            session.undo_stack[1].prev.len() < full_mask_bytes / 4,
+            "second undo patch ({} bytes) should be much smaller than full mask ({} bytes)",
+            session.undo_stack[1].prev.len(),
+            full_mask_bytes
         );
 
         let flat = session.compose_flattened_rgb();
@@ -626,16 +743,16 @@ mod tests {
             assert!(p == b || p == t);
         }
 
-        let (undone1, dropped_u1) = session.undo(true);
+        let (undone1, dropped_u1) = session.undo(true, true);
         assert!(undone1);
         assert!(!dropped_u1.is_empty());
         assert!(session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
-        let (undone2, _) = session.undo(true);
+        let (undone2, _) = session.undo(true, true);
         assert!(undone2);
         assert!(!session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
-        assert!(!session.undo(true).0);
+        assert!(!session.undo(true, true).0);
     }
 
     #[test]
@@ -656,39 +773,42 @@ mod tests {
 
         // Two strokes then undo both back to initial state -> dirty == false.
         let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 8.0, 8.0, 4, 1.0, false);
-        let _ = session.end_stroke(false);
+        let _ = session.end_stroke(false, false);
         assert!(session.dirty);
+        assert!(session.issue_overlay_dirty);
+        assert!(session.ensure_issue_overlay().is_none());
+        assert!(!session.issue_overlay_dirty);
 
         let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 28.0, 28.0, 4, 1.0, false);
-        let _ = session.end_stroke(false);
+        let _ = session.end_stroke(false, false);
         assert!(session.dirty);
 
-        assert!(session.undo(false).0);
+        assert!(session.undo(false, false).0);
         assert!(session.dirty);
-        assert!(session.undo(false).0);
+        assert!(session.undo(false, false).0);
         assert!(!session.dirty);
 
         // Stroke -> mark_saved -> dirty == false -> another stroke -> dirty == true -> undo -> dirty == false.
         let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 10.0, 10.0, 4, 1.0, false);
-        let _ = session.end_stroke(false);
+        let _ = session.end_stroke(false, false);
         assert!(session.dirty);
 
         session.mark_saved();
         assert!(!session.dirty);
 
         let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 30.0, 30.0, 4, 1.0, false);
-        let _ = session.end_stroke(false);
+        let _ = session.end_stroke(false, false);
         assert!(session.dirty);
 
-        assert!(session.undo(false).0);
+        assert!(session.undo(false, false).0);
         assert!(!session.dirty);
 
         // Painting back to the exact saved mask clears dirty on end_stroke.
         let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 30.0, 30.0, 4, 1.0, false);
-        let _ = session.end_stroke(false);
+        let _ = session.end_stroke(false, false);
         assert!(session.dirty);
         let _ = session.begin_stroke(BrushStrokeMode::RestoreBase, 30.0, 30.0, 4, 1.0, false);
-        let _ = session.end_stroke(false);
+        let _ = session.end_stroke(false, false);
         assert!(!session.dirty);
     }
 }

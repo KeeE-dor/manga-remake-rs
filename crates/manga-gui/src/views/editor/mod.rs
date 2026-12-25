@@ -5,7 +5,6 @@ mod toolbar;
 use crate::app::{handle_editor_key_down, MangaRemakeApp};
 use crate::editor::EditorViewMode;
 use crate::state::AppState;
-use crate::thumbs::ThumbCache;
 use crate::ui::theme::ThemePalette;
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, Bounds, Entity, FocusHandle, Pixels,
@@ -18,7 +17,6 @@ use std::rc::Rc;
 pub fn render_editor_view(
     state: &AppState,
     pal: &ThemePalette,
-    thumb_cache: &mut ThumbCache,
     editor_focus: FocusHandle,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -30,12 +28,6 @@ pub fn render_editor_view(
 ) -> AnyElement {
     let editable_rows = state.editable_rows();
     let queue_total = editable_rows.len();
-
-    for &r in editable_rows.iter().take(24) {
-        if let Some(it) = state.match_items.get(r) {
-            let _ = thumb_cache.request(&it.raw_page);
-        }
-    }
 
     let right_queue = queue::render_editor_queue(
         state,

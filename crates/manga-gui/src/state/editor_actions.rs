@@ -57,6 +57,7 @@ impl AppState {
         self.error_message = None;
         self.preview_seq = self.preview_seq.wrapping_add(1);
         let seq = self.preview_seq;
+        self.latest_preview_seq.store(seq, Ordering::Relaxed);
         self.preview_loading = true;
         self.run_state.is_running = true;
         self.run_state.current_name = item.raw_page.display_name.clone();
@@ -66,6 +67,7 @@ impl AppState {
         let session_manager = Arc::clone(&self.session_manager);
         let capabilities = self.capabilities.clone();
         let pending_saves = Arc::clone(&self.editor_pending_saves);
+        let latest_preview_seq = Arc::clone(&self.latest_preview_seq);
         let cfg_key = format!("{cfg_v2:?}:{no_mask}");
 
         if self.editor_worker_cfg_key.as_deref() != Some(cfg_key.as_str())
@@ -81,6 +83,10 @@ impl AppState {
                 .spawn(move || {
                     let mut cached_engine = None;
                     while let Ok(req) = req_rx.recv() {
+                        if !req.is_prefetch && req.seq != latest_preview_seq.load(Ordering::Relaxed)
+                        {
+                            continue;
+                        }
                         let start = Instant::now();
                         let mrp_path = project_path_for_page(&req.raw_root, &req.raw_page);
                         let pending_snap = if req.prefer_project {
@@ -108,13 +114,11 @@ impl AppState {
                                 snap.review_text,
                                 snap.meta.saved_png_path.clone(),
                             );
-                            let out_image = session.out_image.clone();
-                            let mask_image = session.make_mask_render_image();
                             let data = PreviewData {
                                 title: req.raw_page.display_name,
                                 raw_image,
-                                out_image,
-                                mask_image,
+                                out_image: None,
+                                mask_image: None,
                                 width: w,
                                 height: h,
                                 warning: None,
@@ -151,13 +155,11 @@ impl AppState {
                                     loaded.review_text,
                                     loaded.meta.saved_png_path.clone(),
                                 );
-                                let out_image = session.out_image.clone();
-                                let mask_image = session.make_mask_render_image();
                                 let data = PreviewData {
                                     title: req.raw_page.display_name,
                                     raw_image,
-                                    out_image,
-                                    mask_image,
+                                    out_image: None,
+                                    mask_image: None,
                                     width: w,
                                     height: h,
                                     warning: None,
@@ -231,15 +233,13 @@ impl AppState {
                                     layers.review_text,
                                     None,
                                 );
-                                let out_image = session.out_image.clone();
-                                let mask_image = session.make_mask_render_image();
                                 let _ = worker_tx.send(WorkerEvent::PreviewFinished {
                                     seq: req.seq,
                                     data: PreviewData {
                                         title: req.raw_page.display_name,
                                         raw_image,
-                                        out_image,
-                                        mask_image,
+                                        out_image: None,
+                                        mask_image: None,
                                         width: w,
                                         height: h,
                                         warning,
@@ -397,7 +397,7 @@ impl AppState {
                     return None;
                 }
                 let mrp_path = project_path_for_page(&self.config.match_to_dir, &item.raw_page);
-                mrp_path.is_file().then_some((row_idx, mrp_path))
+                Some((row_idx, mrp_path))
             })
             .collect();
         if targets.is_empty() {
@@ -424,6 +424,9 @@ impl AppState {
                     targets
                         .into_par_iter()
                         .filter_map(|(row_idx, mrp_path)| {
+                            if !mrp_path.is_file() {
+                                return None;
+                            }
                             compute_project_issue_pixels(&mrp_path)
                                 .ok()
                                 .map(|cnt| (row_idx, cnt))
@@ -443,12 +446,7 @@ impl AppState {
     }
 
     pub fn editor_row_has_saved_project(&self, row_idx: usize) -> bool {
-        if self.editor_saved_rows.contains(&row_idx) {
-            return true;
-        }
-        self.match_items.get(row_idx).is_some_and(|item| {
-            project_path_for_page(&self.config.match_to_dir, &item.raw_page).is_file()
-        })
+        self.editor_saved_rows.contains(&row_idx)
     }
 
     pub fn editor_adjust_brush(&mut self, delta: i32) {
@@ -483,6 +481,19 @@ impl AppState {
             }
         }
         Vec::new()
+    }
+
+    pub fn editor_toggle_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
+        self.show_issue_overlay = !self.show_issue_overlay;
+        if self.show_issue_overlay {
+            if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+                let old = editor.ensure_issue_overlay();
+                self.editor_issue_pixels
+                    .insert(editor.row_idx, editor.issue_pixel_count);
+                return old;
+            }
+        }
+        None
     }
 
     pub fn editor_adjust_hardness(&mut self, delta: i32) {
@@ -523,22 +534,33 @@ impl AppState {
 
     pub fn editor_end_stroke(&mut self) -> Vec<Arc<gpui::RenderImage>> {
         let sync_mask = self.show_mask_overlay;
+        let sync_issue = self.show_issue_overlay;
         if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
-            return editor.end_stroke(sync_mask);
+            let dropped = editor.end_stroke(sync_mask, sync_issue);
+            if !editor.issue_overlay_dirty {
+                self.editor_issue_pixels
+                    .insert(editor.row_idx, editor.issue_pixel_count);
+            }
+            return dropped;
         }
         Vec::new()
     }
 
     pub fn editor_undo(&mut self) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let sync_mask = self.show_mask_overlay;
+        let sync_issue = self.show_issue_overlay;
         let Some(preview) = self.preview.as_mut() else {
             return (false, Vec::new());
         };
         let Some(editor) = preview.editor.as_mut() else {
             return (false, Vec::new());
         };
-        let (ok, dropped) = editor.undo(sync_mask);
+        let (ok, dropped) = editor.undo(sync_mask, sync_issue);
         if ok {
+            if !editor.issue_overlay_dirty {
+                self.editor_issue_pixels
+                    .insert(editor.row_idx, editor.issue_pixel_count);
+            }
             self.status_message = "已撤销".to_string();
         }
         (ok, dropped)
@@ -558,6 +580,7 @@ impl AppState {
             .unwrap_or_else(|| output_png_path_for_page(&raw_root, &editor.raw_page));
         let mrp_path = project_path_for_page(&raw_root, &editor.raw_page);
         let (w, h) = editor.dimensions();
+        let recompute_issue_pixels = editor.issue_overlay_dirty;
         let issue_pixel_count = editor.issue_pixel_count;
         let meta = ProjectMeta {
             version: 1,
@@ -568,7 +591,11 @@ impl AppState {
             height: h,
             saved_png_path: Some(png_path.clone()),
             edited: true,
-            issue_pixel_count: Some(issue_pixel_count),
+            issue_pixel_count: if recompute_issue_pixels {
+                None
+            } else {
+                Some(issue_pixel_count)
+            },
         };
         let base = Arc::clone(&editor.base);
         let top = Arc::clone(&editor.top);
@@ -578,8 +605,19 @@ impl AppState {
 
         editor.mark_saved();
         editor.saved_output_path = Some(png_path.clone());
-        self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
-        self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+        let mut idx = 0;
+        while idx < self.editor_prefetch_cache.len() {
+            if self.editor_prefetch_cache[idx].0 == row_idx {
+                if let Some((_, old)) = self.editor_prefetch_cache.remove(idx) {
+                    self.queue_drop_preview(old);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        if !recompute_issue_pixels {
+            self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+        }
         self.editor_saved_rows.insert(row_idx);
         self.error_message = None;
 
@@ -607,6 +645,22 @@ impl AppState {
                 .name("editor-save-worker".into())
                 .spawn(move || {
                     while let Ok(req) = save_rx.recv() {
+                        let mut meta = req.meta;
+                        let issue_pixel_count = if req.recompute_issue_pixels {
+                            let cnt = req.review_text.as_ref().map_or(0, |text| {
+                                let issue_mask = manga_core::overlay_quality::audit_issue_mask(
+                                    &req.base,
+                                    &req.top,
+                                    &req.mask,
+                                    text,
+                                );
+                                issue_mask.as_raw().iter().filter(|&&v| v > 0).count()
+                            });
+                            meta.issue_pixel_count = Some(cnt);
+                            cnt
+                        } else {
+                            meta.issue_pixel_count.unwrap_or(0)
+                        };
                         let res = (|| -> Result<(), String> {
                             if let Some(parent) = req.png_path.parent() {
                                 fs::create_dir_all(parent)
@@ -622,7 +676,7 @@ impl AppState {
                                 .map_err(|e| format!("保存成图失败: {e}"))?;
                             save_lightweight_project(
                                 &req.mrp_path,
-                                &req.meta,
+                                &meta,
                                 &req.top,
                                 &req.mask,
                                 req.review_text.as_ref(),
@@ -639,7 +693,9 @@ impl AppState {
                             }
                         }
                         let _ = worker_tx.send(WorkerEvent::EditorPageSaved {
+                            row_idx: req.row_idx,
                             png_path: req.png_path,
+                            issue_pixel_count,
                             result: res,
                         });
                     }
@@ -650,6 +706,8 @@ impl AppState {
 
         let req = EditorSaveRequest {
             save_seq,
+            row_idx,
+            recompute_issue_pixels,
             png_path: png_path.clone(),
             mrp_path,
             meta,
@@ -696,13 +754,20 @@ impl AppState {
                     if self.editor_left_show_top {
                         ed.ensure_top_image();
                     }
+                    if self.show_mask_overlay {
+                        let _ = ed.sync_dirty_mask_tiles();
+                    }
                     self.editor_issue_pixels
                         .insert(ed.row_idx, ed.issue_pixel_count);
                 }
                 self.preview_seq = self.preview_seq.wrapping_add(1);
+                self.latest_preview_seq
+                    .store(self.preview_seq, Ordering::Relaxed);
                 self.preview_loading = false;
                 self.run_state.is_running = false;
-                self.preview = Some(data);
+                if let Some(old) = self.preview.replace(data) {
+                    self.queue_drop_preview(old);
+                }
                 self.preview_open = true;
                 self.error_message = None;
                 self.status_message = format!("已切换：{}（预读秒开）", title);
@@ -798,9 +863,6 @@ impl AppState {
 
     pub fn switch_tab(&mut self, tab: ActiveTab) {
         if self.active_tab == ActiveTab::Editor && tab != ActiveTab::Editor {
-            // Release warm render worker when leaving Editor so GPU VRAM/RAM is freed.
-            self.editor_worker_tx = None;
-            self.editor_worker_cfg_key = None;
             self.compare_raw_only = false;
         }
         self.active_tab = tab;
@@ -831,11 +893,16 @@ impl AppState {
 
     pub fn close_editor(&mut self) {
         self.preview_open = false;
-        self.preview = None;
+        if let Some(old) = self.preview.take() {
+            self.queue_drop_preview(old);
+        }
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        self.latest_preview_seq
+            .store(self.preview_seq, Ordering::Relaxed);
         self.compare_raw_only = false;
         self.editor_worker_tx = None;
         self.editor_worker_cfg_key = None;
-        self.editor_prefetch_cache.clear();
+        self.clear_prefetch_cache();
         if self.active_tab == ActiveTab::Editor {
             self.active_tab = ActiveTab::Remake;
         }

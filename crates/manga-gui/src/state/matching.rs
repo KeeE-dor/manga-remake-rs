@@ -333,12 +333,22 @@ impl AppState {
             Ok(items) => {
                 let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                 let total = items.len();
+                let saved_rows: HashSet<usize> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, item)| {
+                        project_path_for_page(&self.config.match_to_dir, &item.raw_page)
+                            .is_file()
+                            .then_some(idx)
+                    })
+                    .collect();
                 self.raw_pages = raw_pages;
                 self.candidate_pages = candidate_pages;
                 self.reset_batch_history();
                 self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
                 self.editor_queue_loading = false;
                 self.selected_candidate = None;
+                self.editor_saved_rows = saved_rows;
                 self.match_items = items;
                 self.cached_similarity_matrix = None;
                 self.match_stats = MatchStats::from_items(&self.match_items);
@@ -421,11 +431,21 @@ impl AppState {
                 };
                 match matched {
                     Ok(items) => {
+                        let saved_rows: HashSet<usize> = items
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, item)| {
+                                project_path_for_page(&raw_dir, &item.raw_page)
+                                    .is_file()
+                                    .then_some(idx)
+                            })
+                            .collect();
                         let _ = tx.send(WorkerEvent::SimpleMatchFinished {
                             by_name,
                             raw_pages,
                             candidate_pages,
                             items,
+                            saved_rows,
                             elapsed_ms: start.elapsed().as_millis(),
                         });
                     }
@@ -632,11 +652,21 @@ impl AppState {
             let decisions =
                 assign_matches(&raw_pages, &candidate_pages, &similarity_matrix, &options);
             let items = decisions_to_match_items(&raw_pages, &candidate_pages, decisions);
+            let saved_rows: HashSet<usize> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    project_path_for_page(&cfg.match_to_dir, &item.raw_page)
+                        .is_file()
+                        .then_some(idx)
+                })
+                .collect();
 
             let _ = tx.send(WorkerEvent::MatchFinished {
                 raw_pages,
                 candidate_pages,
                 items,
+                saved_rows,
                 similarity_matrix,
                 cache_hits,
                 cache_total,

@@ -48,6 +48,7 @@ struct LruInner {
     map: HashMap<ThumbKey, ThumbEntry>,
     pending: std::collections::HashSet<ThumbKey>,
     failed: std::collections::HashSet<ThumbKey>,
+    evicted: Vec<Arc<RenderImage>>,
     dirty: bool,
 }
 
@@ -66,6 +67,7 @@ impl LruInner {
             if let Some(oldest) = self.order.pop_front() {
                 if let Some(removed) = self.map.remove(&oldest) {
                     self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                    self.evicted.push(removed.image);
                 }
             }
         }
@@ -98,6 +100,7 @@ impl ThumbCache {
                 order: VecDeque::with_capacity(cap.min(256)),
                 pending: Default::default(),
                 failed: Default::default(),
+                evicted: Vec::new(),
                 dirty: false,
                 map: HashMap::with_capacity(cap.min(256)),
             })),
@@ -114,11 +117,21 @@ impl ThumbCache {
 
     pub fn clear(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.order.clear();
-            guard.map.clear();
-            guard.failed.clear();
-            guard.total_bytes = 0;
+            let inner = &mut *guard;
+            inner.order.clear();
+            for (_, entry) in inner.map.drain() {
+                inner.evicted.push(entry.image);
+            }
+            inner.failed.clear();
+            inner.total_bytes = 0;
         }
+    }
+
+    pub fn take_evicted_images(&self) -> Vec<Arc<RenderImage>> {
+        self.inner
+            .lock()
+            .map(|mut g| std::mem::take(&mut g.evicted))
+            .unwrap_or_default()
     }
 
     pub fn get(&self, key: &ThumbKey) -> Option<Arc<RenderImage>> {
@@ -188,6 +201,7 @@ impl ThumbCache {
         };
         if let Some(prev) = guard.map.remove(&key) {
             guard.total_bytes = guard.total_bytes.saturating_sub(prev.bytes);
+            guard.evicted.push(prev.image);
             if let Some(pos) = guard.order.iter().position(|k| k == &key) {
                 guard.order.remove(pos);
             }
@@ -270,9 +284,12 @@ mod tests {
         assert!(cache.get(&k1).is_some());
         assert!(cache.get(&k2).is_none());
         assert!(cache.get(&k3).is_some());
+        assert_eq!(cache.take_evicted_images().len(), 1);
+        assert!(cache.take_evicted_images().is_empty());
 
         cache.clear();
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.total_bytes(), 0);
+        assert_eq!(cache.take_evicted_images().len(), 2);
     }
 }

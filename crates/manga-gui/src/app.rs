@@ -11,12 +11,14 @@ use gpui::{
     Render, UniformListScrollHandle, Window,
 };
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 pub struct MangaRemakeApp {
     pub state: AppState,
     pub thumb_cache: ThumbCache,
+    pub last_thumb_folder_key: (PathBuf, PathBuf),
     pub editor_focus: FocusHandle,
     pub editor_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -51,9 +53,14 @@ impl MangaRemakeApp {
     pub fn new(state: AppState, theme: ThemeMode, cx: &mut Context<Self>) -> Self {
         let initial_sidebar = sidebar_tab_index(state.active_tab);
         let initial_settings = settings_tab_index(state.settings_section);
+        let last_thumb_folder_key = (
+            state.config.match_to_dir.clone(),
+            state.config.match_from_dir.clone(),
+        );
         let mut app = Self {
             state,
             thumb_cache: ThumbCache::default(),
+            last_thumb_folder_key,
             editor_focus: cx.focus_handle(),
             editor_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             brush_slider_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -128,7 +135,22 @@ impl MangaRemakeApp {
 }
 
 impl Render for MangaRemakeApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let folder_key = (
+            self.state.config.match_to_dir.clone(),
+            self.state.config.match_from_dir.clone(),
+        );
+        if self.last_thumb_folder_key != folder_key {
+            self.last_thumb_folder_key = folder_key;
+            self.thumb_cache.clear();
+        }
+        for img in self.state.pending_drop_images.drain(..) {
+            let _ = window.drop_image(img);
+        }
+        for img in self.thumb_cache.take_evicted_images() {
+            let _ = window.drop_image(img);
+        }
+
         let target_sb = sidebar_tab_index(self.state.active_tab) as f32;
         if (self.anim.sidebar_tab.target - target_sb).abs() > 0.01 {
             self.anim.sidebar_tab.set_target(target_sb);
@@ -139,7 +161,7 @@ impl Render for MangaRemakeApp {
         }
         if self.anim.needs_vsync_frame()
             && self.anim.step() {
-                _window.request_animation_frame();
+                window.request_animation_frame();
             }
         let pal = palette_for(self.state.theme);
         let entity = cx.entity();
@@ -148,8 +170,8 @@ impl Render for MangaRemakeApp {
 
         let main_area = match self.state.active_tab {
             ActiveTab::Editor => {
-                if !self.editor_focus.is_focused(_window) {
-                    _window.focus(&self.editor_focus);
+                if !self.editor_focus.is_focused(window) {
+                    window.focus(&self.editor_focus);
                 }
                 div()
                     .flex_1()
@@ -161,7 +183,6 @@ impl Render for MangaRemakeApp {
                     .child(render_editor_view(
                         &self.state,
                         &pal,
-                        &mut self.thumb_cache,
                         self.editor_focus.clone(),
                         self.editor_canvas_bounds.clone(),
                         self.brush_slider_bounds.clone(),
@@ -509,7 +530,9 @@ pub fn handle_editor_key_down(
             cx.notify();
         }
         "r" | "R" if !ctrl => {
-            app.state.show_issue_overlay = !app.state.show_issue_overlay;
+            if let Some(old) = app.state.editor_toggle_issue_overlay() {
+                let _ = win.drop_image(old);
+            }
             cx.notify();
         }
         "v" | "V" if !ctrl => {

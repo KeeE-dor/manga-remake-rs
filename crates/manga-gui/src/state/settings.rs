@@ -1,7 +1,16 @@
 use super::*;
 
 impl AppState {
+    #[cfg(test)]
     pub(super) fn apply_loaded_settings_json(&mut self, text: &str) {
+        self.apply_loaded_settings_json_inner(text, false);
+    }
+
+    pub(super) fn apply_loaded_settings_json_with_capabilities(&mut self, text: &str) {
+        self.apply_loaded_settings_json_inner(text, true);
+    }
+
+    fn apply_loaded_settings_json_inner(&mut self, text: &str, use_self_capabilities: bool) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
             return;
         };
@@ -52,7 +61,13 @@ impl AppState {
                 if !report.preserved_unknown_keys.is_empty() {
                     warnings.push(report.diagnostics.join("；"));
                 }
-                warnings.extend(unavailable_capability_warnings(&self.config));
+                let cap_warnings = if use_self_capabilities {
+                    unavailable_capability_warnings_with_registry(&self.config, &self.capabilities)
+                } else {
+                    unavailable_capability_warnings(&self.config)
+                };
+                let has_cap_warnings = !cap_warnings.is_empty();
+                warnings.extend(cap_warnings);
                 if !warnings.is_empty() {
                     let msg = format!(
                         "已加载配置（已迁移 v{} -> v{}），注意：{}",
@@ -62,7 +77,7 @@ impl AppState {
                     );
                     self.config_warning = Some(msg.clone());
                     self.status_message = msg.clone();
-                    if !unavailable_capability_warnings(&self.config).is_empty() {
+                    if has_cap_warnings {
                         self.error_message = Some(msg);
                     }
                 }

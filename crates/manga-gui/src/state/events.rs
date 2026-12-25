@@ -69,6 +69,7 @@ impl AppState {
                     raw_pages,
                     candidate_pages,
                     items,
+                    saved_rows,
                     similarity_matrix,
                     cache_hits,
                     cache_total,
@@ -82,7 +83,7 @@ impl AppState {
                     self.reset_batch_history();
                     self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
                     self.editor_queue_loading = false;
-                    self.editor_prefetch_cache.clear();
+                    self.editor_saved_rows = saved_rows;
                     self.selected_candidate = None;
                     self.match_items = items;
                     self.match_stats = MatchStats::from_items(&self.match_items);
@@ -106,6 +107,7 @@ impl AppState {
                     raw_pages,
                     candidate_pages,
                     items,
+                    saved_rows,
                     elapsed_ms,
                 } => {
                     changed = true;
@@ -116,6 +118,7 @@ impl AppState {
                     self.raw_pages = raw_pages;
                     self.candidate_pages = candidate_pages;
                     self.reset_batch_history();
+                    self.editor_saved_rows = saved_rows;
                     self.selected_candidate = None;
                     self.match_items = items;
                     self.cached_similarity_matrix = None;
@@ -240,10 +243,15 @@ impl AppState {
                         if self.editor_left_show_top {
                             ed.ensure_top_image();
                         }
+                        if self.show_mask_overlay {
+                            let _ = ed.sync_dirty_mask_tiles();
+                        }
                         self.editor_issue_pixels
                             .insert(ed.row_idx, ed.issue_pixel_count);
                     }
-                    self.preview = Some(data);
+                    if let Some(old) = self.preview.replace(data) {
+                        self.queue_drop_preview(old);
+                    }
                     self.preview_open = true;
                     if let Some(row_idx) = loaded_row {
                         self.prefetch_adjacent_editor_page(row_idx);
@@ -256,19 +264,45 @@ impl AppState {
                         .and_then(|p| p.editor.as_ref())
                         .is_some_and(|e| e.row_idx == row_idx);
                     if row_idx < self.match_items.len() && !is_current {
-                        self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
+                        let mut idx = 0;
+                        while idx < self.editor_prefetch_cache.len() {
+                            if self.editor_prefetch_cache[idx].0 == row_idx {
+                                if let Some((_, old)) = self.editor_prefetch_cache.remove(idx) {
+                                    self.queue_drop_preview(old);
+                                }
+                            } else {
+                                idx += 1;
+                            }
+                        }
                         while self.editor_prefetch_cache.len() >= 2 {
-                            self.editor_prefetch_cache.pop_front();
+                            if let Some((_, old)) = self.editor_prefetch_cache.pop_front() {
+                                self.queue_drop_preview(old);
+                            }
                         }
                         self.editor_prefetch_cache.push_back((row_idx, data));
+                    } else {
+                        self.queue_drop_preview(data);
                     }
                 }
-                WorkerEvent::EditorPageSaved { png_path, result } => {
+                WorkerEvent::EditorPageSaved {
+                    row_idx,
+                    png_path,
+                    issue_pixel_count,
+                    result,
+                } => {
                     changed = true;
                     self.editor_save_in_flight = self.editor_save_in_flight.saturating_sub(1);
                     match result {
                         Ok(()) => {
                             self.editor_last_saved_path = Some(png_path);
+                            self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+                            if let Some(ed) =
+                                self.preview.as_mut().and_then(|p| p.editor.as_mut())
+                            {
+                                if ed.row_idx == row_idx && ed.issue_overlay_dirty && !ed.dirty {
+                                    ed.issue_pixel_count = issue_pixel_count;
+                                }
+                            }
                         }
                         Err(err) => {
                             self.error_message = Some(err.clone());
@@ -384,16 +418,22 @@ impl AppState {
         self.match_items.clear();
         self.cached_similarity_matrix = None;
         self.match_stats = MatchStats::default();
-        self.preview = None;
+        if let Some(old) = self.preview.take() {
+            self.queue_drop_preview(old);
+        }
         self.preview_open = false;
         self.preview_seq = self.preview_seq.wrapping_add(1);
+        self.latest_preview_seq
+            .store(self.preview_seq, Ordering::Relaxed);
         self.selected_row = None;
         self.selected_candidate = None;
         self.reset_batch_history();
         self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
         self.editor_queue_loading = false;
         self.editor_saved_rows.clear();
-        self.editor_prefetch_cache.clear();
+        self.editor_worker_tx = None;
+        self.editor_worker_cfg_key = None;
+        self.clear_prefetch_cache();
         self.status_message = "目录已变更，请重新匹配".into();
     }
 
@@ -403,7 +443,7 @@ impl AppState {
         self.page_reports.clear();
         self.page_outcomes.clear();
         self.editor_issue_pixels.clear();
-        self.editor_prefetch_cache.clear();
+        self.clear_prefetch_cache();
         self.editor_anomaly_scanning = false;
         self.editor_anomaly_scan_seq = self.editor_anomaly_scan_seq.wrapping_add(1);
     }

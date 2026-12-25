@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -127,6 +127,8 @@ pub(super) struct PendingSaveSnapshot {
 
 pub(super) struct EditorSaveRequest {
     pub(super) save_seq: u64,
+    pub(super) row_idx: usize,
+    pub(super) recompute_issue_pixels: bool,
     pub(super) png_path: PathBuf,
     pub(super) mrp_path: PathBuf,
     pub(super) meta: ProjectMeta,
@@ -149,6 +151,7 @@ pub enum WorkerEvent {
         raw_pages: Vec<PageRef>,
         candidate_pages: Vec<PageRef>,
         items: Vec<MatchItem>,
+        saved_rows: HashSet<usize>,
         similarity_matrix: Vec<Vec<Option<f32>>>,
         cache_hits: usize,
         cache_total: usize,
@@ -159,6 +162,7 @@ pub enum WorkerEvent {
         raw_pages: Vec<PageRef>,
         candidate_pages: Vec<PageRef>,
         items: Vec<MatchItem>,
+        saved_rows: HashSet<usize>,
         elapsed_ms: u128,
     },
     BatchProgress {
@@ -191,7 +195,9 @@ pub enum WorkerEvent {
         data: PreviewData,
     },
     EditorPageSaved {
+        row_idx: usize,
         png_path: PathBuf,
+        issue_pixel_count: usize,
         result: Result<(), String>,
     },
     EditorAnomaliesScanned {
@@ -265,6 +271,7 @@ pub struct AppState {
     pub run_state: RunState,
     pub active_job_id: u64,
     pub preview_seq: u64,
+    pub latest_preview_seq: Arc<AtomicU64>,
     pub batch_lifecycle: BatchLifecycleState,
     pub pause_flag: Arc<AtomicBool>,
     pub cancel_flag: Arc<AtomicBool>,
@@ -313,6 +320,7 @@ pub struct AppState {
     editor_pending_saves:
         Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PendingSaveSnapshot>>>,
     pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
+    pub pending_drop_images: Vec<Arc<gpui::RenderImage>>,
     pub last_results: Vec<PageResult>,
     pub last_rename_report: Option<RenameReport>,
     pub rename_output_dir: Option<PathBuf>,
@@ -350,6 +358,7 @@ impl AppState {
             run_state: RunState::default(),
             active_job_id: 0,
             preview_seq: 0,
+            latest_preview_seq: Arc::new(AtomicU64::new(0)),
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -397,6 +406,7 @@ impl AppState {
             editor_save_seq: 0,
             editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
+            pending_drop_images: Vec::new(),
             last_results: Vec::new(),
             last_rename_report: None,
             rename_output_dir: None,
@@ -404,18 +414,21 @@ impl AppState {
             event_rx,
         };
 
-        if let Some(path) = Self::settings_path() {
-            if let Ok(text) = fs::read_to_string(&path) {
-                state.apply_loaded_settings_json(&text);
-            }
-        }
-        apply_product_defaults(&mut state.config);
+        let settings_text = Self::settings_path().and_then(|path| fs::read_to_string(&path).ok());
+        let prefer_gpu = settings_text
+            .as_deref()
+            .and_then(peek_prefer_gpu_from_settings_json)
+            .unwrap_or(state.config.use_gpu_directml);
         state.capabilities = probe_capabilities_with_manager(
             &state.session_manager,
             None,
-            state.config.use_gpu_directml,
+            prefer_gpu,
             false,
         );
+        if let Some(text) = settings_text {
+            state.apply_loaded_settings_json_with_capabilities(&text);
+        }
+        apply_product_defaults(&mut state.config);
         // Run non-blocking startup environment self-check (weights + Python deps).
         let health_tx = state.event_tx.clone();
         let _ = std::thread::Builder::new()
@@ -430,6 +443,50 @@ impl AppState {
         state
     }
 
+    pub fn queue_drop_preview(&mut self, preview: PreviewData) {
+        if let Some(img) = preview.raw_image {
+            self.pending_drop_images.push(img);
+        }
+        if let Some(img) = preview.out_image {
+            self.pending_drop_images.push(img);
+        }
+        if let Some(img) = preview.mask_image {
+            self.pending_drop_images.push(img);
+        }
+        if let Some(editor) = preview.editor {
+            if let Some(img) = editor.out_image {
+                self.pending_drop_images.push(img);
+            }
+            if let Some(img) = editor.top_image {
+                self.pending_drop_images.push(img);
+            }
+            if let Some(img) = editor.mask_image {
+                self.pending_drop_images.push(img);
+            }
+            if let Some(img) = editor.issue_image {
+                self.pending_drop_images.push(img);
+            }
+        }
+    }
+
+    pub fn clear_prefetch_cache(&mut self) {
+        while let Some((_, old)) = self.editor_prefetch_cache.pop_front() {
+            self.queue_drop_preview(old);
+        }
+    }
+}
+
+fn peek_prefer_gpu_from_settings_json(text: &str) -> Option<bool> {
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let obj = value.as_object()?;
+    let cfg_raw = if let Some(cfg_val) = obj.get("config") {
+        cfg_val.to_string()
+    } else {
+        text.to_string()
+    };
+    load_config_v2_from_json(&cfg_raw)
+        .ok()
+        .map(|r| r.config.resource.use_gpu_directml)
 }
 
 /// Enforces the current product-default pipeline (Koharu HighRes + RoMa V2 + Hybrid mask)

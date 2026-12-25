@@ -451,9 +451,11 @@ pub(super) fn render_editor_toolbar(
                             pal,
                             "异常",
                             state.show_issue_overlay,
-                            move |_win, cx| {
+                            move |win, cx| {
                                 ent_issue.update(cx, |this, cx| {
-                                    this.state.show_issue_overlay = !this.state.show_issue_overlay;
+                                    if let Some(old) = this.state.editor_toggle_issue_overlay() {
+                                        let _ = win.drop_image(old);
+                                    }
                                     cx.notify();
                                 });
                             },

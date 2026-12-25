@@ -361,8 +361,13 @@
         assert_eq!((preview.width, preview.height), (96, 144));
         assert!(
             preview.raw_image.is_some()
-                && preview.out_image.is_some()
-                && preview.mask_image.is_some()
+                && (preview.out_image.is_some()
+                    || preview
+                        .editor
+                        .as_ref()
+                        .and_then(|e| e.out_image.as_ref())
+                        .is_some())
+                && preview.editor.is_some()
         );
     }
 
@@ -617,6 +622,7 @@
             run_state: RunState::default(),
             active_job_id: 0,
             preview_seq: 0,
+            latest_preview_seq: Arc::new(AtomicU64::new(0)),
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -668,6 +674,7 @@
             editor_save_seq: 0,
             editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
+            pending_drop_images: Vec::new(),
             last_results: Vec::new(),
             last_rename_report: None,
             rename_output_dir: None,
@@ -1267,4 +1274,97 @@
         assert!(!tmp.exists(), "temporary file should not remain after overwrite");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave3_pending_drop_images_queued_on_preview_replace_prefetch_evict_and_clear() {
+        let mut st = make_test_state();
+        let mk_img = || crate::thumbs::rgba_to_render_image(image::RgbaImage::new(4, 4));
+        let mk_preview = |title: &str| PreviewData {
+            title: title.to_string(),
+            raw_image: Some(mk_img()),
+            out_image: None,
+            mask_image: None,
+            width: 4,
+            height: 4,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(EditorSession::new(
+                0,
+                PageRef {
+                    path: PathBuf::from(format!("{title}.png")),
+                    region: CropRegion::Full,
+                    display_name: title.to_string(),
+                    source_root_id: "raw".to_string(),
+                    relative_path: PathBuf::from(format!("{title}.png")),
+                    content_fingerprint: None,
+                },
+                None,
+                RgbImage::new(4, 4),
+                RgbImage::new(4, 4),
+                None,
+                None,
+                None,
+            )),
+        };
+
+        for i in 0..3 {
+            st.match_items.push(MatchItem {
+                raw_page: PageRef {
+                    path: PathBuf::from(format!("r{i}.png")),
+                    region: CropRegion::Full,
+                    display_name: format!("r{i}"),
+                    source_root_id: "raw".to_string(),
+                    relative_path: PathBuf::from(format!("r{i}.png")),
+                    content_fingerprint: None,
+                },
+                match_page: None,
+                similarity: None,
+                source: MatchSource::Auto,
+                decision: None,
+            });
+        }
+
+        st.preview_seq = 1;
+        let _ = st.event_tx.send(WorkerEvent::PreviewFinished {
+            seq: 1,
+            data: mk_preview("p0"),
+        });
+        assert!(st.poll_channels());
+        assert!(st.pending_drop_images.is_empty());
+
+        st.preview_seq = 2;
+        let _ = st.event_tx.send(WorkerEvent::PreviewFinished {
+            seq: 2,
+            data: mk_preview("p1"),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.pending_drop_images.len(), 2);
+        st.pending_drop_images.clear();
+
+        // Prefetch 3 items -> 3rd evicts 1st (2 images: raw + editor.out_image)
+        for row_idx in 0..3 {
+            let _ = st.event_tx.send(WorkerEvent::PreviewPrefetched {
+                row_idx,
+                data: mk_preview(&format!("pre{row_idx}")),
+            });
+        }
+        let _ = st.poll_channels();
+        assert_eq!(st.editor_prefetch_cache.len(), 2);
+        assert_eq!(st.pending_drop_images.len(), 2);
+        st.pending_drop_images.clear();
+
+        st.close_editor();
+        // 1 active preview (2 imgs) + 2 prefetched previews (4 imgs) = 6 images queued for GPU drop
+        assert_eq!(st.pending_drop_images.len(), 6);
+    }
+
+    #[test]
+    fn wave3_saved_rows_lookup_is_in_memory_and_populated_on_match() {
+        let mut st = make_test_state();
+        assert!(!st.editor_row_has_saved_project(0));
+        st.editor_saved_rows.insert(0);
+        assert!(st.editor_row_has_saved_project(0));
+        assert!(!st.editor_row_has_saved_project(1));
     }
