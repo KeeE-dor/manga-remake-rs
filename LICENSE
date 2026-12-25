@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 KeeE-dor / manga-remake-rs contributors
+Copyright (c) 2026 KeeE-dor / manga-remake-ui contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -25,7 +25,7 @@ SOFTWARE.
 Third-Party Notices
 
 This MIT License applies only to the original source code authored in this
-repository (manga-remake-rs / manga-remake-ui). Third-party inference code,
+repository (manga-remake-ui). Third-party inference code,
 runtimes, dependencies, and model weights referenced or bundled alongside this
 software are governed by their respective licenses. See THIRD_PARTY_NOTICES.md
 for details.

@@ -257,13 +257,13 @@ pub(crate) fn user_config_models_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(appdata).join("manga-remaker").join("models"));
+            return Some(PathBuf::from(appdata).join("manga-remake-ui").join("models"));
         }
         if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
             return Some(
                 PathBuf::from(profile)
                     .join(".config")
-                    .join("manga-remaker")
+                    .join("manga-remake-ui")
                     .join("models"),
             );
         }
@@ -272,13 +272,13 @@ pub(crate) fn user_config_models_dir() -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(xdg).join("manga-remaker").join("models"));
+            return Some(PathBuf::from(xdg).join("manga-remake-ui").join("models"));
         }
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
             return Some(
                 PathBuf::from(home)
                     .join(".config")
-                    .join("manga-remaker")
+                    .join("manga-remake-ui")
                     .join("models"),
             );
         }
@@ -289,7 +289,7 @@ pub(crate) fn user_config_models_dir() -> Option<PathBuf> {
 /// Resolves a model filename strictly in priority order without relying on process CWD:
 /// 1. Explicit `user_models_dir` (if provided)
 /// 2. Executable sibling `<exe_dir>/models/` directory
-/// 3. User config `<user_config_dir>/manga-remaker/models/` directory
+/// 3. User config `<user_config_dir>/manga-remake-ui/models/` directory
 /// 4. Development/test workspace `models/` directory (only when running tests or from `target/`)
 pub fn resolve_model_path(filename: &str, user_models_dir: Option<&Path>) -> Option<PathBuf> {
     if filename.is_empty() {

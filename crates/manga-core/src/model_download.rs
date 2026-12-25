@@ -21,7 +21,7 @@ const GH_MIRRORS: &[&str] = &[
 ];
 
 const MODELS_RELEASE_BASE: &str =
-    "https://github.com/KeeE-dor/manga-remake-rs/releases/download/models-v1";
+    "https://github.com/KeeE-dor/manga-remake-ui/releases/download/models-v1";
 const ROMA_RELEASE_URL: &str =
     "https://github.com/Parskatt/RoMaV2/releases/download/v2.0.1/romav2.0.1.pt";
 
@@ -228,7 +228,7 @@ mod tests {
         assert!(resnet_tail[2].starts_with("https://mirror.ghproxy.com/"));
         assert_eq!(
             resnet_tail[3],
-            "https://github.com/KeeE-dor/manga-remake-rs/releases/download/models-v1/matcher_resnet50.onnx"
+            "https://github.com/KeeE-dor/manga-remake-ui/releases/download/models-v1/matcher_resnet50.onnx"
         );
     }
 

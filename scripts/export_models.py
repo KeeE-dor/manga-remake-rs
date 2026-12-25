@@ -19,7 +19,7 @@ import torchvision.models as models
 
 
 def resolve_paths() -> tuple[Path, Path, Path]:
-    """Resolve project root, manga-remake-rs dir, and models dir with Windows/Unicode safety."""
+    """Resolve project root, manga-remake-ui dir, and models dir with Windows/Unicode safety."""
     scripts_dir = Path(__file__).resolve().parent
     rs_dir = scripts_dir.parent
     project_root = rs_dir.parent
@@ -213,7 +213,7 @@ def download_with_resume(
     for candidate in urls:
         try:
             existing_size = part_path.stat().st_size if part_path.exists() else 0
-            headers = {"User-Agent": "manga-remake-rs-exporter/1.0"}
+            headers = {"User-Agent": "manga-remake-ui-exporter/1.0"}
             if existing_size > 0:
                 headers["Range"] = f"bytes={existing_size}-"
 
@@ -315,7 +315,7 @@ def export_mangajanai(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Export models to ONNX for manga-remake-rs.")
+    parser = argparse.ArgumentParser(description="Export models to ONNX for manga-remake-ui.")
     parser.add_argument("--all", action="store_true", help="Export offline models (and optional if requested).")
     parser.add_argument("--unet", action="store_true", help="Export offline bubble_unet.onnx.")
     parser.add_argument("--resnet50", action="store_true", help="Export offline matcher_resnet50.onnx.")

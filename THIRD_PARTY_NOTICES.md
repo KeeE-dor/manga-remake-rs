@@ -4,9 +4,9 @@ This document distinguishes between original code authored in this repository an
 
 ## 1. Repository-Owned Code
 
-All original Rust, PowerShell, Batch, Python integration scripts, and documentation authored in **manga-remake-rs / manga-remake-ui** are licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+All original Rust, PowerShell, Batch, Python integration scripts, and documentation authored in **manga-remake-ui** are licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
 
-- Copyright (c) 2026 KeeE-dor / manga-remake-rs contributors
+- Copyright (c) 2026 KeeE-dor / manga-remake-ui contributors
 - Scope: `crates/manga-core`, `crates/manga-gui`, `scripts/package_release.ps1`, `scripts/koharu_layout.py`, `scripts/export_models.py`, `scripts/verify_onnx.py`, `start-rust.bat`, `docs/`, and repository assets authored specifically for this project.
 
 The MIT License does **not** cover any third-party inference code, pretrained/fine-tuned model weights, datasets, or binary runtimes listed below.

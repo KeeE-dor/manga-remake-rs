@@ -1,8 +1,8 @@
-# manga-remake-ui (`manga-remake-rs`)
+# manga-remake-ui
 
 基于 Rust + [GPUI](https://www.gpui.rs/) 的高清漫画自动重嵌与轻量蒙版修补桌面工具。将低清汉化图中的文字与气泡精准迁移至高清无字原图，最大程度保留原图线稿、网点与细节。
 
-> **当前版本**：`v1.0.3` · **开源许可**：自有代码采用 [MIT License](LICENSE)，第三方代码与模型权重许可详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+> **当前版本**：`v1.0.4` · **开源许可**：自有代码采用 [MIT License](LICENSE)，第三方代码与模型权重许可详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 核心特性
 
@@ -129,7 +129,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package_release.ps1
 ## 目录结构
 
 ```text
-manga-remake-rs/
+manga-remake-ui/
 ├── Cargo.toml                 # Cargo Workspace 配置
 ├── LICENSE                    # MIT 许可证（仓库自有代码）
 ├── THIRD_PARTY_NOTICES.md     # 第三方代码、运行时与模型权重合规清单
