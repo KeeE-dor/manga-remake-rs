@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 pub const MIN_BRUSH_RADIUS: u32 = 4;
 pub const MAX_BRUSH_RADIUS: u32 = 120;
 pub const DEFAULT_BRUSH_RADIUS: u32 = 24;
-pub const TILE_SIZE: u32 = 128;
-const STROKE_FLUSH_INTERVAL: Duration = Duration::from_millis(12);
+const STROKE_FLUSH_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_UNDO_STEPS: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,18 +58,14 @@ pub struct EditorSession {
     pub mask: GrayImage,
     saved_mask: Vec<u8>,
     pub review_text: Option<GrayImage>,
-    pub out_rgba: Vec<u8>,
-    pub mask_rgba: Vec<u8>,
-    pub tile_cols: u32,
-    pub tile_rows: u32,
-    pub out_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
-    pub out_tiles_dirty: Vec<bool>,
-    pub stroke_dirty_tiles: Vec<bool>,
+    /// Pre-swizzled BGRA pixel buffers so full-image RenderImage uploads need zero per-pixel swap.
+    pub out_bgra: Vec<u8>,
+    pub mask_bgra: Vec<u8>,
+    out_dirty: bool,
+    mask_dirty: bool,
     pub out_image: Option<Arc<gpui::RenderImage>>,
-    pub mask_tiles: Vec<Option<Arc<gpui::RenderImage>>>,
-    pub mask_tiles_dirty: Vec<bool>,
     pub mask_image: Option<Arc<gpui::RenderImage>>,
-    last_tile_flush: Option<Instant>,
+    last_image_flush: Option<Instant>,
     pub issue_image: Option<Arc<gpui::RenderImage>>,
     pub issue_pixel_count: usize,
     pub undo_stack: Vec<Vec<u8>>,
@@ -99,20 +94,11 @@ impl EditorSession {
         let base = Arc::new(base);
         let top = Arc::new(top);
 
-        let mut out_rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-        let mut mask_rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-        fill_full_rgba(&base, &top, &mask, &mut out_rgba, &mut mask_rgba);
+        let mut out_bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut mask_bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+        fill_full_bgra(&base, &top, &mask, &mut out_bgra, &mut mask_bgra);
 
-        let tile_cols = w.div_ceil(TILE_SIZE).max(1);
-        let tile_rows = h.div_ceil(TILE_SIZE).max(1);
-        let tile_count = (tile_cols as usize) * (tile_rows as usize);
-        let out_tiles = vec![None; tile_count];
-        let out_tiles_dirty = vec![false; tile_count];
-        let stroke_dirty_tiles = vec![false; tile_count];
-        let mask_tiles = vec![None; tile_count];
-        let mask_tiles_dirty = vec![true; tile_count];
-        let out_image =
-            RgbaImage::from_raw(w, h, out_rgba.clone()).map(crate::thumbs::rgba_to_render_image);
+        let out_image = bgra_to_render_image(w, h, out_bgra.clone());
 
         let (issue_image, issue_pixel_count) =
             build_issue_overlay(&base, &top, &mask, review_text.as_ref());
@@ -126,18 +112,13 @@ impl EditorSession {
             mask,
             saved_mask,
             review_text,
-            out_rgba,
-            mask_rgba,
-            tile_cols,
-            tile_rows,
-            out_tiles,
-            out_tiles_dirty,
-            stroke_dirty_tiles,
+            out_bgra,
+            mask_bgra,
+            out_dirty: false,
+            mask_dirty: true,
             out_image,
-            mask_tiles,
-            mask_tiles_dirty,
             mask_image: None,
-            last_tile_flush: None,
+            last_image_flush: None,
             issue_image,
             issue_pixel_count,
             undo_stack: Vec::new(),
@@ -158,90 +139,48 @@ impl EditorSession {
         self.base.dimensions()
     }
 
-    pub fn tile_rect(&self, tx: u32, ty: u32) -> (u32, u32, u32, u32) {
-        let (w, h) = self.dimensions();
-        let x0 = tx * TILE_SIZE;
-        let y0 = ty * TILE_SIZE;
-        let tw = (w.saturating_sub(x0)).min(TILE_SIZE);
-        let th = (h.saturating_sub(y0)).min(TILE_SIZE);
-        (x0, y0, tw, th)
-    }
-
-    pub fn flush_dirty_tiles(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
-        let (w, h) = self.dimensions();
+    pub fn flush_dirty_images(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
         let mut dropped = Vec::new();
         let mut flushed_any = false;
-        for ty in 0..self.tile_rows {
-            for tx in 0..self.tile_cols {
-                let tidx = (ty * self.tile_cols + tx) as usize;
-                if self.out_tiles_dirty[tidx] {
-                    let next = build_tile_render_image(&self.out_rgba, w, h, tx, ty);
-                    if let Some(old) = std::mem::replace(&mut self.out_tiles[tidx], next) {
-                        dropped.push(old);
-                    }
-                    self.out_tiles_dirty[tidx] = false;
-                    flushed_any = true;
-                }
-                if sync_mask_overlay && self.mask_tiles_dirty[tidx] {
-                    let next = build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
-                    if let Some(old) = std::mem::replace(&mut self.mask_tiles[tidx], next) {
-                        dropped.push(old);
-                    }
-                    self.mask_tiles_dirty[tidx] = false;
-                    flushed_any = true;
-                }
-            }
-        }
-        if flushed_any {
-            self.last_tile_flush = Some(Instant::now());
-        }
-        dropped
-    }
-
-    fn has_dirty_tiles(&self, sync_mask_overlay: bool) -> bool {
-        self.out_tiles_dirty.iter().any(|&d| d)
-            || (sync_mask_overlay && self.mask_tiles_dirty.iter().any(|&d| d))
-    }
-
-    pub fn sync_dirty_mask_tiles(&mut self) -> Vec<Arc<gpui::RenderImage>> {
-        let mut dropped = Vec::new();
-        if self.mask_image.is_none() || self.mask_tiles_dirty.iter().any(|&d| d) {
-            let next_mask = self.make_mask_render_image();
-            if let Some(old) = std::mem::replace(&mut self.mask_image, next_mask) {
+        if self.out_dirty || self.out_image.is_none() {
+            let next_out = self.make_out_render_image();
+            if let Some(old) = std::mem::replace(&mut self.out_image, next_out) {
                 dropped.push(old);
             }
-        }
-        let (w, h) = self.dimensions();
-        for ty in 0..self.tile_rows {
-            for tx in 0..self.tile_cols {
-                let tidx = (ty * self.tile_cols + tx) as usize;
-                if self.mask_tiles_dirty[tidx] {
-                    let next = build_tile_render_image(&self.mask_rgba, w, h, tx, ty);
-                    if let Some(old) = std::mem::replace(&mut self.mask_tiles[tidx], next) {
-                        dropped.push(old);
-                    }
-                    self.mask_tiles_dirty[tidx] = false;
-                }
-            }
-        }
-        dropped
-    }
-
-    pub fn refresh_full_images(&mut self, sync_mask_overlay: bool) -> Vec<Arc<gpui::RenderImage>> {
-        let mut dropped = Vec::new();
-        let next_out = self.make_out_render_image();
-        if let Some(old) = std::mem::replace(&mut self.out_image, next_out) {
-            dropped.push(old);
+            self.out_dirty = false;
+            flushed_any = true;
         }
         if sync_mask_overlay {
-            let next_mask = self.make_mask_render_image();
-            if let Some(old) = std::mem::replace(&mut self.mask_image, next_mask) {
-                dropped.push(old);
+            if self.mask_dirty || self.mask_image.is_none() {
+                let next_mask = self.make_mask_render_image();
+                if let Some(old) = std::mem::replace(&mut self.mask_image, next_mask) {
+                    dropped.push(old);
+                }
+                self.mask_dirty = false;
+                flushed_any = true;
             }
         } else if let Some(old) = self.mask_image.take() {
             dropped.push(old);
         }
-        self.stroke_dirty_tiles.fill(false);
+        if flushed_any {
+            self.last_image_flush = Some(Instant::now());
+        }
+        dropped
+    }
+
+    fn has_dirty_images(&self, sync_mask_overlay: bool) -> bool {
+        self.out_dirty || (sync_mask_overlay && (self.mask_dirty || self.mask_image.is_none()))
+    }
+
+    pub fn sync_dirty_mask_tiles(&mut self) -> Vec<Arc<gpui::RenderImage>> {
+        let mut dropped = Vec::new();
+        if self.mask_image.is_none() || self.mask_dirty {
+            let next_mask = self.make_mask_render_image();
+            if let Some(old) = std::mem::replace(&mut self.mask_image, next_mask) {
+                dropped.push(old);
+            }
+            self.mask_dirty = false;
+        }
         dropped
     }
 
@@ -251,12 +190,12 @@ impl EditorSession {
 
     pub fn make_out_render_image(&self) -> Option<Arc<gpui::RenderImage>> {
         let (w, h) = self.dimensions();
-        RgbaImage::from_raw(w, h, self.out_rgba.clone()).map(crate::thumbs::rgba_to_render_image)
+        bgra_to_render_image(w, h, self.out_bgra.clone())
     }
 
     pub fn make_mask_render_image(&self) -> Option<Arc<gpui::RenderImage>> {
         let (w, h) = self.dimensions();
-        RgbaImage::from_raw(w, h, self.mask_rgba.clone()).map(crate::thumbs::rgba_to_render_image)
+        bgra_to_render_image(w, h, self.mask_bgra.clone())
     }
 
     pub fn begin_stroke(
@@ -277,7 +216,7 @@ impl EditorSession {
         let changed = self.paint_capsule(x, y, x, y, radius, hardness, mode.mask_value());
         let dropped = if changed {
             self.dirty = true;
-            self.flush_dirty_tiles(sync_mask_overlay)
+            self.flush_dirty_images(sync_mask_overlay)
         } else {
             Vec::new()
         };
@@ -302,11 +241,11 @@ impl EditorSession {
             self.dirty = true;
         }
         let should_flush = self
-            .last_tile_flush
+            .last_image_flush
             .map(|t| t.elapsed() >= STROKE_FLUSH_INTERVAL)
             .unwrap_or(true);
-        let dropped = if should_flush && self.has_dirty_tiles(sync_mask_overlay) {
-            self.flush_dirty_tiles(sync_mask_overlay)
+        let dropped = if should_flush && self.has_dirty_images(sync_mask_overlay) {
+            self.flush_dirty_images(sync_mask_overlay)
         } else {
             Vec::new()
         };
@@ -318,12 +257,7 @@ impl EditorSession {
         if self.active_brush.is_some() {
             self.active_brush = None;
             self.last_img_pos = None;
-            let had_dirty = self.stroke_dirty_tiles.iter().any(|&d| d)
-                || self.has_dirty_tiles(sync_mask_overlay);
-            dropped.extend(self.flush_dirty_tiles(sync_mask_overlay));
-            if had_dirty {
-                dropped.extend(self.refresh_full_images(sync_mask_overlay));
-            }
+            dropped.extend(self.flush_dirty_images(sync_mask_overlay));
             if let Some(old_issue) = self.refresh_issue_overlay() {
                 dropped.push(old_issue);
             }
@@ -339,17 +273,16 @@ impl EditorSession {
         let (w, h) = self.dimensions();
         if let Some(restored) = GrayImage::from_raw(w, h, prev_mask) {
             self.mask = restored;
-            fill_full_rgba(
+            fill_full_bgra(
                 &self.base,
                 &self.top,
                 &self.mask,
-                &mut self.out_rgba,
-                &mut self.mask_rgba,
+                &mut self.out_bgra,
+                &mut self.mask_bgra,
             );
-            self.out_tiles_dirty.fill(true);
-            self.mask_tiles_dirty.fill(true);
-            let mut dropped = self.flush_dirty_tiles(sync_mask_overlay);
-            dropped.extend(self.refresh_full_images(sync_mask_overlay));
+            self.out_dirty = true;
+            self.mask_dirty = true;
+            let mut dropped = self.flush_dirty_images(sync_mask_overlay);
             self.active_brush = None;
             self.last_img_pos = None;
             self.dirty = self.mask.as_raw() != &self.saved_mask;
@@ -378,7 +311,7 @@ impl EditorSession {
     }
 
     /// Paints a filled capsule from (x0, y0) to (x1, y1) with configurable hardness (0.0..=1.0),
-    /// marking ONLY the intersecting 128x128 GPU tiles dirty for throttled GPU upload.
+    /// updating the pre-swizzled BGRA buffers in-place for tear-free full-image GPU upload.
     #[allow(clippy::too_many_arguments)]
     fn paint_capsule(
         &mut self,
@@ -460,15 +393,15 @@ impl EditorSession {
                         m_raw[idx] = new_m;
                         changed = true;
                         let rgb_off = idx * 3;
-                        let rgba_off = idx * 4;
-                        write_composited_pixel(
+                        let bgra_off = idx * 4;
+                        write_composited_pixel_bgra(
                             b_raw,
                             t_raw,
                             new_m,
                             rgb_off,
-                            rgba_off,
-                            &mut self.out_rgba,
-                            &mut self.mask_rgba,
+                            bgra_off,
+                            &mut self.out_bgra,
+                            &mut self.mask_bgra,
                         );
                     }
                 }
@@ -476,110 +409,80 @@ impl EditorSession {
         }
 
         if changed {
-            let tx0 = min_x / TILE_SIZE;
-            let tx1 = (max_x / TILE_SIZE).min(self.tile_cols - 1);
-            let ty0 = min_y / TILE_SIZE;
-            let ty1 = (max_y / TILE_SIZE).min(self.tile_rows - 1);
-            for ty in ty0..=ty1 {
-                for tx in tx0..=tx1 {
-                    let tidx = (ty * self.tile_cols + tx) as usize;
-                    self.out_tiles_dirty[tidx] = true;
-                    self.mask_tiles_dirty[tidx] = true;
-                    self.stroke_dirty_tiles[tidx] = true;
-                }
-            }
+            self.out_dirty = true;
+            self.mask_dirty = true;
         }
         changed
     }
 }
 
-fn build_tile_render_image(
-    full_rgba: &[u8],
-    full_w: u32,
-    full_h: u32,
-    tx: u32,
-    ty: u32,
-) -> Option<Arc<gpui::RenderImage>> {
-    let x0 = tx * TILE_SIZE;
-    let y0 = ty * TILE_SIZE;
-    let tw = full_w.saturating_sub(x0).min(TILE_SIZE);
-    let th = full_h.saturating_sub(y0).min(TILE_SIZE);
-    if tw == 0 || th == 0 {
-        return None;
-    }
-    let mut tile_buf = vec![0u8; (tw as usize) * (th as usize) * 4];
-    let row_bytes = (tw as usize) * 4;
-    let full_stride = (full_w as usize) * 4;
-    for row in 0..th as usize {
-        let src_start = ((y0 as usize) + row) * full_stride + (x0 as usize) * 4;
-        let dst_start = row * row_bytes;
-        tile_buf[dst_start..dst_start + row_bytes]
-            .copy_from_slice(&full_rgba[src_start..src_start + row_bytes]);
-    }
-    RgbaImage::from_raw(tw, th, tile_buf).map(crate::thumbs::rgba_to_render_image)
+fn bgra_to_render_image(w: u32, h: u32, bgra: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
+    RgbaImage::from_raw(w, h, bgra)
+        .map(|img| Arc::new(gpui::RenderImage::new(vec![image::Frame::new(img)])))
 }
 
 #[inline]
-fn write_composited_pixel(
+fn write_composited_pixel_bgra(
     b_raw: &[u8],
     t_raw: &[u8],
     m: u8,
     rgb_off: usize,
-    rgba_off: usize,
-    out_rgba: &mut [u8],
-    mask_rgba: &mut [u8],
+    bgra_off: usize,
+    out_bgra: &mut [u8],
+    mask_bgra: &mut [u8],
 ) {
     if m == 255 {
-        out_rgba[rgba_off] = t_raw[rgb_off];
-        out_rgba[rgba_off + 1] = t_raw[rgb_off + 1];
-        out_rgba[rgba_off + 2] = t_raw[rgb_off + 2];
-        out_rgba[rgba_off + 3] = 255;
+        out_bgra[bgra_off] = t_raw[rgb_off + 2];
+        out_bgra[bgra_off + 1] = t_raw[rgb_off + 1];
+        out_bgra[bgra_off + 2] = t_raw[rgb_off];
+        out_bgra[bgra_off + 3] = 255;
 
-        mask_rgba[rgba_off] = 239;
-        mask_rgba[rgba_off + 1] = 68;
-        mask_rgba[rgba_off + 2] = 68;
-        mask_rgba[rgba_off + 3] = 115;
+        mask_bgra[bgra_off] = 68;
+        mask_bgra[bgra_off + 1] = 68;
+        mask_bgra[bgra_off + 2] = 239;
+        mask_bgra[bgra_off + 3] = 115;
     } else if m == 0 {
-        out_rgba[rgba_off] = b_raw[rgb_off];
-        out_rgba[rgba_off + 1] = b_raw[rgb_off + 1];
-        out_rgba[rgba_off + 2] = b_raw[rgb_off + 2];
-        out_rgba[rgba_off + 3] = 255;
+        out_bgra[bgra_off] = b_raw[rgb_off + 2];
+        out_bgra[bgra_off + 1] = b_raw[rgb_off + 1];
+        out_bgra[bgra_off + 2] = b_raw[rgb_off];
+        out_bgra[bgra_off + 3] = 255;
 
-        mask_rgba[rgba_off] = 0;
-        mask_rgba[rgba_off + 1] = 0;
-        mask_rgba[rgba_off + 2] = 0;
-        mask_rgba[rgba_off + 3] = 0;
+        mask_bgra[bgra_off] = 0;
+        mask_bgra[bgra_off + 1] = 0;
+        mask_bgra[bgra_off + 2] = 0;
+        mask_bgra[bgra_off + 3] = 0;
     } else {
         let a = m as u32;
         let inv = 255 - a;
-        out_rgba[rgba_off] = ((b_raw[rgb_off] as u32 * inv + t_raw[rgb_off] as u32 * a + 127) / 255) as u8;
-        out_rgba[rgba_off + 1] =
-            ((b_raw[rgb_off + 1] as u32 * inv + t_raw[rgb_off + 1] as u32 * a + 127) / 255) as u8;
-        out_rgba[rgba_off + 2] =
+        out_bgra[bgra_off] =
             ((b_raw[rgb_off + 2] as u32 * inv + t_raw[rgb_off + 2] as u32 * a + 127) / 255) as u8;
-        out_rgba[rgba_off + 3] = 255;
+        out_bgra[bgra_off + 1] =
+            ((b_raw[rgb_off + 1] as u32 * inv + t_raw[rgb_off + 1] as u32 * a + 127) / 255) as u8;
+        out_bgra[bgra_off + 2] =
+            ((b_raw[rgb_off] as u32 * inv + t_raw[rgb_off] as u32 * a + 127) / 255) as u8;
+        out_bgra[bgra_off + 3] = 255;
 
-        mask_rgba[rgba_off] = 239;
-        mask_rgba[rgba_off + 1] = 68;
-        mask_rgba[rgba_off + 2] = 68;
-        mask_rgba[rgba_off + 3] = ((115 * a + 127) / 255) as u8;
+        mask_bgra[bgra_off] = 68;
+        mask_bgra[bgra_off + 1] = 68;
+        mask_bgra[bgra_off + 2] = 239;
+        mask_bgra[bgra_off + 3] = ((115 * a + 127) / 255) as u8;
     }
 }
 
-fn fill_full_rgba(
+fn fill_full_bgra(
     base: &RgbImage,
     top: &RgbImage,
     mask: &GrayImage,
-    out_rgba: &mut [u8],
-    mask_rgba: &mut [u8],
+    out_bgra: &mut [u8],
+    mask_bgra: &mut [u8],
 ) {
     let b_raw = base.as_raw();
     let t_raw = top.as_raw();
     let m_raw = mask.as_raw();
     for (idx, &m) in m_raw.iter().enumerate() {
         let rgb_off = idx * 3;
-        let rgba_off = idx * 4;
-        write_composited_pixel(b_raw, t_raw, m, rgb_off, rgba_off, out_rgba, mask_rgba);
+        let bgra_off = idx * 4;
+        write_composited_pixel_bgra(b_raw, t_raw, m, rgb_off, bgra_off, out_bgra, mask_bgra);
     }
 }
 
@@ -680,32 +583,30 @@ mod tests {
             None,
         );
 
-        assert_eq!(TILE_SIZE, 128);
-        assert_eq!(session.tile_cols, 1);
-        assert_eq!(session.tile_rows, 1);
-        assert!(session.out_tiles[0].is_none());
-        assert!(!session.out_tiles_dirty[0]);
+        assert!(session.out_image.is_some());
+        assert!(!session.out_dirty);
 
         let (changed, dropped_begin) =
             session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, 1.0, true);
         assert!(changed);
-        assert!(session.out_tiles[0].is_some());
-        assert!(dropped_begin.is_empty());
+        assert!(session.out_image.is_some());
+        assert!(session.mask_image.is_some());
+        assert!(!dropped_begin.is_empty());
 
         let (changed_cont, dropped_cont) = session.continue_stroke(25.0, 10.0, 4, 1.0, true);
         assert!(changed_cont);
-        // Immediate follow-up within 12ms should throttle GPU tile rebuild until end_stroke.
+        // Immediate follow-up within 20ms should throttle GPU full-image rebuild until end_stroke.
         assert!(dropped_cont.is_empty());
-        assert!(session.out_tiles_dirty[0]);
+        assert!(session.out_dirty);
 
         let dropped_end = session.end_stroke(true);
         assert!(!dropped_end.is_empty());
-        assert!(!session.out_tiles_dirty[0]);
+        assert!(!session.out_dirty);
         assert!(session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
         assert_eq!(
-            &session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
-            &[210, 220, 230]
+            &session.out_bgra[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
+            &[230, 220, 210]
         );
 
         let (changed_restore, dropped_restore) =
@@ -715,8 +616,8 @@ mod tests {
         let _ = session.end_stroke(true);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
         assert_eq!(
-            &session.out_rgba[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
-            &[10, 20, 30]
+            &session.out_bgra[(10 * 40 + 15) * 4..(10 * 40 + 15) * 4 + 3],
+            &[30, 20, 10]
         );
 
         let flat = session.compose_flattened_rgb();

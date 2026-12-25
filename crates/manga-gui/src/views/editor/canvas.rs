@@ -74,7 +74,7 @@ pub(super) fn render_editor_canvas(
     let hover_img_pos = state.editor_hover_img_pos;
     let active_brush = editor.and_then(|e| e.active_brush);
 
-    // Build tiled GPU editable canvas (updates ONLY the touched 128x128 tiles on brush drag!)
+    // Build seamless full-image GPU editable canvas (zero tile seams or tearing during strokes).
     let build_editable_stage = || {
         let bounds_for_prepaint = canvas_bounds.clone();
         let bounds_down_l = canvas_bounds.clone();
@@ -97,8 +97,6 @@ pub(super) fn render_editor_canvas(
             .flex_shrink_0()
             .overflow_hidden()
             .bg(rgb(pal.bg_panel))
-            .border_1()
-            .border_color(rgb(pal.border))
             .cursor(CursorStyle::None);
 
         if state.compare_raw_only {
@@ -106,10 +104,6 @@ pub(super) fn render_editor_canvas(
                 stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
             }
         } else if let Some(ed) = editor {
-            // Render the seamless full composite image underneath (zero tile seams or tearing
-            // at any zoom level or DPI scaling). During an active brush stroke, overlay only
-            // the 1-4 touched tiles using exact continuous float coordinates (no floor/ceil
-            // or +1px stretch) for instant feedback with zero shear.
             if let Some(full_ri) = ed.out_image.clone().or_else(|| preview.out_image.clone()) {
                 stage = stage.child(div().absolute().inset_0().child(img(full_ri).w_full().h_full()));
             }
@@ -119,48 +113,6 @@ pub(super) fn render_editor_canvas(
                         .child(div().absolute().inset_0().child(img(full_mask).w_full().h_full()));
                 }
             }
-            let scale_y = if img_h > 0 {
-                stage_h / (img_h as f32)
-            } else {
-                scale
-            };
-            for ty in 0..ed.tile_rows {
-                for tx in 0..ed.tile_cols {
-                    let tidx = (ty * ed.tile_cols + tx) as usize;
-                    if !ed.stroke_dirty_tiles[tidx] {
-                        continue;
-                    }
-                    let (x0, y0, tw, th) = ed.tile_rect(tx, ty);
-                    let lx = (x0 as f32) * scale;
-                    let ty_px = (y0 as f32) * scale_y;
-                    let rw = (tw as f32) * scale;
-                    let rh = (th as f32) * scale_y;
-                    if let Some(tile_ri) = ed.out_tiles[tidx].clone() {
-                        stage = stage.child(
-                            div()
-                                .absolute()
-                                .left(px(lx))
-                                .top(px(ty_px))
-                                .w(px(rw))
-                                .h(px(rh))
-                                .child(img(tile_ri).w_full().h_full()),
-                        );
-                    }
-                    if state.show_mask_overlay {
-                        if let Some(mask_ri) = ed.mask_tiles[tidx].clone() {
-                            stage = stage.child(
-                                div()
-                                    .absolute()
-                                    .left(px(lx))
-                                    .top(px(ty_px))
-                                    .w(px(rw))
-                                    .h(px(rh))
-                                    .child(img(mask_ri).w_full().h_full()),
-                            );
-                        }
-                    }
-                }
-            }
         } else if let Some(ri) = preview.out_image.clone() {
             stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
         }
@@ -168,6 +120,15 @@ pub(super) fn render_editor_canvas(
         if let Some(ri) = issue_ri.clone() {
             stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
         }
+
+        // Hairline border overlay so stage content box stays exact (stage_w x stage_h) for cursor mapping
+        stage = stage.child(
+            div()
+                .absolute()
+                .inset_0()
+                .border_1()
+                .border_color(rgb(pal.border)),
+        );
 
         // Photoshop-style circular brush cursor ring (outer black + inner white high-contrast ring)
         if let Some((hx, hy)) = hover_img_pos {
