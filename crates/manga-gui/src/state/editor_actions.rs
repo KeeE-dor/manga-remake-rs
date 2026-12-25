@@ -14,15 +14,22 @@ impl AppState {
             return;
         };
 
-        let mut active=self.config.clone();
-        active.matcher_model=MatcherModel::ResNet50;
-        if no_mask {active.segment_model=SegmentModel::ResNetUNet;active.enable_bubble_upscale=false;}
-        let blockers=unavailable_capability_warnings(&active);
-        if !blockers.is_empty() {
-            let msg = format!("已阻止试做预览：{}", blockers.join("；"));
-            self.error_message = Some(msg.clone());
-            self.status_message = format!("错误：{msg}");
-            return;
+        let mut active = self.config.clone();
+        active.matcher_model = MatcherModel::ResNet50;
+        if no_mask {
+            active.segment_model = SegmentModel::ResNetUNet;
+            active.enable_bubble_upscale = false;
+        }
+        let mrp_exists = project_path_for_page(&self.config.match_to_dir, &item.raw_page).is_file();
+        if !mrp_exists {
+            let blockers =
+                unavailable_capability_warnings_with_registry(&active, &self.capabilities);
+            if !blockers.is_empty() {
+                let msg = format!("已阻止试做预览：{}", blockers.join("；"));
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+                return;
+            }
         }
 
         let preview_pages = vec![PagePlan {
@@ -47,7 +54,6 @@ impl AppState {
         let cfg_v2 = frozen_plan.config_snapshot.clone();
         let page_plan = frozen_plan.pages[0].clone();
 
-        self.save_settings();
         self.error_message = None;
         self.preview_seq = self.preview_seq.wrapping_add(1);
         let seq = self.preview_seq;

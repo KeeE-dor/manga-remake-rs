@@ -112,7 +112,7 @@ impl AppState {
         let mut active=self.config.clone();
         active.matcher_model=MatcherModel::ResNet50;
         if no_mask {active.segment_model=SegmentModel::ResNetUNet;active.enable_bubble_upscale=false;}
-        let blockers=unavailable_capability_warnings(&active);
+        let blockers = unavailable_capability_warnings_with_registry(&active, &self.capabilities);
         if !blockers.is_empty() {
             let msg = format!("已阻止批量导出：{}", blockers.join("；"));
             self.error_message = Some(msg.clone());
