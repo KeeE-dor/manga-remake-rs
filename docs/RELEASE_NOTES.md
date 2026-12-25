@@ -1,8 +1,15 @@
 # manga-translator-rs (Rust) 发布说明与迁移指南
 
-版本阶段：v1.0.2（跨平台发布：Windows / macOS Apple Silicon / Linux）  
+版本阶段：v1.0.3（跨平台修复：Windows / macOS Apple Silicon / Linux）  
 更新日期：2026-12-25  
 独立启动入口：Windows `start-rust.bat` · macOS `manga-translator-rs.app` · Linux `start.sh`
+
+## v1.0.3（2026-12-25）
+
+- **修复 macOS / Linux（及 Windows venv）Python 依赖预检失败**：`scripts/koharu_layout.py` 在 `-I -S` 隔离模式下改为同时扫描 `_exe_dir`、`_exe_dir.parent`、`sys.prefix`、`sys.base_prefix` 下的 `Lib/site-packages`、`lib/python*/site-packages` 与 `dist-packages`，解决 POSIX 解释器位于 `bin/` 导致找不到 `site-packages` 的问题。
+- **修复 macOS `.app` 包内写入模型导致签名破坏与升级丢失**：`model_download::writable_models_dir()` 检测到运行于 `.app/Contents/MacOS` 时自动改存至 `~/.config/manga-remaker/models`，保持 `.app` 签名完整且升级版本无需重下 1.6 GB 模型。
+- **修复垂直滚动条横向移出无法拖动**：按住右侧垂直滚动条后在窗口任意横向位置上下移动均可顺滑滚动。
+- **跨平台细节打磨**：修正 macOS `Info.plist` 中 `CFBundleIdentifier` 为 `com.keee-dor.manga-translator-rs`；非 Windows 平台设置页隐藏仅限 Windows 的「DirectML GPU 加速」开关。
 
 ## v1.0.2（2026-12-25）
 
