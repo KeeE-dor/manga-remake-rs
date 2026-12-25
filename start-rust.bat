@@ -3,6 +3,8 @@ setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0" || goto path_error
 set "APP=%CD%\manga-remake-ui.exe"
 if exist "%APP%" goto launch
+set "APP=%CD%\target\release\manga-remake-ui.exe"
+if exist "%APP%" goto launch
 set "APP=%CD%\dist\manga-remake-ui\manga-remake-ui.exe"
 if exist "%APP%" goto launch
 rem Unified launcher: only check release folder or dist\manga-remake-ui.
