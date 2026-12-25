@@ -5,10 +5,11 @@ use crate::views::candidate_drawer::render_candidate_drawer;
 use crate::views::editor::render_editor_view;
 use crate::views::match_list::render_match_list;
 use crate::views::settings_view::render_settings_view;
+use crate::ui::scrollbar::{end_scrollbar_drag, handle_scrollbar_drag_move};
 use crate::views::sidebar::{palette_for, render_sidebar};
 use gpui::{
-    div, prelude::*, px, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels,
-    Render, UniformListScrollHandle, Window,
+    div, prelude::*, px, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
+    MouseMoveEvent, Pixels, Render, UniformListScrollHandle, Window,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -485,6 +486,10 @@ impl Render for MangaRemakeApp {
                     }),
             );
 
+        let ent_sb_move = entity.clone();
+        let ent_sb_up = entity.clone();
+        let ent_sb_up_out = entity;
+
         div()
             .relative()
             .size_full()
@@ -492,6 +497,45 @@ impl Render for MangaRemakeApp {
             .flex()
             .flex_col()
             .bg(rgb(pal.bg_app))
+            .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+                ent_sb_move.update(cx, |this, cx| {
+                    let moved_match = handle_scrollbar_drag_move(
+                        ev.position.y,
+                        ev.pressed_button,
+                        this.match_scrollbar_bounds.get(),
+                        &this.match_scrollbar_dragging,
+                        &this.match_list_scroll,
+                    );
+                    let moved_editor = handle_scrollbar_drag_move(
+                        ev.position.y,
+                        ev.pressed_button,
+                        this.editor_scrollbar_bounds.get(),
+                        &this.editor_scrollbar_dragging,
+                        &this.editor_queue_scroll,
+                    );
+                    if moved_match || moved_editor {
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+                ent_sb_up.update(cx, |this, cx| {
+                    let ended = end_scrollbar_drag(&this.match_scrollbar_dragging)
+                        | end_scrollbar_drag(&this.editor_scrollbar_dragging);
+                    if ended {
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
+                ent_sb_up_out.update(cx, |this, cx| {
+                    let ended = end_scrollbar_drag(&this.match_scrollbar_dragging)
+                        | end_scrollbar_drag(&this.editor_scrollbar_dragging);
+                    if ended {
+                        cx.notify();
+                    }
+                });
+            })
             .child(workspace)
             .child(status_bar)
     }

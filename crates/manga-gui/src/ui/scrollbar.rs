@@ -2,7 +2,7 @@ use crate::app::MangaRemakeApp;
 use crate::ui::theme::ThemePalette;
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, AnyElement, Bounds, Entity, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, UniformListScrollHandle,
+    MouseDownEvent, Pixels, UniformListScrollHandle,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,6 +35,50 @@ fn scroll_to_y(y: Pixels, b: Bounds<Pixels>, handle: &gpui::ScrollHandle) -> boo
     true
 }
 
+/// Handles a window-level mouse move while dragging a vertical scrollbar,
+/// tracking only the pointer Y coordinate regardless of horizontal X position.
+/// Returns `true` if the UI should notify/repaint.
+pub fn handle_scrollbar_drag_move(
+    y: Pixels,
+    pressed_button: Option<MouseButton>,
+    bounds: Bounds<Pixels>,
+    dragging: &Cell<bool>,
+    scroll_handle: &UniformListScrollHandle,
+) -> bool {
+    if !dragging.get() {
+        return false;
+    }
+    if pressed_button != Some(MouseButton::Left) {
+        dragging.set(false);
+        LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
+        return true;
+    }
+    let now = Instant::now();
+    let ready = LAST_DRAG_NOTIFY.with(|cell| match cell.get() {
+        Some(prev) => now.duration_since(prev) >= DRAG_NOTIFY_INTERVAL,
+        None => true,
+    });
+    if !ready {
+        return false;
+    }
+    let base = scroll_handle.0.borrow().base_handle.clone();
+    if scroll_to_y(y, bounds, &base) {
+        LAST_DRAG_NOTIFY.with(|cell| cell.set(Some(now)));
+        return true;
+    }
+    false
+}
+
+/// Ends an active scrollbar drag. Returns `true` if it was dragging.
+pub fn end_scrollbar_drag(dragging: &Cell<bool>) -> bool {
+    if dragging.replace(false) {
+        LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
+        true
+    } else {
+        false
+    }
+}
+
 /// Reusable clickable & draggable vertical scrollbar for any `uniform_list`.
 pub fn render_vertical_scrollbar(
     scroll_handle: UniformListScrollHandle,
@@ -63,18 +107,10 @@ pub fn render_vertical_scrollbar(
     let thumb_top = scroll_ratio * (track_h - thumb_h).max(0.0);
 
     let tb_prepaint = track_bounds.clone();
-    let tb_down = track_bounds.clone();
-    let tb_move = track_bounds;
-    let drag_down = dragging.clone();
-    let drag_move = dragging.clone();
-    let drag_up = dragging.clone();
-    let drag_up_out = dragging;
-    let base_down = base.clone();
-    let base_move = base;
-    let ent_down = entity.clone();
-    let ent_move = entity.clone();
-    let ent_up = entity.clone();
-    let ent_up_out = entity;
+    let tb_down = track_bounds;
+    let drag_down = dragging;
+    let base_down = base;
+    let ent_down = entity;
     let thumb_color = if is_dragging {
         pal.text_main
     } else {
@@ -117,40 +153,6 @@ pub fn render_vertical_scrollbar(
             LAST_DRAG_NOTIFY.with(|cell| cell.set(Some(Instant::now())));
             scroll_to_y(ev.position.y, tb_down.get(), &base_down);
             ent_down.update(cx, |_this, cx| cx.notify());
-        })
-        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
-            if !drag_move.get() {
-                return;
-            }
-            if ev.pressed_button != Some(MouseButton::Left) {
-                drag_move.set(false);
-                ent_move.update(cx, |_this, cx| cx.notify());
-                return;
-            }
-            let now = Instant::now();
-            let ready = LAST_DRAG_NOTIFY.with(|cell| match cell.get() {
-                Some(prev) => now.duration_since(prev) >= DRAG_NOTIFY_INTERVAL,
-                None => true,
-            });
-            if !ready {
-                return;
-            }
-            if scroll_to_y(ev.position.y, tb_move.get(), &base_move) {
-                LAST_DRAG_NOTIFY.with(|cell| cell.set(Some(now)));
-                ent_move.update(cx, |_this, cx| cx.notify());
-            }
-        })
-        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
-            if drag_up.replace(false) {
-                LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
-                ent_up.update(cx, |_this, cx| cx.notify());
-            }
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
-            if drag_up_out.replace(false) {
-                LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
-                ent_up_out.update(cx, |_this, cx| cx.notify());
-            }
         })
         .into_any_element()
 }
