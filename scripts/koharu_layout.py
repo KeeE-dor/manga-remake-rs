@@ -255,6 +255,35 @@ def _protect_external_lineart(cover, active_plain_rooms, base_gray, top_gray):
     return np.zeros_like(shared)
 
 
+def _absorb_adjacent_unmatched_ink(cover, active_rooms_mask, protected_shared, base_gray, top_gray, r):
+    # Absorb stray unmatched text strokes (e.g. tall kanji tops / furigana / punctuation
+    # in un-detected small boxes) around non-bubble text regions, never creeping out of
+    # already-filled bubble rooms into external panel lines or rims.
+    non_bubble_cover = cover & ~active_rooms_mask
+    if not non_bubble_cover.any():
+        return cover
+    diff = cv2.absdiff(base_gray, top_gray)
+    tol_k = np.ones((5, 5), np.uint8)
+    top_clean_white = cv2.erode(top_gray, tol_k) > 200
+    base_clean_white = cv2.erode(base_gray, tol_k) > 200
+    unmatched = (
+        ((base_gray < 165) & top_clean_white & (diff > 45))
+        | ((top_gray < 165) & base_clean_white & (diff > 45))
+    ) & ~protected_shared & ~active_rooms_mask
+    if not unmatched.any():
+        return cover
+    seed = grow(non_bubble_cover, max(3, r + 2)) & ~protected_shared & ~active_rooms_mask
+    n_lbl, labels = cv2.connectedComponents(unmatched.astype(np.uint8), connectivity=8)
+    hit = np.unique(labels[unmatched & seed])
+    hit = hit[hit > 0]
+    if hit.size == 0:
+        return cover
+    keep = np.zeros(n_lbl, dtype=bool)
+    keep[hit] = True
+    extra = keep[labels]
+    return cover | (grow(extra, max(2, r // 2 + 1)) & ~protected_shared)
+
+
 def compose(base, top, raw, translated, prior):
     h, w = base.shape[:2]
     r = max(2, min(9, round(min(h, w) / 430)))
@@ -264,15 +293,22 @@ def compose(base, top, raw, translated, prior):
     rim, rooms = _extract_bubble_rooms(bubbles, r)
     if rim is None:
         rim = np.zeros((h, w), bool)
-    cover, text, active_plain_rooms, _ = _collect_changed_regions(
+    cover, text, active_plain_rooms, active_rooms_mask = _collect_changed_regions(
         raw, translated, rooms, base_gray, top_gray, r
     )
     protected_shared = _protect_external_lineart(
         cover, active_plain_rooms, base_gray, top_gray
     )
+    cover = _absorb_adjacent_unmatched_ink(
+        cover, active_rooms_mask, protected_shared, base_gray, top_gray, r
+    )
+    # Only protect rim pixels that are not obvious unmatched raw ink on clean top paper.
+    diff = cv2.absdiff(base_gray, top_gray)
+    rim_unmatched = (base_gray < 180) & (cv2.erode(top_gray, np.ones((5, 5), np.uint8)) > 205) & (diff > 35)
+    safe_rim = rim & ~text & ~rim_unmatched
     result = np.zeros((h, w), np.uint8) if cover.any() else prior.copy()
     result[cover & ~protected_shared] = 255
-    result[protected_shared | (rim & ~text)] = 0
+    result[protected_shared | safe_rim] = 0
     return result, text.astype(np.uint8) * 255
 
 _ROMA=None
@@ -292,6 +328,56 @@ def load_roma(root):
                 lambda *a,**kw:torch.load(path,map_location='cpu',weights_only=True)):
             _ROMA=RoMaV2(RoMaV2.Cfg(setting="base")).eval()
     return _ROMA
+
+def _build_atomic_text_regions(raw, h, w):
+    # Bubbles and text blocks must move as indivisible units during per-panel
+    # refinement so noisy RF-DETR panel masks never slice through glyphs.
+    union = np.zeros((h, w), dtype=np.uint8)
+    for kind in (BUBBLE, TEXT, EFFECT):
+        for m in raw[kind]:
+            union[m] = 1
+    if not union.any():
+        return []
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    union = cv2.dilate(union, k)
+    n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(union, connectivity=8)
+    regions = []
+    for i in range(1, n_lbl):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < 32:
+            continue
+        x, y, rw, rh = (
+            int(stats[i, cv2.CC_STAT_LEFT]),
+            int(stats[i, cv2.CC_STAT_TOP]),
+            int(stats[i, cv2.CC_STAT_WIDTH]),
+            int(stats[i, cv2.CC_STAT_HEIGHT]),
+        )
+        regions.append((y, y + rh, x, x + rw, labels[y:y + rh, x:x + rw] == i, area))
+    return regions
+
+
+def _solidify_panel_mask(panel, atomic_regions):
+    # Fill noisy internal holes in RF-DETR panel masks, then align boundaries to
+    # indivisible bubble/text regions so glyphs are never torn in half.
+    u8 = panel.astype(np.uint8)
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    u8 = cv2.morphologyEx(u8, cv2.MORPH_CLOSE, close_k)
+    contours, _ = cv2.findContours(u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    solid = np.zeros_like(u8)
+    if contours:
+        cv2.drawContours(solid, contours, -1, 1, thickness=cv2.FILLED)
+    paste = solid > 0
+    for y0, y1, x0, x1, sub_mask, area in atomic_regions:
+        sub_paste = paste[y0:y1, x0:x1]
+        overlap = int(np.count_nonzero(sub_paste & sub_mask))
+        if overlap == 0:
+            continue
+        if overlap >= area * 0.55:
+            sub_paste[sub_mask] = True
+        else:
+            sub_paste[sub_mask] = False
+    return paste
+
 
 @torch.inference_mode()
 def refine(base,top,raw,root,detector=None):
@@ -325,18 +411,21 @@ def refine(base,top,raw,root,detector=None):
     a=cv2.cvtColor(base,cv2.COLOR_RGB2GRAY)
     b=cv2.cvtColor(top,cv2.COLOR_RGB2GRAY)
     result=top.copy()
-    for panel in raw[PANEL] or [np.ones((h,w),bool)]:
-        sel=valid & (cv2.resize(panel.astype(np.uint8),(pw,ph))>0)
+    panels = raw[PANEL]
+    atomic_regions = _build_atomic_text_regions(raw, h, w) if panels else []
+    for panel in panels or [np.ones((h,w),bool)]:
+        paste_mask = _solidify_panel_mask(panel, atomic_regions) if panels else panel
+        sel=valid & (cv2.resize(paste_mask.astype(np.uint8),(pw,ph))>0)
         if sel.sum()<128: continue
         tx,ty=np.median(dx[sel]),np.median(dy[sel])
         if np.hypot(tx,ty)<.4: continue
         matrix=np.float32([[1,0,-tx],[0,1,-ty]])
-        candidate=cv2.warpAffine(top,matrix,(w,h),borderMode=cv2.BORDER_REPLICATE)
-        keep=panel & (cv2.resize(valid.astype(np.uint8),(w,h))>0)
+        candidate=cv2.warpAffine(top,matrix,(w,h),flags=cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
+        keep=paste_mask & (cv2.resize(valid.astype(np.uint8),(w,h))>0)
         err=cv2.absdiff(a,b)[keep]
         alt=cv2.absdiff(a,cv2.cvtColor(candidate,cv2.COLOR_RGB2GRAY))[keep]
         if err.size and alt.mean()+.25<err.mean():
-            result[panel]=candidate[panel]
+            result[paste_mask]=candidate[paste_mask]
     return result
 
 def read_bytes(stream,n):

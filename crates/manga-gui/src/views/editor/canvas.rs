@@ -193,12 +193,14 @@ pub(super) fn render_editor_canvas(
         let ent_l = entity.clone();
         let ent_r = entity.clone();
         let ent_m = entity.clone();
+        let ent_hover = entity.clone();
         let ent_ul = entity.clone();
         let ent_ul_out = entity.clone();
         let ent_ur = entity.clone();
         let ent_ur_out = entity.clone();
 
         let mut stage = div()
+            .id("editor-editable-stage")
             .relative()
             .left(px(pan_x))
             .top(px(pan_y))
@@ -330,6 +332,15 @@ pub(super) fn render_editor_canvas(
                             for old in dropped {
                                 let _ = win.drop_image(old);
                             }
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_hover(move |hovered, _win, cx| {
+                if !*hovered {
+                    ent_hover.update(cx, |this, cx| {
+                        if this.state.editor_hover_window_pos.take().is_some() {
                             cx.notify();
                         }
                     });
