@@ -532,7 +532,19 @@ impl<'a> RenderEngine<'a> {
                             crate::layout_worker::Worker::start(want_gpu).map_err(failure)?,
                         );
                     }
-                    let result=self.layout.as_mut().unwrap().run(base,&processed_top,&fused,config.mask.roma_refine);
+                    let ctd_prior = match (base_text.as_ref(), top_text.as_ref()) {
+                        (Some(bt), Some(tt)) => Some(crate::segment::union_gray_masks(bt, tt)),
+                        (Some(bt), None) => Some(bt.clone()),
+                        (None, Some(tt)) => Some(tt.clone()),
+                        (None, None) => None,
+                    };
+                    let prior_for_layout = ctd_prior.as_ref().unwrap_or(&fused);
+                    let result = self.layout.as_mut().unwrap().run(
+                        base,
+                        &processed_top,
+                        prior_for_layout,
+                        config.mask.roma_refine,
+                    );
                     if result.is_err(){self.layout=None;}
                     let layout=result.map_err(failure)?;
                     if layout.cuda {device="CUDA";}
