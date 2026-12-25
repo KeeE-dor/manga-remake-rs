@@ -66,6 +66,10 @@ jobs:
 
   macos:
     runs-on: ${{ matrix.runner }}
+    env:
+      # ONNX Runtime prebuilt objects for arm64 are built for macOS 13.4;
+      # linking against an older deployment target fails on ___isPlatformVersionAtLeast.
+      MACOSX_DEPLOYMENT_TARGET: "13.4"
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +127,7 @@ jobs:
             <key>CFBundleShortVersionString</key><string>${VER}</string>
             <key>CFBundleVersion</key><string>${VER}</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSMinimumSystemVersion</key><string>13.4</string>
             <key>NSHighResolutionCapable</key><true/>
             <key>NSPrincipalClass</key><string>NSApplication</string>
           </dict>
