@@ -421,6 +421,95 @@ impl AppState {
         }
     }
 
+    pub fn run_by_order_match_async(&mut self) {
+        self.spawn_simple_match_job(false);
+    }
+
+    pub fn run_by_name_match_async(&mut self) {
+        self.spawn_simple_match_job(true);
+    }
+
+    fn spawn_simple_match_job(&mut self, by_name: bool) {
+        if self.run_state.is_running {
+            return;
+        }
+        self.error_message = None;
+        self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+        self.editor_queue_loading = false;
+        self.run_state = RunState {
+            is_running: true,
+            progress_done: 0,
+            progress_total: 0,
+            current_name: if by_name { "按名字匹配" } else { "按页数匹配" }.to_string(),
+            elapsed_ms: 0,
+        };
+        self.status_message = if by_name {
+            "正在后台扫描并按名字匹配..."
+        } else {
+            "正在后台扫描并按页数匹配..."
+        }
+        .to_string();
+
+        let raw_dir = self.config.match_to_dir.clone();
+        let top_dir = self.config.match_from_dir.clone();
+        let recursive = self.config.match_from_son;
+        let tx = self.event_tx.clone();
+
+        if let Err(err) = std::thread::Builder::new()
+            .name("simple-match-worker".into())
+            .spawn(move || {
+                let start = Instant::now();
+                let (raw_res, cand_res) = rayon::join(
+                    || scan_pages(&raw_dir, recursive, true),
+                    || scan_pages(&top_dir, recursive, true),
+                );
+                let raw_pages = match raw_res {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(format!("底图扫描失败: {e}")));
+                        return;
+                    }
+                };
+                let candidate_pages = match cand_res {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(format!("上层图扫描失败: {e}")));
+                        return;
+                    }
+                };
+                let matched = if by_name {
+                    match_by_name(&raw_pages, &candidate_pages)
+                } else {
+                    match_by_order(&raw_pages, &candidate_pages)
+                };
+                match matched {
+                    Ok(items) => {
+                        let _ = tx.send(WorkerEvent::SimpleMatchFinished {
+                            by_name,
+                            raw_pages,
+                            candidate_pages,
+                            items,
+                            elapsed_ms: start.elapsed().as_millis(),
+                        });
+                    }
+                    Err(e) => {
+                        let msg = if by_name {
+                            format!("按名字匹配失败: {e}")
+                        } else {
+                            format!("按页序配对失败: {e}")
+                        };
+                        let _ = tx.send(WorkerEvent::Error(msg));
+                    }
+                }
+            })
+        {
+            self.run_state.is_running = false;
+            let msg = format!("启动后台匹配线程失败: {err}");
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+        }
+    }
+
     pub fn run_match_job(&mut self) {
         if self.run_state.is_running {
             return;

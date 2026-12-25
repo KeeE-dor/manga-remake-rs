@@ -246,7 +246,7 @@ pub fn render_match_list(
                         .child("按名字匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_name.update(cx, |this, cx| {
-                                this.state.run_by_name_match();
+                                this.state.run_by_name_match_async();
                                 cx.notify();
                             });
                         }),
@@ -263,7 +263,7 @@ pub fn render_match_list(
                         .child("按页数匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_order.update(cx, |this, cx| {
-                                this.state.run_by_order_match();
+                                this.state.run_by_order_match_async();
                                 cx.notify();
                             });
                         }),
@@ -867,7 +867,7 @@ pub fn render_match_list(
                         .child("按页数匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_o.update(cx, |this, cx| {
-                                this.state.run_by_order_match();
+                                this.state.run_by_order_match_async();
                                 cx.notify();
                             });
                         }),
@@ -884,7 +884,7 @@ pub fn render_match_list(
                         .child("按名字匹配")
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             let _ = ent_n.update(cx, |this, cx| {
-                                this.state.run_by_name_match();
+                                this.state.run_by_name_match_async();
                                 cx.notify();
                             });
                         }),

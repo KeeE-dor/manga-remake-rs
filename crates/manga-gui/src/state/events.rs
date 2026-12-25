@@ -105,6 +105,44 @@ impl AppState {
                         self.match_stats.manual_count,
                     );
                 }
+                WorkerEvent::SimpleMatchFinished {
+                    by_name,
+                    raw_pages,
+                    candidate_pages,
+                    items,
+                    elapsed_ms,
+                } => {
+                    changed = true;
+                    self.run_state.is_running = false;
+                    self.run_state.elapsed_ms = elapsed_ms;
+                    let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
+                    let total = items.len();
+                    self.raw_pages = raw_pages;
+                    self.candidate_pages = candidate_pages;
+                    self.reset_batch_history();
+                    self.selected_candidate = None;
+                    self.match_items = items;
+                    self.cached_raw_embeddings = None;
+                    self.cached_cand_embeddings = None;
+                    self.cached_similarity_matrix = None;
+                    self.match_stats = MatchStats::from_items(&self.match_items);
+                    self.selected_row = if self.match_items.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    self.editor_queue_loading = false;
+                    self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+                    self.status_message = if by_name {
+                        format!(
+                            "按名字匹配完成：{matched_cnt}/{total} 页（仅匹配同名文件，忽略后缀 · 耗时 {elapsed_ms} ms）"
+                        )
+                    } else {
+                        format!(
+                            "按页数匹配完成：{matched_cnt}/{total} 页（无模型分数，待人工复核 · 耗时 {elapsed_ms} ms）"
+                        )
+                    };
+                }
                 WorkerEvent::BatchProgress { job_id, progress } => {
                     if job_id != self.active_job_id {
                         continue;

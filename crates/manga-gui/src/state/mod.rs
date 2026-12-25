@@ -164,6 +164,13 @@ pub enum WorkerEvent {
         cache_total: usize,
         elapsed_ms: u128,
     },
+    SimpleMatchFinished {
+        by_name: bool,
+        raw_pages: Vec<PageRef>,
+        candidate_pages: Vec<PageRef>,
+        items: Vec<MatchItem>,
+        elapsed_ms: u128,
+    },
     BatchProgress {
         job_id: u64,
         progress: BatchProgress,
