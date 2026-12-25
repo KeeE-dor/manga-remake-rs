@@ -39,10 +39,10 @@ jobs:
         run: |
           set -euo pipefail
           VER=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/manga-gui/Cargo.toml | head -1)
-          NAME="manga-remaker-ui-v${VER}-linux-x64"
+          NAME="manga-remake-ui-v${VER}-linux-x64"
           DIR="pkg/${NAME}"
           mkdir -p "$DIR/docs" "$DIR/scripts"
-          cp target/release/manga-remaker-ui "$DIR/"
+          cp target/release/manga-remake-ui "$DIR/"
           cp LICENSE THIRD_PARTY_NOTICES.md "$DIR/"
           cp docs/RELEASE_NOTES.md docs/config.example.v2.json "$DIR/docs/"
           cp scripts/koharu_layout.py "$DIR/scripts/"
@@ -54,17 +54,17 @@ jobs:
           #!/usr/bin/env bash
           set -e
           cd "$(dirname "$0")"
-          exec ./manga-remaker-ui "$@"
+          exec ./manga-remake-ui "$@"
           SH
-          chmod +x "$DIR/start.sh" "$DIR/manga-remaker-ui"
+          chmod +x "$DIR/start.sh" "$DIR/manga-remake-ui"
           tar -czf "${NAME}.tar.gz" -C pkg "$NAME"
           sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64
           path: |
-            manga-remaker-ui-v*-linux-x64.tar.gz
-            manga-remaker-ui-v*-linux-x64.tar.gz.sha256
+            manga-remake-ui-v*-linux-x64.tar.gz
+            manga-remake-ui-v*-linux-x64.tar.gz.sha256
 
   macos:
     runs-on: ${{ matrix.runner }}
@@ -101,11 +101,11 @@ jobs:
         run: |
           set -euo pipefail
           VER=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/manga-gui/Cargo.toml | head -1)
-          NAME="manga-remaker-ui-v${VER}-macos-${LABEL}"
-          APP="pkg/${NAME}/manga-translator-rs.app"
+          NAME="manga-remake-ui-v${VER}-macos-${LABEL}"
+          APP="pkg/${NAME}/manga-remake-ui.app"
           MACOS_DIR="${APP}/Contents/MacOS"
           mkdir -p "${MACOS_DIR}/docs" "${MACOS_DIR}/scripts" "${APP}/Contents/Resources"
-          cp "target/${TARGET}/release/manga-remaker-ui" "${MACOS_DIR}/"
+          cp "target/${TARGET}/release/manga-remake-ui" "${MACOS_DIR}/"
           cp LICENSE THIRD_PARTY_NOTICES.md "${MACOS_DIR}/"
           cp docs/RELEASE_NOTES.md docs/config.example.v2.json "${MACOS_DIR}/docs/"
           cp scripts/koharu_layout.py "${MACOS_DIR}/scripts/"
@@ -125,11 +125,11 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-            <key>CFBundleExecutable</key><string>manga-remaker-ui</string>
-            <key>CFBundleIdentifier</key><string>com.keee-dor.manga-translator-rs</string>
+            <key>CFBundleExecutable</key><string>manga-remake-ui</string>
+            <key>CFBundleIdentifier</key><string>com.keee-dor.manga-remake-ui</string>
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-            <key>CFBundleName</key><string>manga-translator-rs</string>
-            <key>CFBundleDisplayName</key><string>manga-translator-rs</string>
+            <key>CFBundleName</key><string>manga-remake-ui</string>
+            <key>CFBundleDisplayName</key><string>manga-remake-ui</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VER}</string>
             <key>CFBundleVersion</key><string>${VER}</string>
@@ -141,14 +141,14 @@ jobs:
           </plist>
           PLIST
           codesign --force --deep --sign - "${APP}"
-          (cd "pkg/${NAME}" && ditto -c -k --keepParent "manga-translator-rs.app" "../../${NAME}.zip")
+          (cd "pkg/${NAME}" && ditto -c -k --keepParent "manga-remake-ui.app" "../../${NAME}.zip")
           shasum -a 256 "${NAME}.zip" > "${NAME}.zip.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.label }}
           path: |
-            manga-remaker-ui-v*-macos-${{ matrix.label }}.zip
-            manga-remaker-ui-v*-macos-${{ matrix.label }}.zip.sha256
+            manga-remake-ui-v*-macos-${{ matrix.label }}.zip
+            manga-remake-ui-v*-macos-${{ matrix.label }}.zip.sha256
 
   windows-x64:
     runs-on: windows-latest
@@ -164,10 +164,10 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Select-String -Path crates/manga-gui/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $name = "manga-remaker-ui-v$ver-win64"
+          $name = "manga-remake-ui-v$ver-win64"
           $dir = "pkg/$name"
           New-Item -ItemType Directory -Force -Path "$dir/docs", "$dir/scripts" | Out-Null
-          Copy-Item target/release/manga-remaker-ui.exe "$dir/"
+          Copy-Item target/release/manga-remake-ui.exe "$dir/"
           Copy-Item target/release/DirectML.dll "$dir/"
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, start-rust.bat "$dir/"
           Copy-Item docs/RELEASE_NOTES.md, docs/config.example.v2.json "$dir/docs/"
@@ -183,8 +183,8 @@ jobs:
         with:
           name: windows-x64
           path: |
-            manga-remaker-ui-v*-win64.zip
-            manga-remaker-ui-v*-win64.zip.sha256
+            manga-remake-ui-v*-win64.zip
+            manga-remake-ui-v*-win64.zip.sha256
 
   publish:
     needs: [linux-x64, macos, windows-x64]
@@ -208,6 +208,6 @@ jobs:
           cd ..
           TAG="${GITHUB_REF_NAME}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "manga-translator-rs ${TAG}" --notes-file docs/RELEASE_NOTES.md
+            gh release create "$TAG" --title "manga-remake-ui ${TAG}" --notes-file docs/RELEASE_NOTES.md
           fi
           gh release upload "$TAG" artifacts/* "SHA256SUMS-${TAG}.txt" --clobber

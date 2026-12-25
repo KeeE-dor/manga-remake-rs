@@ -249,13 +249,13 @@ mod tests {
     #[test]
     fn test_macos_app_bundle_detection() {
         assert!(is_inside_macos_app_bundle(Path::new(
-            "/Applications/manga-translator-rs.app/Contents/MacOS"
+            "/Applications/manga-remake-ui.app/Contents/MacOS"
         )));
         assert!(!is_inside_macos_app_bundle(Path::new(
             "/usr/local/bin"
         )));
         assert!(!is_inside_macos_app_bundle(Path::new(
-            r"D:\manga-remake\dist\manga-remaker-ui"
+            r"D:\manga-remake\dist\manga-remake-ui"
         )));
     }
 }

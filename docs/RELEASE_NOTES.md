@@ -1,15 +1,15 @@
-# manga-translator-rs (Rust) 发布说明与迁移指南
+# manga-remake-ui (Rust) 发布说明与迁移指南
 
 版本阶段：v1.0.3（跨平台修复：Windows / macOS Apple Silicon / Linux）  
 更新日期：2026-12-25  
-独立启动入口：Windows `start-rust.bat` · macOS `manga-translator-rs.app` · Linux `start.sh`
+独立启动入口：Windows `start-rust.bat` · macOS `manga-remake-ui.app` · Linux `start.sh`
 
 ## v1.0.3（2026-12-25）
 
 - **修复 macOS / Linux（及 Windows venv）Python 依赖预检失败**：`scripts/koharu_layout.py` 在 `-I -S` 隔离模式下改为同时扫描 `_exe_dir`、`_exe_dir.parent`、`sys.prefix`、`sys.base_prefix` 下的 `Lib/site-packages`、`lib/python*/site-packages` 与 `dist-packages`，解决 POSIX 解释器位于 `bin/` 导致找不到 `site-packages` 的问题。
 - **修复 macOS `.app` 包内写入模型导致签名破坏与升级丢失**：`model_download::writable_models_dir()` 检测到运行于 `.app/Contents/MacOS` 时自动改存至 `~/.config/manga-remaker/models`，保持 `.app` 签名完整且升级版本无需重下 1.6 GB 模型。
 - **修复垂直滚动条横向移出无法拖动**：按住右侧垂直滚动条后在窗口任意横向位置上下移动均可顺滑滚动。
-- **跨平台细节打磨**：修正 macOS `Info.plist` 中 `CFBundleIdentifier` 为 `com.keee-dor.manga-translator-rs`；非 Windows 平台设置页隐藏仅限 Windows 的「DirectML GPU 加速」开关。
+- **跨平台细节打磨**：修正 macOS `Info.plist` 中 `CFBundleIdentifier` 为 `com.keee-dor.manga-remake-ui`；非 Windows 平台设置页隐藏仅限 Windows 的「DirectML GPU 加速」开关。
 
 ## v1.0.2（2026-12-25）
 
@@ -19,21 +19,21 @@
   - 界面字体按平台选择（Windows `Microsoft YaHei UI` / macOS `PingFang SC` / Linux `Noto Sans CJK SC`，等宽 `Consolas` / `Menlo` / `DejaVu Sans Mono`），避免非 Windows 平台缺字或回退成默认字体；
   - `scripts/koharu_layout.py` 在 `-I -S` 隔离模式下同时支持 Windows `Lib/site-packages` 与 POSIX `lib/pythonX.Y/site-packages`，macOS/Linux 的 venv 与 conda 解释器可正常通过依赖预检；
   - `build.rs` 的 Windows 版本资源改为从 `CARGO_PKG_VERSION` 动态生成，后续升版本无需手改。
-- **macOS 打包形态**：生成 ad-hoc 签名的 `manga-translator-rs.app`（含 `AppIcon.icns`、`Info.plist`），内置 `scripts/` 与 `docs/`；未做 Apple 公证，首次打开需右键「打开」或移除 quarantine 属性。当前仅提供 Apple Silicon（arm64）包（最低 macOS 13.4，与 ONNX Runtime 预编译产物一致）：`ort-sys` 2.0.0-rc.15 没有 x86_64-apple-darwin 预编译 ONNX Runtime，Intel Mac 需自行提供 ORT 动态库后再构建。
+- **macOS 打包形态**：生成 ad-hoc 签名的 `manga-remake-ui.app`（含 `AppIcon.icns`、`Info.plist`），内置 `scripts/` 与 `docs/`；未做 Apple 公证，首次打开需右键「打开」或移除 quarantine 属性。当前仅提供 Apple Silicon（arm64）包（最低 macOS 13.4，与 ONNX Runtime 预编译产物一致）：`ort-sys` 2.0.0-rc.15 没有 x86_64-apple-darwin 预编译 ONNX Runtime，Intel Mac 需自行提供 ORT 动态库后再构建。
 - **Linux 打包形态**：`tar.gz` 内含可执行文件、`start.sh`、`scripts/`、`docs/`、`LICENSE`、`THIRD_PARTY_NOTICES.md`；需要 Vulkan 驱动与 Wayland/X11 桌面会话，且因 ONNX Runtime 预编译库依赖 glibc 2.38+ 符号，需 Ubuntu 24.04+ / Debian 13+ / Fedora 39+ 等较新发行版。
 - 说明：非 Windows 平台暂只支持 CPU 推理（ONNX Runtime DirectML 为 Windows 专有）；Koharu/RoMa 的 Python 依赖需用户自备环境并通过 `MANGA_LAYOUT_PYTHON` 指定；模型权重仍由首次启动自动下载。
 
 ## v1.0.1（2026-12-25）
 
 - **品牌与版本统一**：
-  - 窗口标题更新为 `manga-translator-rs v1.0.1`（随 `CARGO_PKG_VERSION` 自动同步）；
+  - 窗口标题更新为 `manga-remake-ui v1.0.1`（随 `CARGO_PKG_VERSION` 自动同步）；
   - 工作区版本号从 `1.0.0` 升级至 `1.0.1`（`crates/manga-core/Cargo.toml`、`crates/manga-gui/Cargo.toml` 及 `Cargo.lock`）。
 - **首次启动自动后台下载缺失模型（零新增依赖）**：
   - 新增 `crates/manga-core/src/model_download.rs`，调用系统 `curl.exe`（Windows 下启用 `CREATE_NO_WINDOW` 避免黑框）后台拉取缺失模型，全程 SHA-256 严格校验；
   - `koharu.safetensors` 支持官方 HuggingFace 与 `hf-mirror.com` 镜像回退，`roma.pt` 支持官方 RoMaV2 Release 与 GitHub 镜像回退，ONNX 模型从 `models-v1` Release 自动拉取，并支持通过环境变量 `MANGA_MODEL_BASE_URL` 覆盖下载地址；
   - 切换匹配模型至 `DINOv2` 时若缺少 `dinov2_vits14.onnx` 也会自动触发后台下载，右下角状态栏显示下载进度徽标并在完成后自动消失。
 - **Windows 应用图标与版本信息嵌入（零新增依赖）**：
-  - 新增 `crates/manga-gui/build.rs`，在 Windows 构建时通过 `rc.exe` 将 `assets/app-icon.ico` 与 `VERSIONINFO` 资源链接进 `manga-remaker-ui.exe`（仅作用于最终二进制 `rustc-link-arg-bin=manga-remaker-ui`）。
+  - 新增 `crates/manga-gui/build.rs`，在 Windows 构建时通过 `rc.exe` 将 `assets/app-icon.ico` 与 `VERSIONINFO` 资源链接进 `manga-remake-ui.exe`（仅作用于最终二进制 `rustc-link-arg-bin=manga-remake-ui`）。
 - **蒙版编辑器渲染与性能升级**：
   - 全图预转置 BGRA 缓冲区消除非整数缩放下的黑线、撕裂与瓦片接缝；
   - 画笔双环光标与窗口坐标解耦，涂抹跟手无残影；
@@ -149,7 +149,7 @@
 ### 不同启动目录导致找不到模型
 
 - 程序通过 `resolve_model_path` 按优先级解析模型：**用户配置目录 → 可执行文件同级 `models\` 目录 → 开发工作区 `models\` 目录**，不依赖进程当前工作目录（CWD）。
-- 请确保发布包中 `manga-remaker-ui.exe` 与 `models\matcher_resnet50.onnx`、`models\bubble_unet.onnx` 保持同级目录结构。
+- 请确保发布包中 `manga-remake-ui.exe` 与 `models\matcher_resnet50.onnx`、`models\bubble_unet.onnx` 保持同级目录结构。
 
 ### GPU 不可用与 CPU 回退
 
@@ -165,6 +165,6 @@
 
 Rust 版本迁移验收前，上一级目录的旧版 Python 入口 **`..\start.bat`** 原样保留且未作任何修改：
 
-1. 关闭当前的 `manga-remaker-ui.exe` 窗口。
+1. 关闭当前的 `manga-remake-ui.exe` 窗口。
 2. 回到上一级目录 `D:\manga-remake\`，直接双击运行 `start.bat`。
 3. Rust 版的输出目录与特征缓存均独立于输入树和旧版 Python 目录，不会污染或覆盖旧版数据与配置。

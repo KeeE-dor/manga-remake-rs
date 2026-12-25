@@ -1,8 +1,8 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 use gpui::{px, size, AppContext, Application, Bounds, WindowBounds, WindowOptions};
-use manga_remaker_ui::app::MangaRemakeApp;
-use manga_remaker_ui::state::AppState;
+use manga_remake_ui::app::MangaRemakeApp;
+use manga_remake_ui::state::AppState;
 
 fn main() {
     if std::env::args_os().any(|v| v == "--check-models") {
@@ -20,7 +20,7 @@ fn main() {
         let window_opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some(concat!("manga-translator-rs v", env!("CARGO_PKG_VERSION")).into()),
+                title: Some(concat!("manga-remake-ui v", env!("CARGO_PKG_VERSION")).into()),
                 appears_transparent: false,
                 traffic_light_position: None,
             }),

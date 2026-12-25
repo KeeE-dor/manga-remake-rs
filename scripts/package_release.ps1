@@ -5,7 +5,7 @@
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$Release = Join-Path $RepoRoot "dist\manga-remaker-ui"
+$Release = Join-Path $RepoRoot "dist\manga-remake-ui"
 $Stamp = Get-Date -Format yyyyMMddHHmmssfff
 $DistRoot = Join-Path $RepoRoot "dist\candidate-$Stamp"
 
@@ -30,7 +30,7 @@ if (-not $SkipBuild) {
 # 严格白名单：仅收集发布所需的主程序、已验证模型、启动脚本与文档。
 # 明确排除 target\ 其余文件、Python 环境、temp_*、.snapshots\、.mcp-trash\ 与任何用户漫画数据。
 $ItemsToCopy = @(
-    @{ Source = "target\release\manga-remaker-ui.exe"; Dest = "manga-remaker-ui.exe" },
+    @{ Source = "target\release\manga-remake-ui.exe"; Dest = "manga-remake-ui.exe" },
     @{ Source = "target\release\DirectML.dll"; Dest = "DirectML.dll" },
     @{ Source = "models\dinov2_vits14.onnx"; Dest = "models\dinov2_vits14.onnx" },
     @{ Source = "models\mangajanai_x2.onnx"; Dest = "models\mangajanai_x2.onnx" },
@@ -96,7 +96,7 @@ $SumsPath = Join-Path $DistRoot "SHA256SUMS.txt"
 $checkOut = Join-Path ([IO.Path]::GetTempPath()) "manga-check-out-$Stamp.txt"
 $checkErr = Join-Path ([IO.Path]::GetTempPath()) "manga-check-err-$Stamp.txt"
 try {
-    $checkProc = Start-Process -FilePath (Join-Path $DistRoot "manga-remaker-ui.exe") `
+    $checkProc = Start-Process -FilePath (Join-Path $DistRoot "manga-remake-ui.exe") `
         -ArgumentList "--check-models" `
         -Wait -PassThru -NoNewWindow `
         -RedirectStandardOutput $checkOut `
@@ -107,11 +107,11 @@ try {
 } finally {
     Remove-Item -LiteralPath $checkOut,$checkErr -ErrorAction SilentlyContinue
 }
-$Backup = Join-Path $RepoRoot "dist\manga-remaker-ui-backup-$Stamp"
+$Backup = Join-Path $RepoRoot "dist\manga-remake-ui-backup-$Stamp"
 if (Test-Path -LiteralPath $Release) {
     $existing = Get-Item -LiteralPath $Release
     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing to move linked release directory" }
-    if ($existing.FullName -ne [IO.Path]::GetFullPath((Join-Path $RepoRoot 'dist/manga-remaker-ui'))) { throw "Unexpected release path" }
+    if ($existing.FullName -ne [IO.Path]::GetFullPath((Join-Path $RepoRoot 'dist/manga-remake-ui'))) { throw "Unexpected release path" }
     Move-Item -LiteralPath $Release -Destination $Backup -ErrorAction Stop
 }
 try {

@@ -31,8 +31,8 @@ fn main() {
     let icon_escaped = icon_clean.replace('\\', r"\\");
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is not set"));
-    let rc_file = out_dir.join("manga-remaker-ui.rc");
-    let out_res = out_dir.join("manga-remaker-ui.res");
+    let rc_file = out_dir.join("manga-remake-ui.rc");
+    let out_res = out_dir.join("manga-remake-ui.res");
 
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
     let mut parts = pkg_version.split('.');
@@ -55,10 +55,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "manga-translator-rs\0"
+            VALUE "FileDescription", "manga-remake-ui\0"
             VALUE "FileVersion", "{pkg_version}\0"
-            VALUE "OriginalFilename", "manga-remaker-ui.exe\0"
-            VALUE "ProductName", "manga-translator-rs\0"
+            VALUE "OriginalFilename", "manga-remake-ui.exe\0"
+            VALUE "ProductName", "manga-remake-ui\0"
             VALUE "ProductVersion", "{pkg_version}\0"
         END
     END
@@ -89,7 +89,7 @@ END
     }
 
     println!(
-        "cargo:rustc-link-arg-bin=manga-remaker-ui={}",
+        "cargo:rustc-link-arg-bin=manga-remake-ui={}",
         out_res.display()
     );
 }

@@ -1,5 +1,5 @@
 [package]
-name = "manga-remaker-ui"
+name = "manga-remake-ui"
 version = "1.0.3"
 edition = "2021"
 
