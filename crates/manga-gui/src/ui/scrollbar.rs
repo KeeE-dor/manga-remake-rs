@@ -10,6 +10,37 @@ use std::time::{Duration, Instant};
 
 const DRAG_NOTIFY_INTERVAL: Duration = Duration::from_millis(16);
 
+#[cfg(target_os = "windows")]
+mod win_capture {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetActiveWindow() -> *mut std::ffi::c_void;
+        fn SetCapture(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn ReleaseCapture() -> i32;
+    }
+
+    pub fn capture() {
+        unsafe {
+            let hwnd = GetActiveWindow();
+            if !hwnd.is_null() {
+                SetCapture(hwnd);
+            }
+        }
+    }
+
+    pub fn release() {
+        unsafe {
+            ReleaseCapture();
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_capture {
+    pub fn capture() {}
+    pub fn release() {}
+}
+
 thread_local! {
     static LAST_DRAG_NOTIFY: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -49,9 +80,7 @@ pub fn handle_scrollbar_drag_move(
         return false;
     }
     if pressed_button != Some(MouseButton::Left) {
-        dragging.set(false);
-        LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
-        return true;
+        return end_scrollbar_drag(dragging);
     }
     let now = Instant::now();
     let ready = LAST_DRAG_NOTIFY.with(|cell| match cell.get() {
@@ -73,6 +102,7 @@ pub fn handle_scrollbar_drag_move(
 pub fn end_scrollbar_drag(dragging: &Cell<bool>) -> bool {
     if dragging.replace(false) {
         LAST_DRAG_NOTIFY.with(|cell| cell.set(None));
+        win_capture::release();
         true
     } else {
         false
@@ -150,6 +180,7 @@ pub fn render_vertical_scrollbar(
         )
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
             drag_down.set(true);
+            win_capture::capture();
             LAST_DRAG_NOTIFY.with(|cell| cell.set(Some(Instant::now())));
             scroll_to_y(ev.position.y, tb_down.get(), &base_down);
             ent_down.update(cx, |_this, cx| cx.notify());

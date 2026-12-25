@@ -8,8 +8,8 @@ use crate::views::settings_view::render_settings_view;
 use crate::ui::scrollbar::{end_scrollbar_drag, handle_scrollbar_drag_move};
 use crate::views::sidebar::{palette_for, render_sidebar};
 use gpui::{
-    div, prelude::*, px, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
-    MouseMoveEvent, Pixels, Render, UniformListScrollHandle, Window,
+    canvas, div, prelude::*, px, rgb, Bounds, Context, DispatchPhase, FocusHandle, KeyDownEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, UniformListScrollHandle, Window,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -489,6 +489,69 @@ impl Render for MangaRemakeApp {
         let ent_sb_move = entity.clone();
         let ent_sb_up = entity.clone();
         let ent_sb_up_out = entity;
+        let ent_sb_move_win = ent_sb_move.clone();
+        let ent_sb_up_win = ent_sb_move.clone();
+        let match_drag_move = self.match_scrollbar_dragging.clone();
+        let editor_drag_move = self.editor_scrollbar_dragging.clone();
+        let match_drag_up = self.match_scrollbar_dragging.clone();
+        let editor_drag_up = self.editor_scrollbar_dragging.clone();
+
+        let sb_drag_listener = canvas(
+            |_bounds, _win, _cx| (),
+            move |_bounds, _state, win, _cx| {
+                let ent_move = ent_sb_move_win.clone();
+                let match_drag = match_drag_move.clone();
+                let editor_drag = editor_drag_move.clone();
+                win.on_mouse_event(move |ev: &MouseMoveEvent, phase, _win, cx| {
+                    if phase != DispatchPhase::Capture
+                        || (!match_drag.get() && !editor_drag.get())
+                    {
+                        return;
+                    }
+                    ent_move.update(cx, |this, cx| {
+                        let moved_match = handle_scrollbar_drag_move(
+                            ev.position.y,
+                            ev.pressed_button,
+                            this.match_scrollbar_bounds.get(),
+                            &this.match_scrollbar_dragging,
+                            &this.match_list_scroll,
+                        );
+                        let moved_editor = handle_scrollbar_drag_move(
+                            ev.position.y,
+                            ev.pressed_button,
+                            this.editor_scrollbar_bounds.get(),
+                            &this.editor_scrollbar_dragging,
+                            &this.editor_queue_scroll,
+                        );
+                        if moved_match || moved_editor {
+                            cx.notify();
+                        }
+                    });
+                });
+
+                let ent_up = ent_sb_up_win.clone();
+                let match_drag = match_drag_up.clone();
+                let editor_drag = editor_drag_up.clone();
+                win.on_mouse_event(move |ev: &MouseUpEvent, phase, _win, cx| {
+                    if phase != DispatchPhase::Capture
+                        || ev.button != MouseButton::Left
+                        || (!match_drag.get() && !editor_drag.get())
+                    {
+                        return;
+                    }
+                    ent_up.update(cx, |this, cx| {
+                        let ended = end_scrollbar_drag(&this.match_scrollbar_dragging)
+                            | end_scrollbar_drag(&this.editor_scrollbar_dragging);
+                        if ended {
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+
 
         div()
             .relative()
@@ -538,6 +601,7 @@ impl Render for MangaRemakeApp {
             })
             .child(workspace)
             .child(status_bar)
+            .child(sb_drag_listener)
     }
 }
 
