@@ -37,6 +37,7 @@ pub fn render_editor_view(
     }
 
     let right_queue = queue::render_editor_queue(
+        state,
         editable_rows.clone(),
         pal,
         queue_scroll,

@@ -133,6 +133,57 @@ pub fn audit_issue_mask(
     image::GrayImage::from_raw(w, h, out).unwrap_or_else(|| image::GrayImage::new(w, h))
 }
 
+/// Paints clustered anomaly regions (suspected missed translation or leftover source text)
+/// directly into `mask` as white (`255`), with a 1px dilation clipped to `text >= 128`
+/// so anti-aliased glyph edges are cleanly covered without spilling onto artwork.
+/// Returns the number of newly painted pixels.
+pub fn apply_anomaly_fill(
+    base: &image::RgbImage,
+    top: &image::RgbImage,
+    mask: &mut image::GrayImage,
+    text: &image::GrayImage,
+) -> usize {
+    let issue = audit_issue_mask(base, top, mask, text);
+    let (w, h) = mask.dimensions();
+    if issue.dimensions() != (w, h) || text.dimensions() != (w, h) || w == 0 || h == 0 {
+        return 0;
+    }
+    let width = w as usize;
+    let height = h as usize;
+    let issue_raw = issue.as_raw().as_slice();
+    let text_raw = text.as_raw().as_slice();
+    let mask_raw = mask.as_mut();
+    let mut painted = 0usize;
+
+    for y in 0..height {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(height - 1);
+        for x in 0..width {
+            let idx = y * width + x;
+            if mask_raw[idx] >= MASK_THRESHOLD || text_raw[idx] < TEXT_THRESHOLD {
+                continue;
+            }
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(width - 1);
+            let mut near_issue = false;
+            'nbr: for ny in y0..=y1 {
+                let nrow = ny * width;
+                for nx in x0..=x1 {
+                    if issue_raw[nrow + nx] > 0 {
+                        near_issue = true;
+                        break 'nbr;
+                    }
+                }
+            }
+            if near_issue {
+                mask_raw[idx] = 255;
+                painted += 1;
+            }
+        }
+    }
+    painted
+}
+
 pub fn audit(
     base: &image::RgbImage,
     top: &image::RgbImage,
@@ -465,5 +516,24 @@ mod tests {
         let tiny_mask = solid_gray(1, 1, 0);
         let tiny_text = solid_gray(1, 1, 255);
         assert!(audit(&tiny_base, &tiny_top, &tiny_mask, &tiny_text).is_empty());
+    }
+
+    #[test]
+    fn apply_anomaly_fill_paints_issues_and_clears_audit() {
+        let mut base = solid_rgb(48, 48, [245, 245, 245]);
+        let mut top = solid_rgb(48, 48, [245, 245, 245]);
+        fill_rgb_rect(&mut base, 6, 6, 4, 4, [15, 15, 15]);
+        fill_rgb_rect(&mut top, 26, 26, 4, 4, [15, 15, 15]);
+
+        let mut text = solid_gray(48, 48, 0);
+        fill_gray_rect(&mut text, 4, 4, 12, 12, 255);
+        fill_gray_rect(&mut text, 24, 24, 12, 12, 255);
+        let mut mask = solid_gray(48, 48, 0);
+
+        assert_eq!(audit(&base, &top, &mask, &text).len(), 2);
+        let painted = apply_anomaly_fill(&base, &top, &mut mask, &text);
+        assert!(painted >= 32);
+        assert_eq!(mask.get_pixel(0, 0)[0], 0);
+        assert!(audit(&base, &top, &mask, &text).is_empty());
     }
 }

@@ -113,6 +113,8 @@ pub struct RemakeConfig {
     pub preserve_bubble_border: bool,
     pub roma_refine: bool,
     pub koharu_layout: bool,
+    #[serde(default)]
+    pub fill_anomaly_mask: bool,
     pub enable_nonrigid_refine: bool,
     pub align_review_mae_threshold: f32,
     #[serde(default)]
@@ -153,6 +155,7 @@ impl Default for RemakeConfig {
             preserve_bubble_border: true,
             roma_refine: false,
             koharu_layout: false,
+            fill_anomaly_mask: false,
             enable_nonrigid_refine: false,
             align_review_mae_threshold: 28.0,
             repair_residual: false,

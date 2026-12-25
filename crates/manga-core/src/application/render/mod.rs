@@ -533,6 +533,17 @@ impl<'a> RenderEngine<'a> {
                     if config.mask.roma_refine {signals.push("roma_v2");}
                     processed_top=layout.top;
                     fused=layout.mask;
+                    if config.mask.fill_anomaly_mask {
+                        let filled = crate::overlay_quality::apply_anomaly_fill(
+                            base,
+                            &processed_top,
+                            &mut fused,
+                            &layout.text,
+                        );
+                        if filled > 0 {
+                            signals.push("anomaly_fill");
+                        }
+                    }
                     review_text=Some(layout.text);
                 } else if highres {
                     warning_codes.push("overlay.poor_alignment".into());

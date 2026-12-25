@@ -211,13 +211,41 @@ impl AppState {
     }
 
     pub fn editable_rows(&self) -> Vec<usize> {
-        self.match_items
+        let mut rows: Vec<usize> = self
+            .match_items
             .iter()
             .enumerate()
             .filter_map(|(idx, item)| {
                 (!self.excluded(item) && item.match_page.is_some()).then_some(idx)
             })
-            .collect()
+            .collect();
+        if self.editor_sort_anomalies {
+            rows.sort_by(|&a, &b| {
+                let rev_a = self.page_needs_review(a);
+                let rev_b = self.page_needs_review(b);
+                let ord = rev_b
+                    .cmp(&rev_a)
+                    .then_with(|| {
+                        let mae_a = self.page_alignment_metrics(a).map(|m| m.mae_after);
+                        let mae_b = self.page_alignment_metrics(b).map(|m| m.mae_after);
+                        match (mae_a, mae_b) {
+                            (Some(x), Some(y)) => y.total_cmp(&x),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        }
+                    })
+                    .then_with(|| a.cmp(&b));
+                if self.editor_sort_desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        } else if self.editor_sort_desc {
+            rows.reverse();
+        }
+        rows
     }
 
     pub fn editor_row_has_saved_project(&self, row_idx: usize) -> bool {
@@ -473,6 +501,8 @@ impl AppState {
         self.active_tab = tab;
         self.drawer_open = false;
         self.open_settings_dropdown = None;
+        self.sort_menu_open = false;
+        self.editor_sort_menu_open = false;
         if tab == ActiveTab::Editor && !self.run_state.is_running {
             self.ensure_editor_queue_from_folders();
             let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();

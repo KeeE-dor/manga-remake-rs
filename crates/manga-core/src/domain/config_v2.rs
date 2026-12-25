@@ -78,6 +78,8 @@ pub struct MaskConfig {
     pub preserve_bubble_border: bool,
     pub roma_refine: bool,
     pub koharu_layout: bool,
+    #[serde(default)]
+    pub fill_anomaly_mask: bool,
     pub selection_contract: u32,
     pub selection_feather: f32,
 }
@@ -206,6 +208,7 @@ impl Default for MaskConfig {
             preserve_bubble_border: d.preserve_bubble_border,
             roma_refine: d.roma_refine,
             koharu_layout: d.koharu_layout,
+            fill_anomaly_mask: d.fill_anomaly_mask,
             selection_contract: d.selection_contract,
             selection_feather: d.selection_feather,
         }
@@ -324,6 +327,7 @@ impl ConfigV2 {
                 preserve_bubble_border: legacy.preserve_bubble_border,
                 roma_refine: legacy.roma_refine,
                 koharu_layout: legacy.koharu_layout,
+                fill_anomaly_mask: legacy.fill_anomaly_mask,
                 selection_contract: legacy.selection_contract,
                 selection_feather: legacy.selection_feather,
             },
@@ -402,6 +406,7 @@ impl ConfigV2 {
             preserve_bubble_border: self.mask.preserve_bubble_border,
             roma_refine: self.mask.roma_refine,
             koharu_layout: self.mask.koharu_layout,
+            fill_anomaly_mask: self.mask.fill_anomaly_mask,
             enable_nonrigid_refine: self.align.enable_nonrigid_refine,
             align_review_mae_threshold: self.align.align_review_mae_threshold,
             repair_residual: self.enhance.repair_residual,

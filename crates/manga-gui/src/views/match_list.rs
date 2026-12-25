@@ -32,7 +32,7 @@ pub(crate) fn visible_pairs(state: &AppState) -> Vec<usize> {
         indices.sort_by(|&a, &b| {
             let rev_a = state.page_needs_review(a);
             let rev_b = state.page_needs_review(b);
-            rev_b
+            let ord = rev_b
                 .cmp(&rev_a)
                 .then_with(|| {
                     let mae_a = state.page_alignment_metrics(a).map(|m| m.mae_after);
@@ -44,7 +44,12 @@ pub(crate) fn visible_pairs(state: &AppState) -> Vec<usize> {
                         (None, None) => std::cmp::Ordering::Equal,
                     }
                 })
-                .then_with(|| a.cmp(&b))
+                .then_with(|| a.cmp(&b));
+            if state.sort_desc {
+                ord.reverse()
+            } else {
+                ord
+            }
         });
     } else if let Some(desc) = state.sort_scores {
         indices.sort_by(|&a, &b| {
@@ -64,6 +69,8 @@ pub(crate) fn visible_pairs(state: &AppState) -> Vec<usize> {
                 _ => std::cmp::Ordering::Equal,
             }
         });
+    } else if state.sort_desc {
+        indices.reverse();
     }
     indices
 }
@@ -336,14 +343,18 @@ pub fn render_match_list(
         .count();
     let sort_label = if state.sort_anomalies {
         "异常优先"
+    } else if state.sort_scores.is_some() {
+        "相似度"
     } else {
-        match state.sort_scores {
-            None => "页序",
-            Some(false) => "低分优先",
-            Some(true) => "高分优先",
-        }
+        "按页数"
+    };
+    let is_desc = if let Some(score_desc) = state.sort_scores {
+        score_desc
+    } else {
+        state.sort_desc
     };
     let ent_sort_toggle = entity.clone();
+    let ent_sort_dir = entity.clone();
     let mut tools = div()
         .flex()
         .items_center()
@@ -353,6 +364,7 @@ pub fn render_match_list(
         .flex_shrink_0()
         .child(
             div()
+                .w(px(108.0))
                 .cursor_pointer()
                 .px(px(10.))
                 .py(px(4.))
@@ -367,13 +379,43 @@ pub fn render_match_list(
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_between()
                 .gap(px(6.))
                 .text_xs()
                 .text_color(rgb(pal.text_main))
-                .child(format!("{sort_label} ▾"))
+                .child(sort_label)
+                .child(
+                    div()
+                        .text_color(rgb(pal.text_subtle))
+                        .child(if state.sort_menu_open { "▴" } else { "▾" }),
+                )
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     let _ = ent_sort_toggle.update(cx, |this, cx| {
                         this.state.sort_menu_open = !this.state.sort_menu_open;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            div()
+                .cursor_pointer()
+                .px(px(9.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(pal.border))
+                .text_xs()
+                .text_color(rgb(pal.text_main))
+                .child(if is_desc { "倒序 ↓" } else { "正序 ↑" })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = ent_sort_dir.update(cx, |this, cx| {
+                        if let Some(score_desc) = this.state.sort_scores {
+                            this.state.sort_scores = Some(!score_desc);
+                            this.state.sort_desc = !score_desc;
+                        } else {
+                            this.state.sort_desc = !this.state.sort_desc;
+                        }
                         cx.notify();
                     });
                 }),
@@ -406,8 +448,12 @@ pub fn render_match_list(
         let entity = entity.clone();
         let colors = pal.clone();
         let id = format!(
-            "pairs-{}-{:?}-{:?}-{}",
-            state.sort_anomalies, state.sort_scores, state.match_filter, state.large_pairs
+            "pairs-{}-{:?}-{}-{:?}-{}",
+            state.sort_anomalies,
+            state.sort_scores,
+            state.sort_desc,
+            state.match_filter,
+            state.large_pairs
         );
         let ent_sb = entity.clone();
         let drag_flag = scrollbar_dragging.clone();
@@ -856,28 +902,31 @@ pub fn render_match_list(
         empty_card
     };
     let sort_dropdown = if state.sort_menu_open {
-        let sort_options = [
-            ("异常优先", true, None),
-            ("页序", false, None),
-            ("低分优先", false, Some(false)),
-            ("高分优先", false, Some(true)),
-        ];
+        let sort_options: [(&str, u8); 3] = [("按页数", 0), ("异常优先", 1), ("相似度", 2)];
+        let active_mode: u8 = if state.sort_anomalies {
+            1
+        } else if state.sort_scores.is_some() {
+            2
+        } else {
+            0
+        };
         Some(
             div()
                 .absolute()
                 .top(px(38.0))
                 .left(px(12.0))
-                .w(px(124.0))
+                .w(px(108.0))
                 .py(px(4.0))
                 .rounded(px(8.0))
                 .bg(rgb(pal.bg_card))
                 .border_1()
                 .border_color(rgb(pal.border))
+                .shadow_md()
+                .occlude()
                 .flex()
                 .flex_col()
-                .children(sort_options.into_iter().map(|(label, anomalies, scores)| {
-                    let is_active = state.sort_anomalies == anomalies
-                        && (anomalies || state.sort_scores == scores);
+                .children(sort_options.into_iter().map(|(label, mode)| {
+                    let is_active = active_mode == mode;
                     let ent_opt = entity.clone();
                     div()
                         .px(px(10.0))
@@ -897,8 +946,20 @@ pub fn render_match_list(
                         .child(label)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             let _ = ent_opt.update(cx, |this, cx| {
-                                this.state.sort_anomalies = anomalies;
-                                this.state.sort_scores = if anomalies { None } else { scores };
+                                match mode {
+                                    0 => {
+                                        this.state.sort_anomalies = false;
+                                        this.state.sort_scores = None;
+                                    }
+                                    1 => {
+                                        this.state.sort_anomalies = true;
+                                        this.state.sort_scores = None;
+                                    }
+                                    _ => {
+                                        this.state.sort_anomalies = false;
+                                        this.state.sort_scores = Some(this.state.sort_desc);
+                                    }
+                                }
                                 this.state.sort_menu_open = false;
                                 cx.notify();
                             });

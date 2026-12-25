@@ -1,4 +1,5 @@
 use crate::app::MangaRemakeApp;
+use crate::state::AppState;
 use crate::ui::scrollbar::render_vertical_scrollbar;
 use crate::ui::theme::ThemePalette;
 use gpui::{
@@ -9,6 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 pub(super) fn render_editor_queue(
+    state: &AppState,
     queue_rows: Vec<usize>,
     pal: &ThemePalette,
     queue_scroll: UniformListScrollHandle,
@@ -19,8 +21,64 @@ pub(super) fn render_editor_queue(
     let queue_total = queue_rows.len();
     let colors_q = pal.clone();
     let ent_q = entity.clone();
+    let sort_anomalies = state.editor_sort_anomalies;
+    let sort_desc = state.editor_sort_desc;
+    let sort_menu_open = state.editor_sort_menu_open;
+    let sort_label = if sort_anomalies { "异常优先" } else { "按页数" };
+    let ent_sort_toggle = entity.clone();
+    let ent_sort_dir = entity.clone();
+
+    let sort_dropdown = if sort_menu_open {
+        let sort_options = [("按页数", false), ("异常优先", true)];
+        Some(
+            div()
+                .absolute()
+                .top(px(68.0))
+                .left(px(10.0))
+                .w(px(116.0))
+                .py(px(4.0))
+                .rounded(px(8.0))
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(pal.border))
+                .shadow_md()
+                .occlude()
+                .flex()
+                .flex_col()
+                .children(sort_options.into_iter().map(|(label, anomalies)| {
+                    let is_active = sort_anomalies == anomalies;
+                    let ent_opt = entity.clone();
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .cursor_pointer()
+                        .bg(rgb(if is_active {
+                            pal.accent
+                        } else {
+                            pal.bg_card
+                        }))
+                        .text_xs()
+                        .text_color(rgb(if is_active {
+                            pal.accent_text
+                        } else {
+                            pal.text_main
+                        }))
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let _ = ent_opt.update(cx, |this, cx| {
+                                this.state.editor_sort_anomalies = anomalies;
+                                this.state.editor_sort_menu_open = false;
+                                cx.notify();
+                            });
+                        })
+                })),
+        )
+    } else {
+        None
+    };
 
     div()
+        .relative()
         .w(px(256.0))
         .h_full()
         .flex_shrink_0()
@@ -31,18 +89,79 @@ pub(super) fn render_editor_queue(
         .flex_col()
         .child(
             div()
-                .px(px(12.0))
-                .py(px(10.0))
+                .px(px(10.0))
+                .py(px(8.0))
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .flex()
-                .items_center()
+                .flex_col()
+                .gap(px(6.0))
                 .child(
                     div()
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.text_main))
                         .child(format!("页面 ({queue_total})")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(116.0))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(pal.bg_panel))
+                                .border_1()
+                                .border_color(rgb(if sort_menu_open {
+                                    pal.accent
+                                } else {
+                                    pal.border
+                                }))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .text_color(rgb(pal.text_main))
+                                .child(sort_label)
+                                .child(
+                                    div()
+                                        .text_color(rgb(pal.text_subtle))
+                                        .child(if sort_menu_open { "▴" } else { "▾" }),
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = ent_sort_toggle.update(cx, |this, cx| {
+                                        this.state.editor_sort_menu_open =
+                                            !this.state.editor_sort_menu_open;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(pal.bg_panel))
+                                .border_1()
+                                .border_color(rgb(pal.border))
+                                .text_xs()
+                                .text_color(rgb(pal.text_main))
+                                .child(if sort_desc { "倒序 ↓" } else { "正序 ↑" })
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = ent_sort_dir.update(cx, |this, cx| {
+                                        this.state.editor_sort_desc = !this.state.editor_sort_desc;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
                 ),
         )
         .child(if queue_rows.is_empty() {
@@ -58,8 +177,9 @@ pub(super) fn render_editor_queue(
                 .into_any_element()
         } else {
             let drag_flag = queue_scrollbar_dragging.clone();
+            let list_id = format!("editor-page-queue-{sort_anomalies}-{sort_desc}");
             let list_el = gpui::uniform_list(
-                SharedString::from("editor-page-queue"),
+                SharedString::from(list_id),
                 queue_rows.len(),
                 move |range, _win, cx| {
                     let app = ent_q.read(cx);
@@ -191,5 +311,6 @@ pub(super) fn render_editor_queue(
                 .child(sb)
                 .into_any_element()
         })
+        .when_some(sort_dropdown, |el, menu| el.child(gpui::deferred(menu).with_priority(1)))
         .into_any_element()
 }

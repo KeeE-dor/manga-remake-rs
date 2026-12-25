@@ -319,6 +319,20 @@ fn render_koharu_align_section(
                     ),
                 ],
             ),
+            setting_toggle_row(
+                state,
+                pal,
+                anim,
+                "fill_anomaly_mask",
+                "异常涂白",
+                "重嵌时自动将检出的疑似漏字/残留原文区域涂白覆盖（对齐失败页仍受保护）",
+                state.config.fill_anomaly_mask,
+                true,
+                entity.clone(),
+                |this| {
+                    this.state.config.fill_anomaly_mask = !this.state.config.fill_anomaly_mask;
+                },
+            ),
             setting_row(
                 state,
                 pal,
