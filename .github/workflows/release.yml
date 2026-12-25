@@ -87,6 +87,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-${{ matrix.target }}
+      - name: Configure linker for ONNX Runtime CoreML objects
+        run: |
+          CRT_DIR="$(clang -print-resource-dir)/lib/darwin"
+          ls -la "${CRT_DIR}/libclang_rt.osx.a"
+          echo "RUSTFLAGS=-C link-arg=${CRT_DIR}/libclang_rt.osx.a" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package .app bundle
