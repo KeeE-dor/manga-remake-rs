@@ -326,7 +326,7 @@ impl AppState {
         }
         self.error_message = None;
         let raw_pages =
-            match scan_pages(&self.config.match_to_dir, self.config.match_from_son, true) {
+            match scan_pages(&self.config.match_to_dir, self.config.match_to_son, true) {
                 Ok(p) => p,
                 Err(e) => {
                     let msg = format!("底图扫描失败: {e}");
@@ -419,7 +419,8 @@ impl AppState {
 
         let raw_dir = self.config.match_to_dir.clone();
         let top_dir = self.config.match_from_dir.clone();
-        let recursive = self.config.match_from_son;
+        let raw_recursive = self.config.match_to_son;
+        let top_recursive = self.config.match_from_son;
         let tx = self.event_tx.clone();
         let locked_snapshot: Vec<(
             PageRef,
@@ -447,8 +448,8 @@ impl AppState {
             .spawn(move || {
                 let start = Instant::now();
                 let (raw_res, cand_res) = rayon::join(
-                    || scan_pages(&raw_dir, recursive, true),
-                    || scan_pages(&top_dir, recursive, true),
+                    || scan_pages(&raw_dir, raw_recursive, true),
+                    || scan_pages(&top_dir, top_recursive, true),
                 );
                 let raw_pages = match raw_res {
                     Ok(p) => p,
@@ -616,7 +617,7 @@ impl AppState {
 
         std::thread::spawn(move || {
             let start = Instant::now();
-            let raw_pages = match scan_pages(&cfg.match_to_dir, cfg.match_from_son, true) {
+            let raw_pages = match scan_pages(&cfg.match_to_dir, cfg.match_to_son, true) {
                 Ok(p) => p,
                 Err(e) => {
                     let _ = tx.send(WorkerEvent::Error(format!("底图扫描失败: {e}")));

@@ -54,6 +54,10 @@ pub struct MatchConfig {
     pub raw_dir: PathBuf,
     pub candidate_dir: PathBuf,
     pub recursive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_recursive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_recursive: Option<bool>,
     pub similar_threshold: f32,
     pub use_hungarian_matching: bool,
     pub matcher_id: String,
@@ -175,7 +179,9 @@ impl Default for MatchConfig {
         Self {
             raw_dir: d.match_to_dir,
             candidate_dir: d.match_from_dir,
-            recursive: d.match_from_son,
+            recursive: d.match_to_son || d.match_from_son,
+            raw_recursive: Some(d.match_to_son),
+            top_recursive: Some(d.match_from_son),
             similar_threshold: d.similar_threshold,
             use_hungarian_matching: d.use_hungarian_matching,
             matcher_id: ids::MATCHER_RESNET50.to_string(),
@@ -304,7 +310,9 @@ impl ConfigV2 {
             matching: MatchConfig {
                 raw_dir: legacy.match_to_dir.clone(),
                 candidate_dir: legacy.match_from_dir.clone(),
-                recursive: legacy.match_from_son,
+                recursive: legacy.match_to_son || legacy.match_from_son,
+                raw_recursive: Some(legacy.match_to_son),
+                top_recursive: Some(legacy.match_from_son),
                 similar_threshold: legacy.similar_threshold,
                 use_hungarian_matching: legacy.use_hungarian_matching,
                 matcher_id,
@@ -386,7 +394,8 @@ impl ConfigV2 {
         RemakeConfig {
             match_to_dir: self.matching.raw_dir.clone(),
             match_from_dir: self.matching.candidate_dir.clone(),
-            match_from_son: self.matching.recursive,
+            match_from_son: self.matching.top_recursive.unwrap_or(self.matching.recursive),
+            match_to_son: self.matching.raw_recursive.unwrap_or(self.matching.recursive),
             similar_threshold: self.matching.similar_threshold,
             use_hungarian_matching: self.matching.use_hungarian_matching,
             matcher_model,

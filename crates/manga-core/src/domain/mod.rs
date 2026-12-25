@@ -321,4 +321,46 @@ mod tests {
             .output
             .overwrite_existing_remake);
     }
+
+    #[test]
+    fn test_raw_and_top_recursive_roundtrip_and_legacy_fallback() {
+        let mut legacy = RemakeConfig::default();
+        assert!(legacy.match_to_son);
+        assert!(legacy.match_from_son);
+
+        legacy.match_to_son = false;
+        legacy.match_from_son = true;
+        let v2 = ConfigV2::from_legacy(&legacy);
+        assert!(v2.matching.recursive);
+        assert_eq!(v2.matching.raw_recursive, Some(false));
+        assert_eq!(v2.matching.top_recursive, Some(true));
+
+        let json = serde_json::to_string(&v2).expect("serialize ConfigV2");
+        let parsed: ConfigV2 = serde_json::from_str(&json).expect("deserialize ConfigV2");
+        assert_eq!(parsed.matching.raw_recursive, Some(false));
+        assert_eq!(parsed.matching.top_recursive, Some(true));
+        let back_legacy = parsed.to_legacy();
+        assert!(!back_legacy.match_to_son);
+        assert!(back_legacy.match_from_son);
+
+        // Reverse combination
+        legacy.match_to_son = true;
+        legacy.match_from_son = false;
+        let v2_rev = ConfigV2::from_legacy(&legacy);
+        let parsed_rev: ConfigV2 =
+            serde_json::from_str(&serde_json::to_string(&v2_rev).unwrap()).unwrap();
+        let back_rev = parsed_rev.to_legacy();
+        assert!(back_rev.match_to_son);
+        assert!(!back_rev.match_from_son);
+
+        // Legacy V2 JSON with only matching.recursive = false
+        let legacy_v2_json = r#"{ "matching": { "recursive": false } }"#;
+        let legacy_v2: ConfigV2 =
+            serde_json::from_str(legacy_v2_json).expect("deserialize legacy ConfigV2");
+        assert_eq!(legacy_v2.matching.raw_recursive, None);
+        assert_eq!(legacy_v2.matching.top_recursive, None);
+        let legacy_fallback = legacy_v2.to_legacy();
+        assert!(!legacy_fallback.match_to_son);
+        assert!(!legacy_fallback.match_from_son);
+    }
 }

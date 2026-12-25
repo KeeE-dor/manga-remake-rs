@@ -100,6 +100,8 @@ pub struct RemakeConfig {
     pub match_to_dir: PathBuf,
     pub match_from_dir: PathBuf,
     pub match_from_son: bool,
+    #[serde(default = "default_match_to_son")]
+    pub match_to_son: bool,
     pub similar_threshold: f32,
     pub use_hungarian_matching: bool,
     pub matcher_model: MatcherModel,
@@ -134,12 +136,17 @@ pub struct RemakeConfig {
     pub overwrite_existing_remake: bool,
 }
 
+fn default_match_to_son() -> bool {
+    true
+}
+
 impl Default for RemakeConfig {
     fn default() -> Self {
         Self {
             match_to_dir: PathBuf::new(),
             match_from_dir: PathBuf::new(),
             match_from_son: true,
+            match_to_son: true,
             similar_threshold: 0.75,
             use_hungarian_matching: true,
             matcher_model: MatcherModel::ResNet50,

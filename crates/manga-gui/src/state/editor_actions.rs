@@ -831,15 +831,16 @@ impl AppState {
         let load_seq = self.editor_queue_load_seq;
         let raw_dir = self.config.match_to_dir.clone();
         let top_dir = self.config.match_from_dir.clone();
-        let recursive = self.config.match_from_son;
+        let raw_recursive = self.config.match_to_son;
+        let top_recursive = self.config.match_from_son;
         let tx = self.event_tx.clone();
 
         if std::thread::Builder::new()
             .name("editor-queue-loader".into())
             .spawn(move || {
                 let (raw_res, cand_res) = rayon::join(
-                    || scan_pages(&raw_dir, recursive, true),
-                    || scan_pages(&top_dir, recursive, true),
+                    || scan_pages(&raw_dir, raw_recursive, true),
+                    || scan_pages(&top_dir, top_recursive, true),
                 );
                 let (Ok(raw_pages), Ok(candidate_pages)) = (raw_res, cand_res) else {
                     let _ = tx.send(WorkerEvent::EditorQueueLoaded {

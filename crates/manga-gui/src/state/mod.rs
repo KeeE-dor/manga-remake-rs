@@ -590,6 +590,7 @@ mod tests;
 const LEGACY_KNOWN_KEYS: &[&str] = &[
     "match_to_dir",
     "match_from_dir",
+    "match_to_son",
     "match_from_son",
     "similar_threshold",
     "use_hungarian_matching",
