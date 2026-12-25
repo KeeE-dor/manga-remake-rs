@@ -418,7 +418,7 @@ def refine(base,top,raw,root,detector=None):
     try:
         if use_cuda:
             pass  # moved into _run_match() for OOM protection
-        torch.set_float32_matmul_precision("high")
+        torch.set_float32_matmul_precision("highest")
         def _run_match():
             global _ROMA_ON_CUDA
             if use_cuda and not _ROMA_ON_CUDA:
