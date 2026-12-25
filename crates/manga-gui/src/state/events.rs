@@ -236,6 +236,7 @@ impl AppState {
                         continue;
                     }
                     changed = true;
+                    self.preview_loading = false;
                     self.run_state.is_running = false;
                     self.run_state.elapsed_ms = data.elapsed_ms;
                     self.status_message =
@@ -263,6 +264,19 @@ impl AppState {
                             self.editor_prefetch_cache.pop_front();
                         }
                         self.editor_prefetch_cache.push_back((row_idx, data));
+                    }
+                }
+                WorkerEvent::EditorPageSaved { png_path, result } => {
+                    changed = true;
+                    self.editor_save_in_flight = self.editor_save_in_flight.saturating_sub(1);
+                    match result {
+                        Ok(()) => {
+                            self.editor_last_saved_path = Some(png_path);
+                        }
+                        Err(err) => {
+                            self.error_message = Some(err.clone());
+                            self.status_message = format!("导出失败：{err}");
+                        }
                     }
                 }
                 WorkerEvent::EditorAnomaliesScanned { scan_seq, counts } => {
@@ -330,6 +344,7 @@ impl AppState {
                         }
                     }
                     changed = true;
+                    self.preview_loading = false;
                     self.run_state.is_running = false;
                     if fatal || job_id.is_some() {
                         if let Ok(next) =
@@ -343,6 +358,7 @@ impl AppState {
                 }
                 WorkerEvent::Error(msg) => {
                     changed = true;
+                    self.preview_loading = false;
                     self.run_state.is_running = false;
                     self.error_message = Some(msg.clone());
                     self.status_message = format!("错误：{msg}");

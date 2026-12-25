@@ -144,6 +144,27 @@ struct EditorRenderRequest {
     is_prefetch: bool,
 }
 
+#[derive(Clone)]
+pub(super) struct PendingSaveSnapshot {
+    pub(super) save_seq: u64,
+    pub(super) meta: ProjectMeta,
+    pub(super) base: Arc<image::RgbImage>,
+    pub(super) top: Arc<image::RgbImage>,
+    pub(super) mask: GrayImage,
+    pub(super) review_text: Option<GrayImage>,
+}
+
+pub(super) struct EditorSaveRequest {
+    pub(super) save_seq: u64,
+    pub(super) png_path: PathBuf,
+    pub(super) mrp_path: PathBuf,
+    pub(super) meta: ProjectMeta,
+    pub(super) base: Arc<image::RgbImage>,
+    pub(super) top: Arc<image::RgbImage>,
+    pub(super) mask: GrayImage,
+    pub(super) review_text: Option<GrayImage>,
+}
+
 #[derive(Debug, Clone)]
 pub enum WorkerEvent {
     FolderPicked {
@@ -199,6 +220,10 @@ pub enum WorkerEvent {
     PreviewPrefetched {
         row_idx: usize,
         data: PreviewData,
+    },
+    EditorPageSaved {
+        png_path: PathBuf,
+        result: Result<(), String>,
     },
     EditorAnomaliesScanned {
         scan_seq: u64,
@@ -301,6 +326,7 @@ pub struct AppState {
     pub capabilities: CapabilityRegistry,
     pub preview: Option<PreviewData>,
     pub preview_open: bool,
+    pub preview_loading: bool,
     pub split_ratio: f32,
     pub show_mask_overlay: bool,
     pub show_issue_overlay: bool,
@@ -329,6 +355,11 @@ pub struct AppState {
     editor_queue_load_seq: u64,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
     editor_worker_cfg_key: Option<String>,
+    editor_save_tx: Option<Sender<EditorSaveRequest>>,
+    pub editor_save_in_flight: usize,
+    editor_save_seq: u64,
+    editor_pending_saves:
+        Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PendingSaveSnapshot>>>,
     pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
     pub zoom_percent: u32,
     pub last_results: Vec<PageResult>,
@@ -388,6 +419,7 @@ impl AppState {
             capabilities: CapabilityRegistry::default(),
             preview: None,
             preview_open: false,
+            preview_loading: false,
             split_ratio: 0.5,
             show_mask_overlay: false,
             show_issue_overlay: false,
@@ -416,6 +448,10 @@ impl AppState {
             editor_queue_load_seq: 0,
             editor_worker_tx: None,
             editor_worker_cfg_key: None,
+            editor_save_tx: None,
+            editor_save_in_flight: 0,
+            editor_save_seq: 0,
+            editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
             zoom_percent: 100,
             last_results: Vec::new(),

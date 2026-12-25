@@ -331,7 +331,7 @@ pub(super) fn render_editor_toolbar(
                         ))
                         .child(accent_btn(pal, "保存", move |_win, cx| {
                             let _ = ent_save.update(cx, |this, cx| {
-                                if let Err(e) = this.state.save_current_editor_page() {
+                                if let Err(e) = this.state.save_current_editor_page_async() {
                                     this.state.error_message = Some(e);
                                 }
                                 cx.notify();

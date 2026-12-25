@@ -64,24 +64,30 @@ pub fn render_editor_view(
                     .text_color(rgb(pal.text_main))
                     .child(if state.editor_queue_loading {
                         "正在后台加载目录与工程...".to_string()
-                    } else if state.run_state.is_running {
-                        format!("正在加载 {} ...", state.run_state.current_name)
+                    } else if state.preview_loading || state.run_state.is_running {
+                        if state.run_state.current_name.is_empty() {
+                            "加载中...".to_string()
+                        } else {
+                            format!("加载中：{} ...", state.run_state.current_name)
+                        }
                     } else if queue_total > 0 {
                         "点击右侧页面开始修补".to_string()
                     } else {
                         "暂无可编辑页面".to_string()
                     }),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(pal.text_muted))
-                    .child(if state.editor_queue_loading {
-                        "加载完成后将自动呈现，期间可自由切换页面"
-                    } else {
-                        "在左下角选择底图与汉化文件夹即可开始编辑"
-                    }),
-            );
+            .when(!(state.preview_loading || state.run_state.is_running), |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(pal.text_muted))
+                        .child(if state.editor_queue_loading {
+                            "加载完成后将自动呈现，期间可自由切换页面"
+                        } else {
+                            "在左下角选择底图与汉化文件夹即可开始编辑"
+                        }),
+                )
+            });
 
         return div()
             .flex_1()

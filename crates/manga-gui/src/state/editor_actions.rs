@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn run_preview_job(&mut self, row_idx: usize, no_mask: bool) {
-        if self.run_state.is_running {
+        if self.run_state.is_running && !self.preview_loading {
             return;
         }
         let Some(item) = self.match_items.get(row_idx).cloned() else {
@@ -51,13 +51,15 @@ impl AppState {
         self.error_message = None;
         self.preview_seq = self.preview_seq.wrapping_add(1);
         let seq = self.preview_seq;
+        self.preview_loading = true;
         self.run_state.is_running = true;
         self.run_state.current_name = item.raw_page.display_name.clone();
-        self.status_message = format!("正在生成试做预览：{}", item.raw_page.display_name);
+        self.status_message = format!("正在加载：{}", item.raw_page.display_name);
 
         let tx = self.event_tx.clone();
         let session_manager = Arc::clone(&self.session_manager);
         let capabilities = self.capabilities.clone();
+        let pending_saves = Arc::clone(&self.editor_pending_saves);
         let cfg_key = format!("{cfg_v2:?}:{no_mask}");
 
         if self.editor_worker_cfg_key.as_deref() != Some(cfg_key.as_str())
@@ -75,6 +77,59 @@ impl AppState {
                     while let Ok(req) = req_rx.recv() {
                         let start = Instant::now();
                         let mrp_path = project_path_for_page(&req.raw_root, &req.raw_page);
+                        let pending_snap = if req.prefer_project {
+                            pending_saves
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&mrp_path).cloned())
+                        } else {
+                            None
+                        };
+                        if let Some(snap) = pending_snap {
+                            let base = (*snap.base).clone();
+                            let top = (*snap.top).clone();
+                            let (w, h) = base.dimensions();
+                            let raw_rgba = rgb_to_rgba(&base);
+                            let raw_image = image::RgbaImage::from_raw(w, h, raw_rgba)
+                                .map(crate::thumbs::rgba_to_render_image);
+                            let session = EditorSession::new(
+                                req.row_idx,
+                                req.raw_page.clone(),
+                                req.top_page.clone(),
+                                base,
+                                top,
+                                Some(snap.mask),
+                                snap.review_text,
+                                true,
+                                snap.meta.saved_png_path.clone(),
+                            );
+                            let out_image = session.out_image.clone();
+                            let mask_image = session.make_mask_render_image();
+                            let data = PreviewData {
+                                title: req.raw_page.display_name,
+                                raw_image,
+                                out_image,
+                                mask_image,
+                                width: w,
+                                height: h,
+                                warning: None,
+                                elapsed_ms: start.elapsed().as_millis(),
+                                page_reports: Vec::new(),
+                                editor: Some(session),
+                            };
+                            if req.is_prefetch {
+                                let _ = worker_tx.send(WorkerEvent::PreviewPrefetched {
+                                    row_idx: req.row_idx,
+                                    data,
+                                });
+                            } else {
+                                let _ = worker_tx.send(WorkerEvent::PreviewFinished {
+                                    seq: req.seq,
+                                    data,
+                                });
+                            }
+                            continue;
+                        }
                         if req.prefer_project && mrp_path.is_file() {
                             if let Ok(loaded) = load_lightweight_project_layers(&mrp_path) {
                                 let (w, h) = loaded.base.dimensions();
@@ -535,8 +590,131 @@ impl AppState {
         Ok(png_path)
     }
 
+    pub fn save_current_editor_page_async(&mut self) -> Result<PathBuf, String> {
+        let raw_root = self.config.match_to_dir.clone();
+        let Some(preview) = self.preview.as_mut() else {
+            return Err("当前没有打开编辑中的页面".to_string());
+        };
+        let Some(editor) = preview.editor.as_mut() else {
+            return Err("当前预览不支持编辑保存".to_string());
+        };
+        let png_path = editor
+            .saved_output_path
+            .clone()
+            .unwrap_or_else(|| output_png_path_for_page(&raw_root, &editor.raw_page));
+        let mrp_path = project_path_for_page(&raw_root, &editor.raw_page);
+        let (w, h) = editor.dimensions();
+        let issue_pixel_count = editor.issue_pixel_count;
+        let meta = ProjectMeta {
+            version: 1,
+            raw_path: editor.raw_page.path.clone(),
+            raw_region: editor.raw_page.region,
+            top_path: editor.top_page.as_ref().map(|p| p.path.clone()),
+            width: w,
+            height: h,
+            saved_png_path: Some(png_path.clone()),
+            edited: true,
+            issue_pixel_count: Some(issue_pixel_count),
+        };
+        let base = Arc::clone(&editor.base);
+        let top = Arc::clone(&editor.top);
+        let mask = editor.mask.clone();
+        let review_text = editor.review_text.clone();
+        let row_idx = editor.row_idx;
+
+        editor.mark_saved();
+        editor.from_project = true;
+        editor.saved_output_path = Some(png_path.clone());
+        self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
+        self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+        self.editor_saved_rows.insert(row_idx);
+        self.error_message = None;
+
+        self.editor_save_seq = self.editor_save_seq.wrapping_add(1);
+        let save_seq = self.editor_save_seq;
+        if let Ok(mut pending) = self.editor_pending_saves.lock() {
+            pending.insert(
+                mrp_path.clone(),
+                PendingSaveSnapshot {
+                    save_seq,
+                    meta: meta.clone(),
+                    base: Arc::clone(&base),
+                    top: Arc::clone(&top),
+                    mask: mask.clone(),
+                    review_text: review_text.clone(),
+                },
+            );
+        }
+
+        if self.editor_save_tx.is_none() {
+            let (save_tx, save_rx) = flume::unbounded::<EditorSaveRequest>();
+            let worker_tx = self.event_tx.clone();
+            let pending_saves = Arc::clone(&self.editor_pending_saves);
+            std::thread::Builder::new()
+                .name("editor-save-worker".into())
+                .spawn(move || {
+                    while let Ok(req) = save_rx.recv() {
+                        let res = (|| -> Result<(), String> {
+                            if let Some(parent) = req.png_path.parent() {
+                                fs::create_dir_all(parent)
+                                    .map_err(|e| format!("无法创建成图输出目录: {e}"))?;
+                            }
+                            let flattened = manga_core::project::composite_direct_overlay(
+                                &req.base,
+                                &req.top,
+                                &req.mask,
+                            );
+                            flattened
+                                .save(&req.png_path)
+                                .map_err(|e| format!("保存成图失败: {e}"))?;
+                            save_lightweight_project(
+                                &req.mrp_path,
+                                &req.meta,
+                                &req.top,
+                                &req.mask,
+                                req.review_text.as_ref(),
+                            )
+                            .map_err(|e| format!("保存轻量化工程 (.mrp) 失败: {e}"))?;
+                            Ok(())
+                        })();
+                        if let Ok(mut pending) = pending_saves.lock() {
+                            if pending
+                                .get(&req.mrp_path)
+                                .is_some_and(|s| s.save_seq == req.save_seq)
+                            {
+                                pending.remove(&req.mrp_path);
+                            }
+                        }
+                        let _ = worker_tx.send(WorkerEvent::EditorPageSaved {
+                            png_path: req.png_path,
+                            result: res,
+                        });
+                    }
+                })
+                .map_err(|e| format!("无法启动后台导出线程: {e}"))?;
+            self.editor_save_tx = Some(save_tx);
+        }
+
+        let req = EditorSaveRequest {
+            save_seq,
+            png_path: png_path.clone(),
+            mrp_path,
+            meta,
+            base,
+            top,
+            mask,
+            review_text,
+        };
+        if let Some(tx) = &self.editor_save_tx {
+            tx.send(req)
+                .map_err(|e| format!("提交后台导出任务失败: {e}"))?;
+            self.editor_save_in_flight += 1;
+        }
+        Ok(png_path)
+    }
+
     pub fn editor_navigate_to(&mut self, target_row: usize, auto_save: bool) {
-        if self.run_state.is_running {
+        if self.run_state.is_running && !self.preview_loading {
             return;
         }
         if auto_save
@@ -546,7 +724,7 @@ impl AppState {
                 .and_then(|p| p.editor.as_ref())
                 .is_some_and(|e| e.dirty)
         {
-            if let Err(err) = self.save_current_editor_page() {
+            if let Err(err) = self.save_current_editor_page_async() {
                 self.error_message = Some(err.clone());
                 self.status_message = format!("自动保存失败：{err}");
                 return;
@@ -566,6 +744,8 @@ impl AppState {
                         .insert(ed.row_idx, ed.issue_pixel_count);
                 }
                 self.preview_seq = self.preview_seq.wrapping_add(1);
+                self.preview_loading = false;
+                self.run_state.is_running = false;
                 self.preview = Some(data);
                 self.preview_open = true;
                 self.error_message = None;
@@ -574,6 +754,7 @@ impl AppState {
                 return;
             }
         }
+        self.preview = None;
         let force_no_mask = self.blank_patch();
         self.run_preview_job(target_row, force_no_mask);
     }
@@ -584,10 +765,12 @@ impl AppState {
             return;
         }
         let cur_row = self
-            .preview
-            .as_ref()
-            .and_then(|p| p.editor.as_ref().map(|e| e.row_idx))
-            .or(self.selected_row)
+            .selected_row
+            .or_else(|| {
+                self.preview
+                    .as_ref()
+                    .and_then(|p| p.editor.as_ref().map(|e| e.row_idx))
+            })
             .unwrap_or(rows[0]);
         let pos = rows.iter().position(|&r| r == cur_row).unwrap_or(0);
         let next_pos = if forward {
@@ -602,11 +785,8 @@ impl AppState {
                         .and_then(|p| p.editor.as_ref())
                         .is_some_and(|e| e.dirty)
                 {
-                    if let Err(err) = self.save_current_editor_page() {
+                    if let Err(err) = self.save_current_editor_page_async() {
                         self.error_message = Some(err);
-                    } else {
-                        self.status_message =
-                            "已是最后一页，当前页已自动保存导出 PNG + 轻量工程".to_string();
                     }
                 }
                 return;

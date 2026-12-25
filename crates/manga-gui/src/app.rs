@@ -419,7 +419,7 @@ impl Render for MangaRemakeApp {
                             )
                         },
                     )
-                    .when(self.state.run_state.is_running, |el| {
+                    .when(self.state.run_state.is_running && !self.state.preview_loading, |el| {
                         let ent = entity.clone();
                         el.child(
                             div()
@@ -437,6 +437,25 @@ impl Render for MangaRemakeApp {
                                         cx.notify();
                                     });
                                 }),
+                        )
+                    })
+                    .when(self.state.editor_save_in_flight > 0, |el| {
+                        let n = self.state.editor_save_in_flight;
+                        let label = if n > 1 {
+                            format!("导出中 ({n})")
+                        } else {
+                            "导出中".to_string()
+                        };
+                        el.child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(pal.bg_hover))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(pal.accent_text_fg))
+                                .child(label),
                         )
                     }),
             );
@@ -471,6 +490,12 @@ pub fn handle_editor_key_down(
         }
         "]" => {
             app.state.editor_adjust_brush(4);
+            cx.notify();
+        }
+        "s" | "S" if ctrl => {
+            if let Err(e) = app.state.save_current_editor_page_async() {
+                app.state.error_message = Some(e);
+            }
             cx.notify();
         }
         "z" | "Z" if ctrl => {

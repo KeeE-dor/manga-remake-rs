@@ -209,15 +209,17 @@ pub(super) fn render_editor_queue(
                     let pal = &colors_q;
                     let tc = &app.thumb_cache;
                     let is_dragging = drag_flag.get();
-                    let active_row = st
+                    let active_row = st.selected_row.or_else(|| {
+                        st.preview
+                            .as_ref()
+                            .and_then(|p| p.editor.as_ref().map(|e| e.row_idx))
+                    });
+                    let loaded_dirty_row = st
                         .preview
                         .as_ref()
-                        .and_then(|p| p.editor.as_ref().map(|e| e.row_idx));
-                    let active_dirty = st
-                        .preview
-                        .as_ref()
-                        .and_then(|p| p.editor.as_ref().map(|e| e.dirty))
-                        .unwrap_or(false);
+                        .and_then(|p| p.editor.as_ref())
+                        .filter(|e| e.dirty)
+                        .map(|e| e.row_idx);
                     range
                         .filter_map(|pos| {
                             let row_idx = *queue_rows.get(pos)?;
@@ -225,7 +227,7 @@ pub(super) fn render_editor_queue(
                             let is_current = active_row == Some(row_idx);
                             let is_saved = st.editor_row_has_saved_project(row_idx);
                             let has_issue = st.editor_row_issue_pixels(row_idx) > 0;
-                            let (badge, badge_bg, badge_fg) = if is_current && active_dirty {
+                            let (badge, badge_bg, badge_fg) = if loaded_dirty_row == Some(row_idx) {
                                 ("未保存", pal.heat_mid_bg, pal.heat_mid_text)
                             } else if is_current {
                                 ("当前", pal.accent, pal.accent_text)
