@@ -20,7 +20,8 @@ impl AppState {
             active.segment_model = SegmentModel::ResNetUNet;
             active.enable_bubble_upscale = false;
         }
-        let mrp_exists = project_path_for_page(&self.config.match_to_dir, &item.raw_page).is_file();
+        let mrp_exists =
+            resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page).is_file();
         if !mrp_exists {
             let blockers =
                 unavailable_capability_warnings_with_registry(&active, &self.capabilities);
@@ -88,7 +89,8 @@ impl AppState {
                             continue;
                         }
                         let start = Instant::now();
-                        let mrp_path = project_path_for_page(&req.raw_root, &req.raw_page);
+                        let mrp_path =
+                            resolve_existing_project_path(&req.raw_root, &req.raw_page);
                         let pending_snap = if req.prefer_project {
                             pending_saves
                                 .lock()
@@ -298,7 +300,7 @@ impl AppState {
         let Some(matched) = item.match_page.clone() else {
             return;
         };
-        let mrp_path = project_path_for_page(&self.config.match_to_dir, &item.raw_page);
+        let mrp_path = resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page);
         if !mrp_path.is_file() {
             return;
         }
@@ -396,7 +398,8 @@ impl AppState {
                 if !force && self.editor_issue_pixels.contains_key(&row_idx) {
                     return None;
                 }
-                let mrp_path = project_path_for_page(&self.config.match_to_dir, &item.raw_page);
+                let mrp_path =
+                    resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page);
                 Some((row_idx, mrp_path))
             })
             .collect();
@@ -578,7 +581,7 @@ impl AppState {
             .saved_output_path
             .clone()
             .unwrap_or_else(|| output_png_path_for_page(&raw_root, &editor.raw_page));
-        let mrp_path = project_path_for_page(&raw_root, &editor.raw_page);
+        let mrp_path = resolve_existing_project_path(&raw_root, &editor.raw_page);
         let (w, h) = editor.dimensions();
         let recompute_issue_pixels = editor.issue_overlay_dirty;
         let issue_pixel_count = editor.issue_pixel_count;
@@ -842,7 +845,7 @@ impl AppState {
                     .iter()
                     .enumerate()
                     .filter_map(|(idx, item)| {
-                        project_path_for_page(&raw_dir, &item.raw_page)
+                        resolve_existing_project_path(&raw_dir, &item.raw_page)
                             .is_file()
                             .then_some(idx)
                     })

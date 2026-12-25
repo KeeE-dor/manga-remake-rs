@@ -149,13 +149,15 @@ impl AppState {
                 .unwrap_or(0)
         );
         let output_root = cfg_v2.output.output_root.clone().unwrap_or_else(|| {
-            self.config
-                .match_to_dir
-                .join(match self.effective_output() {
-                    OutputMode::DirectImage => "remake_output",
-                    OutputMode::LayeredFolder => "remake_layers",
-                    OutputMode::NativePsd => "remake_psd",
-                })
+            match self.effective_output() {
+                OutputMode::DirectImage => self
+                    .config
+                    .match_to_dir
+                    .join(manga_core::project::REMAKE_WORKSPACE_DIR)
+                    .join("remake_output"),
+                OutputMode::LayeredFolder => self.config.match_to_dir.join("remake_layers"),
+                OutputMode::NativePsd => self.config.match_to_dir.join("remake_psd"),
+            }
         });
         Ok(JobPlan::new(
             job_id,

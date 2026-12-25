@@ -337,7 +337,7 @@ impl AppState {
                     .iter()
                     .enumerate()
                     .filter_map(|(idx, item)| {
-                        project_path_for_page(&self.config.match_to_dir, &item.raw_page)
+                        resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page)
                             .is_file()
                             .then_some(idx)
                     })
@@ -435,7 +435,7 @@ impl AppState {
                             .iter()
                             .enumerate()
                             .filter_map(|(idx, item)| {
-                                project_path_for_page(&raw_dir, &item.raw_page)
+                                resolve_existing_project_path(&raw_dir, &item.raw_page)
                                     .is_file()
                                     .then_some(idx)
                             })
@@ -656,7 +656,7 @@ impl AppState {
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, item)| {
-                    project_path_for_page(&cfg.match_to_dir, &item.raw_page)
+                    resolve_existing_project_path(&cfg.match_to_dir, &item.raw_page)
                         .is_file()
                         .then_some(idx)
                 })

@@ -8,6 +8,8 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 pub const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
+    "remake",
+    "remake_projects",
     "remake_output",
     "remake_psd",
     "remake_layers",

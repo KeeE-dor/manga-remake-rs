@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub const REMAKE_WORKSPACE_DIR: &str = "remake";
 const MRP_MAGIC: &[u8; 4] = b"MRP1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,13 +69,34 @@ fn rel_parent(raw_page: &PageRef) -> PathBuf {
 
 pub fn project_path_for_page(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
     raw_root
+        .join(REMAKE_WORKSPACE_DIR)
         .join("remake_projects")
         .join(rel_parent(raw_page))
         .join(format!("{}.mrp", page_stem(raw_page)))
 }
 
+pub fn legacy_project_path_for_page(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
+    raw_root
+        .join("remake_projects")
+        .join(rel_parent(raw_page))
+        .join(format!("{}.mrp", page_stem(raw_page)))
+}
+
+pub fn resolve_existing_project_path(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
+    let new_path = project_path_for_page(raw_root, raw_page);
+    if new_path.is_file() {
+        return new_path;
+    }
+    let legacy = legacy_project_path_for_page(raw_root, raw_page);
+    if legacy.is_file() {
+        return legacy;
+    }
+    new_path
+}
+
 pub fn output_png_path_for_page(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
     raw_root
+        .join(REMAKE_WORKSPACE_DIR)
         .join("remake_output")
         .join(rel_parent(raw_page))
         .join(format!("{}.png", page_stem(raw_page)))
@@ -570,6 +592,76 @@ mod tests {
             .filter(|&&v| v > 0)
             .count();
         assert_eq!(compute_project_issue_pixels(&mrp_legacy).unwrap(), expected);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn project_and_output_paths_live_under_remake_workspace() {
+        let raw_root = PathBuf::from("raw_manga");
+        let page = PageRef {
+            path: raw_root.join("ch1/001.png"),
+            region: CropRegion::Full,
+            display_name: "001".to_string(),
+            source_root_id: "default".to_string(),
+            relative_path: PathBuf::from("ch1/001.png"),
+            content_fingerprint: None,
+        };
+
+        assert_eq!(
+            project_path_for_page(&raw_root, &page),
+            raw_root
+                .join(REMAKE_WORKSPACE_DIR)
+                .join("remake_projects")
+                .join("ch1")
+                .join("001.mrp")
+        );
+        assert_eq!(
+            output_png_path_for_page(&raw_root, &page),
+            raw_root
+                .join(REMAKE_WORKSPACE_DIR)
+                .join("remake_output")
+                .join("ch1")
+                .join("001.png")
+        );
+        assert_eq!(
+            legacy_project_path_for_page(&raw_root, &page),
+            raw_root.join("remake_projects").join("ch1").join("001.mrp")
+        );
+    }
+
+    #[test]
+    fn resolve_existing_project_path_supports_legacy_and_prefers_new() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mrp_resolve_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let page = PageRef {
+            path: tmp.join("001.png"),
+            region: CropRegion::Full,
+            display_name: "001".to_string(),
+            source_root_id: "default".to_string(),
+            relative_path: PathBuf::from("001.png"),
+            content_fingerprint: None,
+        };
+
+        let new_path = project_path_for_page(&tmp, &page);
+        let legacy_path = legacy_project_path_for_page(&tmp, &page);
+
+        assert_eq!(resolve_existing_project_path(&tmp, &page), new_path);
+
+        fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        fs::write(&legacy_path, b"legacy").unwrap();
+        assert_eq!(resolve_existing_project_path(&tmp, &page), legacy_path);
+
+        fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+        fs::write(&new_path, b"new").unwrap();
+        assert_eq!(resolve_existing_project_path(&tmp, &page), new_path);
 
         let _ = fs::remove_dir_all(&tmp);
     }

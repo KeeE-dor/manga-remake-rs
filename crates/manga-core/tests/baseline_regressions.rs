@@ -358,11 +358,17 @@ fn repro_t03_recursive_scan_excludes_output_dir() {
         .save(out_dir.join("001.png"))
         .expect("save previous output page");
 
+    let unified_out_dir = tmp.path().join("remake").join("remake_output");
+    fs::create_dir_all(&unified_out_dir).expect("create remake/remake_output");
+    raw_img
+        .save(unified_out_dir.join("001.png"))
+        .expect("save unified output page");
+
     let pages = scan_pages(tmp.path(), true, false).expect("recursive scan");
     assert_eq!(
         pages.len(),
         1,
-        "recursive scan must exclude remake_output artifacts, found {} pages: {:?}",
+        "recursive scan must exclude remake and remake_output artifacts, found {} pages: {:?}",
         pages.len(),
         pages
     );

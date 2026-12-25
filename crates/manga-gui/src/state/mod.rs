@@ -35,8 +35,7 @@ use manga_core::ports::OutputPlan;
 use manga_core::ports::{FeatureExtractor, RunContext};
 use manga_core::project::{
     compute_project_issue_pixels, load_lightweight_project_layers, output_png_path_for_page,
-    project_path_for_page,
-    save_lightweight_project, ProjectMeta,
+    project_path_for_page, resolve_existing_project_path, save_lightweight_project, ProjectMeta,
 };
 use manga_core::rename::{execute_rename_pages, RenameItem, RenameReport};
 use manga_core::split::{scan_pages, PageRef};
