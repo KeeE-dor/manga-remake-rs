@@ -1,8 +1,13 @@
 # manga-remake-ui (Rust) 发布说明与迁移指南
 
-版本阶段：v1.0.4（全仓库与三平台发布包统一更名为 `manga-remake-ui`）  
+版本阶段：v1.0.5（全局 GPU/CPU 开关 + 滚动条拖动手感与缩略图优先加载）  
 更新日期：2026-12-25  
 独立启动入口：Windows `manga-remake-ui.exe` / `start-rust.bat` · macOS `manga-remake-ui.app` · Linux `start.sh`
+
+## v1.0.5（2026-12-25）
+
+- **全局「使用 GPU 加速」开关**：设置页开关升级为全平台可见的全局 GPU/CPU 控制；关闭后同时让 ONNX 引擎与 Python（Koharu / RoMa V2）推理进程强制走纯 CPU（自动注入 `CUDA_VISIBLE_DEVICES=-1` 与 `MANGA_LAYOUT_FORCE_CPU=1`），运行中切换无需重启软件。
+- **拖动滚动条实时优先加载缩略图**：缩略图缓存升级为 4 线程 LIFO（后进先出）优先级队列，快速拖动滚动条时自动丢弃过期的离屏请求、优先解码当前屏幕可见页面，按住滚动条拖动或停住看图均可流畅即时显示。
 
 ## v1.0.4（2026-12-25）
 
