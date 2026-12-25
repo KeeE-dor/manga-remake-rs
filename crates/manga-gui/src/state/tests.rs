@@ -677,6 +677,7 @@
             editor_anomaly_scan_seq: 0,
             editor_worker_tx: None,
             editor_worker_cfg_key: None,
+            editor_prefetch_cache: std::collections::VecDeque::new(),
             zoom_percent: 100,
             last_results: Vec::new(),
             last_rename_report: None,

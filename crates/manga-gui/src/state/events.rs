@@ -89,6 +89,7 @@ impl AppState {
                     self.cached_similarity_matrix = Some(similarity_matrix);
                     let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                     self.reset_batch_history();
+                    self.editor_prefetch_cache.clear();
                     self.selected_candidate = None;
                     self.match_items = items;
                     self.match_stats = MatchStats::from_items(&self.match_items);
@@ -204,12 +205,30 @@ impl AppState {
                     self.run_state.elapsed_ms = data.elapsed_ms;
                     self.status_message =
                         format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
+                    let loaded_row = data.editor.as_ref().map(|ed| ed.row_idx);
                     if let Some(ed) = data.editor.as_ref() {
                         self.editor_issue_pixels
                             .insert(ed.row_idx, ed.issue_pixel_count);
                     }
                     self.preview = Some(data);
                     self.preview_open = true;
+                    if let Some(row_idx) = loaded_row {
+                        self.prefetch_adjacent_editor_page(row_idx);
+                    }
+                }
+                WorkerEvent::PreviewPrefetched { row_idx, data } => {
+                    let is_current = self
+                        .preview
+                        .as_ref()
+                        .and_then(|p| p.editor.as_ref())
+                        .is_some_and(|e| e.row_idx == row_idx);
+                    if row_idx < self.match_items.len() && !is_current {
+                        self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
+                        while self.editor_prefetch_cache.len() >= 2 {
+                            self.editor_prefetch_cache.pop_front();
+                        }
+                        self.editor_prefetch_cache.push_back((row_idx, data));
+                    }
                 }
                 WorkerEvent::EditorAnomaliesScanned { scan_seq, counts } => {
                     if scan_seq == self.editor_anomaly_scan_seq {
@@ -296,6 +315,7 @@ impl AppState {
         self.selected_candidate = None;
         self.reset_batch_history();
         self.editor_saved_rows.clear();
+        self.editor_prefetch_cache.clear();
         self.status_message = "目录已变更，请重新匹配".into();
     }
 
@@ -306,6 +326,7 @@ impl AppState {
         self.page_reports.clear();
         self.page_outcomes.clear();
         self.editor_issue_pixels.clear();
+        self.editor_prefetch_cache.clear();
         self.editor_anomaly_scanning = false;
         self.editor_anomaly_scan_seq = self.editor_anomaly_scan_seq.wrapping_add(1);
     }

@@ -23,6 +23,15 @@ pub struct ProjectMeta {
 }
 
 #[derive(Debug, Clone)]
+pub struct LoadedProjectLayers {
+    pub meta: ProjectMeta,
+    pub base: RgbImage,
+    pub top: RgbImage,
+    pub mask: GrayImage,
+    pub review_text: Option<GrayImage>,
+}
+
+#[derive(Debug, Clone)]
 pub struct LoadedProject {
     pub meta: ProjectMeta,
     pub base: RgbImage,
@@ -315,9 +324,9 @@ pub fn compute_project_issue_pixels(path: &Path) -> Result<usize, CoreError> {
         return Ok(0);
     }
 
-    let mask = decode_gray_png(&mask_bytes)?;
-    let review_text = decode_gray_png(&review_bytes)?;
-    let top = decode_rgb_png(&top_bytes)?;
+
+
+
 
     let raw_ref = PageRef {
         path: meta.raw_path.clone(),
@@ -327,22 +336,45 @@ pub fn compute_project_issue_pixels(path: &Path) -> Result<usize, CoreError> {
         relative_path: PathBuf::new(),
         content_fingerprint: None,
     };
-    let base = load_page_rgb(&raw_ref)?;
+    let ((base_res, top_res), (mask_res, review_res)) = rayon::join(
+        || rayon::join(|| load_page_rgb(&raw_ref), || decode_rgb_png(&top_bytes)),
+        || {
+            rayon::join(
+                || decode_gray_png(&mask_bytes),
+                || {
+                    if review_bytes.is_empty() {
+                        Ok(None)
+                    } else {
+                        decode_gray_png(&review_bytes).map(Some)
+                    }
+                },
+            )
+        },
+    );
+    let base = base_res?;
+    let top = top_res?;
+    let mask = mask_res?;
+    let review_text = review_res?;
     if base.dimensions() != (meta.width, meta.height)
         || top.dimensions() != (meta.width, meta.height)
         || mask.dimensions() != (meta.width, meta.height)
-        || review_text.dimensions() != (meta.width, meta.height)
+        || review_text
+            .as_ref()
+            .is_none_or(|rt| rt.dimensions() != (meta.width, meta.height))
     {
         return Err(CoreError::InvalidInput(
             "轻量化工程与底图尺寸不一致（原图可能已被替换）".to_string(),
         ));
     }
 
+    let Some(review_text) = review_text else {
+        return Ok(0);
+    };
     let issue_mask = crate::overlay_quality::audit_issue_mask(&base, &top, &mask, &review_text);
     Ok(issue_mask.as_raw().iter().filter(|&&v| v > 0).count())
 }
 
-pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError> {
+pub fn load_lightweight_project_layers(path: &Path) -> Result<LoadedProjectLayers, CoreError> {
     let bytes = fs::read(path)?;
     if bytes.len() < 4 || &bytes[..4] != MRP_MAGIC {
         return Err(CoreError::InvalidInput(format!(
@@ -357,13 +389,13 @@ pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError>
     let top_bytes = read_chunk(&mut cursor)?;
 
     let meta = decode_meta(&meta_bytes)?;
-    let mask = decode_gray_png(&mask_bytes)?;
-    let review_text = if review_bytes.is_empty() {
+
+    let _has_review: Option<usize> = if review_bytes.is_empty() {
         None
     } else {
-        Some(decode_gray_png(&review_bytes)?)
+        Some(review_bytes.len())
     };
-    let top = decode_rgb_png(&top_bytes)?;
+
 
     let raw_ref = PageRef {
         path: meta.raw_path.clone(),
@@ -373,7 +405,25 @@ pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError>
         relative_path: PathBuf::new(),
         content_fingerprint: None,
     };
-    let base = load_page_rgb(&raw_ref)?;
+    let ((base_res, top_res), (mask_res, review_res)) = rayon::join(
+        || rayon::join(|| load_page_rgb(&raw_ref), || decode_rgb_png(&top_bytes)),
+        || {
+            rayon::join(
+                || decode_gray_png(&mask_bytes),
+                || {
+                    if review_bytes.is_empty() {
+                        Ok(None)
+                    } else {
+                        decode_gray_png(&review_bytes).map(Some)
+                    }
+                },
+            )
+        },
+    );
+    let base = base_res?;
+    let top = top_res?;
+    let mask = mask_res?;
+    let review_text = review_res?;
     if base.dimensions() != (meta.width, meta.height)
         || top.dimensions() != (meta.width, meta.height)
         || mask.dimensions() != (meta.width, meta.height)
@@ -382,14 +432,28 @@ pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError>
             "轻量化工程与底图尺寸不一致（原图可能已被替换）".to_string(),
         ));
     }
-    let flattened = composite_direct_overlay(&base, &top, &mask);
 
-    Ok(LoadedProject {
+
+    Ok(LoadedProjectLayers {
         meta,
         base,
         top,
         mask,
         review_text,
+
+    })
+}
+
+pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError> {
+    let layers = load_lightweight_project_layers(path)?;
+    let flattened = composite_direct_overlay(&layers.base, &layers.top, &layers.mask);
+
+    Ok(LoadedProject {
+        meta: layers.meta,
+        base: layers.base,
+        top: layers.top,
+        mask: layers.mask,
+        review_text: layers.review_text,
         flattened,
     })
 }

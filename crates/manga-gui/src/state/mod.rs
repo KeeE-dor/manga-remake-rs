@@ -34,7 +34,7 @@ use manga_core::matcher::{
 use manga_core::ports::OutputPlan;
 use manga_core::ports::{Embedding, FeatureExtractor, RunContext};
 use manga_core::project::{
-    compute_project_issue_pixels, load_lightweight_project, output_png_path_for_page,
+    compute_project_issue_pixels, load_lightweight_project_layers, output_png_path_for_page,
     project_path_for_page,
     save_lightweight_project, ProjectMeta,
 };
@@ -141,6 +141,7 @@ struct EditorRenderRequest {
     no_mask: bool,
     raw_root: PathBuf,
     prefer_project: bool,
+    is_prefetch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +187,10 @@ pub enum WorkerEvent {
     },
     PreviewFinished {
         seq: u64,
+        data: PreviewData,
+    },
+    PreviewPrefetched {
+        row_idx: usize,
         data: PreviewData,
     },
     EditorAnomaliesScanned {
@@ -308,6 +313,7 @@ pub struct AppState {
     editor_anomaly_scan_seq: u64,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
     editor_worker_cfg_key: Option<String>,
+    pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
     pub zoom_percent: u32,
     pub last_results: Vec<PageResult>,
     pub last_rename_report: Option<RenameReport>,
@@ -392,6 +398,7 @@ impl AppState {
             editor_anomaly_scan_seq: 0,
             editor_worker_tx: None,
             editor_worker_cfg_key: None,
+            editor_prefetch_cache: std::collections::VecDeque::new(),
             zoom_percent: 100,
             last_results: Vec::new(),
             last_rename_report: None,

@@ -76,7 +76,7 @@ impl AppState {
                         let start = Instant::now();
                         let mrp_path = project_path_for_page(&req.raw_root, &req.raw_page);
                         if req.prefer_project && mrp_path.is_file() {
-                            if let Ok(loaded) = load_lightweight_project(&mrp_path) {
+                            if let Ok(loaded) = load_lightweight_project_layers(&mrp_path) {
                                 let (w, h) = loaded.base.dimensions();
                                 let raw_rgba = rgb_to_rgba(&loaded.base);
                                 let raw_image = image::RgbaImage::from_raw(w, h, raw_rgba)
@@ -94,23 +94,35 @@ impl AppState {
                                 );
                                 let out_image = session.out_image.clone();
                                 let mask_image = session.make_mask_render_image();
-                                let _ = worker_tx.send(WorkerEvent::PreviewFinished {
-                                    seq: req.seq,
-                                    data: PreviewData {
-                                        title: req.raw_page.display_name,
-                                        raw_image,
-                                        out_image,
-                                        mask_image,
-                                        width: w,
-                                        height: h,
-                                        warning: None,
-                                        elapsed_ms: start.elapsed().as_millis(),
-                                        page_reports: Vec::new(),
-                                        editor: Some(session),
-                                    },
-                                });
+                                let data = PreviewData {
+                                    title: req.raw_page.display_name,
+                                    raw_image,
+                                    out_image,
+                                    mask_image,
+                                    width: w,
+                                    height: h,
+                                    warning: None,
+                                    elapsed_ms: start.elapsed().as_millis(),
+                                    page_reports: Vec::new(),
+                                    editor: Some(session),
+                                };
+                                if req.is_prefetch {
+                                    let _ = worker_tx.send(WorkerEvent::PreviewPrefetched {
+                                        row_idx: req.row_idx,
+                                        data,
+                                    });
+                                } else {
+                                    let _ = worker_tx.send(WorkerEvent::PreviewFinished {
+                                        seq: req.seq,
+                                        data,
+                                    });
+                                }
                                 continue;
                             }
+                        }
+
+                        if req.is_prefetch {
+                            continue;
                         }
 
                         if cached_engine.is_none() {
@@ -206,8 +218,60 @@ impl AppState {
                 no_mask,
                 raw_root: self.config.match_to_dir.clone(),
                 prefer_project: true,
+                is_prefetch: false,
             });
         }
+    }
+
+    pub fn prefetch_adjacent_editor_page(&mut self, current_row: usize) {
+        let rows = self.editable_rows();
+        let Some(pos) = rows.iter().position(|&r| r == current_row) else {
+            return;
+        };
+        let Some(&next_row) = rows.get(pos + 1) else {
+            return;
+        };
+        if self.editor_prefetch_cache.iter().any(|(r, _)| *r == next_row) {
+            return;
+        }
+        let Some(item) = self.match_items.get(next_row).cloned() else {
+            return;
+        };
+        let Some(matched) = item.match_page.clone() else {
+            return;
+        };
+        let mrp_path = project_path_for_page(&self.config.match_to_dir, &item.raw_page);
+        if !mrp_path.is_file() {
+            return;
+        }
+        let Some(worker) = &self.editor_worker_tx else {
+            return;
+        };
+        let no_mask = self.blank_patch();
+        let cfg_v2 = ConfigV2::from_legacy(&self.config);
+        let page_plan = PagePlan {
+            raw: PageRecord::from_page_ref(&item.raw_page, "raw", item.raw_page.path.clone(), None),
+            matched: Some(PageRecord::from_page_ref(
+                &matched,
+                "cand",
+                matched.path.clone(),
+                None,
+            )),
+            decision: None,
+            no_mask,
+        };
+        let _ = worker.send(EditorRenderRequest {
+            seq: self.preview_seq,
+            row_idx: next_row,
+            raw_page: item.raw_page,
+            top_page: Some(matched),
+            page_plan,
+            cfg_v2,
+            no_mask,
+            raw_root: self.config.match_to_dir.clone(),
+            prefer_project: true,
+            is_prefetch: true,
+        });
     }
 
     pub fn editable_rows(&self) -> Vec<usize> {
@@ -289,14 +353,29 @@ impl AppState {
             .name("editor-anomaly-scan".into())
             .spawn(move || {
                 use rayon::prelude::*;
-                let counts: BTreeMap<usize, usize> = targets
-                    .into_par_iter()
-                    .filter_map(|(row_idx, mrp_path)| {
-                        compute_project_issue_pixels(&mrp_path)
-                            .ok()
-                            .map(|cnt| (row_idx, cnt))
-                    })
-                    .collect();
+                static ANOMALY_SCAN_POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> =
+                    std::sync::OnceLock::new();
+                let pool = ANOMALY_SCAN_POOL.get_or_init(|| {
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(2)
+                        .thread_name(|idx| format!("editor-anomaly-scan-{idx}"))
+                        .build()
+                        .ok()
+                });
+                let compute = || {
+                    targets
+                        .into_par_iter()
+                        .filter_map(|(row_idx, mrp_path)| {
+                            compute_project_issue_pixels(&mrp_path)
+                                .ok()
+                                .map(|cnt| (row_idx, cnt))
+                        })
+                        .collect()
+                };
+                let counts: BTreeMap<usize, usize> = match pool {
+                    Some(p) => p.install(compute),
+                    None => compute(),
+                };
                 let _ = tx.send(WorkerEvent::EditorAnomaliesScanned { scan_seq, counts });
             })
             .is_err()
@@ -447,6 +526,7 @@ impl AppState {
         editor.mark_saved();
         editor.from_project = true;
         editor.saved_output_path = Some(png_path.clone());
+        self.editor_prefetch_cache.retain(|(r, _)| *r != row_idx);
         self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
         self.editor_saved_rows.insert(row_idx);
         self.editor_last_saved_path = Some(png_path.clone());
@@ -474,6 +554,26 @@ impl AppState {
         }
         self.selected_row = Some(target_row);
         self.compare_raw_only = false;
+        if let Some(pos) = self
+            .editor_prefetch_cache
+            .iter()
+            .position(|(r, _)| *r == target_row)
+        {
+            if let Some((_, data)) = self.editor_prefetch_cache.remove(pos) {
+                let title = data.title.clone();
+                if let Some(ed) = data.editor.as_ref() {
+                    self.editor_issue_pixels
+                        .insert(ed.row_idx, ed.issue_pixel_count);
+                }
+                self.preview_seq = self.preview_seq.wrapping_add(1);
+                self.preview = Some(data);
+                self.preview_open = true;
+                self.error_message = None;
+                self.status_message = format!("已切换：{}（预读秒开）", title);
+                self.prefetch_adjacent_editor_page(target_row);
+                return;
+            }
+        }
         let force_no_mask = self.blank_patch();
         self.run_preview_job(target_row, force_no_mask);
     }
@@ -603,6 +703,7 @@ impl AppState {
         self.compare_raw_only = false;
         self.editor_worker_tx = None;
         self.editor_worker_cfg_key = None;
+        self.editor_prefetch_cache.clear();
         if self.active_tab == ActiveTab::Editor {
             self.active_tab = ActiveTab::Remake;
         }

@@ -106,17 +106,11 @@ impl EditorSession {
         let tile_cols = w.div_ceil(TILE_SIZE).max(1);
         let tile_rows = h.div_ceil(TILE_SIZE).max(1);
         let tile_count = (tile_cols as usize) * (tile_rows as usize);
-        let mut out_tiles = vec![None; tile_count];
+        let out_tiles = vec![None; tile_count];
         let out_tiles_dirty = vec![false; tile_count];
         let stroke_dirty_tiles = vec![false; tile_count];
         let mask_tiles = vec![None; tile_count];
         let mask_tiles_dirty = vec![true; tile_count];
-        for ty in 0..tile_rows {
-            for tx in 0..tile_cols {
-                let tidx = (ty * tile_cols + tx) as usize;
-                out_tiles[tidx] = build_tile_render_image(&out_rgba, w, h, tx, ty);
-            }
-        }
         let out_image =
             RgbaImage::from_raw(w, h, out_rgba.clone()).map(crate::thumbs::rgba_to_render_image);
 
@@ -689,13 +683,14 @@ mod tests {
         assert_eq!(TILE_SIZE, 128);
         assert_eq!(session.tile_cols, 1);
         assert_eq!(session.tile_rows, 1);
-        assert!(session.out_tiles[0].is_some());
+        assert!(session.out_tiles[0].is_none());
         assert!(!session.out_tiles_dirty[0]);
 
         let (changed, dropped_begin) =
             session.begin_stroke(BrushStrokeMode::RevealTop, 5.0, 10.0, 4, 1.0, true);
         assert!(changed);
-        assert_eq!(dropped_begin.len(), 1);
+        assert!(session.out_tiles[0].is_some());
+        assert!(dropped_begin.is_empty());
 
         let (changed_cont, dropped_cont) = session.continue_stroke(25.0, 10.0, 4, 1.0, true);
         assert!(changed_cont);

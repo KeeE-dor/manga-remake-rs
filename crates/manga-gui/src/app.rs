@@ -71,7 +71,7 @@ impl MangaRemakeApp {
 
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(50))
+                .timer(Duration::from_millis(16))
                 .await;
             let ok = this.update(cx, |this, cx| {
                 if this.poll_channels() {
