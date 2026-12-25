@@ -57,6 +57,7 @@ pub struct EditorSession {
     pub base: Arc<RgbImage>,
     pub top: Arc<RgbImage>,
     pub mask: GrayImage,
+    saved_mask: Vec<u8>,
     pub review_text: Option<GrayImage>,
     pub out_rgba: Vec<u8>,
     pub mask_rgba: Vec<u8>,
@@ -94,6 +95,7 @@ impl EditorSession {
     ) -> Self {
         let (w, h) = base.dimensions();
         let mask = mask.unwrap_or_else(|| GrayImage::from_pixel(w, h, Luma([0])));
+        let saved_mask = mask.as_raw().clone();
         let base = Arc::new(base);
         let top = Arc::new(top);
 
@@ -128,6 +130,7 @@ impl EditorSession {
             base,
             top,
             mask,
+            saved_mask,
             review_text,
             out_rgba,
             mask_rgba,
@@ -150,6 +153,11 @@ impl EditorSession {
             from_project,
             saved_output_path,
         }
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_mask = self.mask.as_raw().clone();
+        self.dirty = false;
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -325,6 +333,7 @@ impl EditorSession {
             if let Some(old_issue) = self.refresh_issue_overlay() {
                 dropped.push(old_issue);
             }
+            self.dirty = self.mask.as_raw() != &self.saved_mask;
         }
         dropped
     }
@@ -349,7 +358,7 @@ impl EditorSession {
             dropped.extend(self.refresh_full_images(sync_mask_overlay));
             self.active_brush = None;
             self.last_img_pos = None;
-            self.dirty = true;
+            self.dirty = self.mask.as_raw() != &self.saved_mask;
             if let Some(old_issue) = self.refresh_issue_overlay() {
                 dropped.push(old_issue);
             }
@@ -723,10 +732,67 @@ mod tests {
         let (undone1, dropped_u1) = session.undo(true);
         assert!(undone1);
         assert!(!dropped_u1.is_empty());
+        assert!(session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 255);
         let (undone2, _) = session.undo(true);
         assert!(undone2);
+        assert!(!session.dirty);
         assert_eq!(session.mask.get_pixel(15, 10)[0], 0);
         assert!(!session.undo(true).0);
+    }
+
+    #[test]
+    fn dirty_tracks_saved_baseline_across_strokes_and_undo() {
+        let base = RgbImage::from_pixel(40, 40, Rgb([10, 20, 30]));
+        let top = RgbImage::from_pixel(40, 40, Rgb([210, 220, 230]));
+        let mut session = EditorSession::new(
+            0,
+            dummy_ref("p1"),
+            Some(dummy_ref("t1")),
+            base,
+            top,
+            None,
+            None,
+            false,
+            None,
+        );
+        assert!(!session.dirty);
+
+        // Two strokes then undo both back to initial state -> dirty == false.
+        let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 8.0, 8.0, 4, 1.0, false);
+        let _ = session.end_stroke(false);
+        assert!(session.dirty);
+
+        let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 28.0, 28.0, 4, 1.0, false);
+        let _ = session.end_stroke(false);
+        assert!(session.dirty);
+
+        assert!(session.undo(false).0);
+        assert!(session.dirty);
+        assert!(session.undo(false).0);
+        assert!(!session.dirty);
+
+        // Stroke -> mark_saved -> dirty == false -> another stroke -> dirty == true -> undo -> dirty == false.
+        let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 10.0, 10.0, 4, 1.0, false);
+        let _ = session.end_stroke(false);
+        assert!(session.dirty);
+
+        session.mark_saved();
+        assert!(!session.dirty);
+
+        let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 30.0, 30.0, 4, 1.0, false);
+        let _ = session.end_stroke(false);
+        assert!(session.dirty);
+
+        assert!(session.undo(false).0);
+        assert!(!session.dirty);
+
+        // Painting back to the exact saved mask clears dirty on end_stroke.
+        let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 30.0, 30.0, 4, 1.0, false);
+        let _ = session.end_stroke(false);
+        assert!(session.dirty);
+        let _ = session.begin_stroke(BrushStrokeMode::RestoreBase, 30.0, 30.0, 4, 1.0, false);
+        let _ = session.end_stroke(false);
+        assert!(!session.dirty);
     }
 }

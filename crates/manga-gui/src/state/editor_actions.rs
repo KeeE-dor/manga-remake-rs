@@ -444,7 +444,7 @@ impl AppState {
         .map_err(|e| format!("保存轻量化工程 (.mrp) 失败: {e}"))?;
 
         let row_idx = editor.row_idx;
-        editor.dirty = false;
+        editor.mark_saved();
         editor.from_project = true;
         editor.saved_output_path = Some(png_path.clone());
         self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
@@ -459,7 +459,13 @@ impl AppState {
         if self.run_state.is_running {
             return;
         }
-        if auto_save && self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_some() {
+        if auto_save
+            && self
+                .preview
+                .as_ref()
+                .and_then(|p| p.editor.as_ref())
+                .is_some_and(|e| e.dirty)
+        {
             if let Err(err) = self.save_current_editor_page() {
                 self.error_message = Some(err.clone());
                 self.status_message = format!("自动保存失败：{err}");
@@ -488,11 +494,20 @@ impl AppState {
             if pos + 1 < rows.len() {
                 pos + 1
             } else {
-                // Already on the last page: still auto-save it cleanly.
-                if let Err(err) = self.save_current_editor_page() {
-                    self.error_message = Some(err);
-                } else {
-                    self.status_message = "已是最后一页，当前页已自动保存导出 PNG + 轻量工程".to_string();
+                // Already on the last page: auto-save only when enabled and dirty.
+                if self.editor_auto_save_on_switch
+                    && self
+                        .preview
+                        .as_ref()
+                        .and_then(|p| p.editor.as_ref())
+                        .is_some_and(|e| e.dirty)
+                {
+                    if let Err(err) = self.save_current_editor_page() {
+                        self.error_message = Some(err);
+                    } else {
+                        self.status_message =
+                            "已是最后一页，当前页已自动保存导出 PNG + 轻量工程".to_string();
+                    }
                 }
                 return;
             }
