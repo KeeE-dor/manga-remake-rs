@@ -1,7 +1,7 @@
 use crate::app::MangaRemakeApp;
 use crate::editor::{BrushStrokeMode, EditorViewMode, MAX_BRUSH_RADIUS, MIN_BRUSH_RADIUS};
 use crate::state::{AppState, PreviewData};
-use crate::ui::controls::{accent_btn, ctrl_btn, toggle_btn, toggle_btn_dyn};
+use crate::ui::controls::{accent_btn, ctrl_btn, toggle_btn};
 use crate::ui::theme::ThemePalette;
 use gpui::{
     canvas, div, prelude::*, px, rgb, AnyElement, Bounds, Entity, MouseButton, MouseDownEvent,
@@ -42,7 +42,6 @@ pub(super) fn render_editor_toolbar(
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let editor = preview.editor.as_ref();
-    let issue_pixels = editor.map(|e| e.issue_pixel_count).unwrap_or(0);
     let is_dirty = editor.is_some_and(|e| e.dirty);
 
     // Continuous brush size slider (4..=120 px)
@@ -448,13 +447,9 @@ pub(super) fn render_editor_toolbar(
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .child(toggle_btn_dyn(
+                        .child(toggle_btn(
                             pal,
-                            if issue_pixels > 0 {
-                                format!("异常 (R) · {issue_pixels}px")
-                            } else {
-                                "异常 (R)".to_string()
-                            },
+                            "异常",
                             state.show_issue_overlay,
                             move |_win, cx| {
                                 let _ = ent_issue.update(cx, |this, cx| {
@@ -465,7 +460,7 @@ pub(super) fn render_editor_toolbar(
                         ))
                         .child(toggle_btn(
                             pal,
-                            "蒙版 (\\)",
+                            "蒙版",
                             state.show_mask_overlay,
                             move |win, cx| {
                                 let _ = ent_mask.update(cx, |this, cx| {
@@ -478,7 +473,7 @@ pub(super) fn render_editor_toolbar(
                         ))
                         .child(toggle_btn(
                             pal,
-                            "原图 (V)",
+                            "原图",
                             state.compare_raw_only,
                             move |_win, cx| {
                                 let _ = ent_compare.update(cx, |this, cx| {
