@@ -300,12 +300,14 @@ pub(super) fn render_match_row(
                             });
                         },
                     ))
-                    .child(small_btn(pal, "解除配对", move |_win, cx| {
-                        ent_clear.update(cx, |this, cx| {
-                            this.state.clear_match_row(idx);
-                            cx.notify();
-                        });
-                    })),
+                    .when(paired, |el| {
+                        el.child(small_btn(pal, "解除配对", move |_win, cx| {
+                            ent_clear.update(cx, |this, cx| {
+                                this.state.clear_match_row(idx);
+                                cx.notify();
+                            });
+                        }))
+                    }),
             )
             .into_any_element(),
     )

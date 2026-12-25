@@ -69,10 +69,20 @@ fn render_candidates_panel(
 ) -> AnyElement {
     let _ = thumb_cache;
     if state.candidate_pages.is_empty() {
-        return div().child("暂无候选上层图").into_any_element();
+        return div()
+            .p(px(16.0))
+            .text_xs()
+            .text_color(rgb(pal.text_muted))
+            .child("暂无候选上层图")
+            .into_any_element();
     }
     let Some(row) = state.selected_row.filter(|&r| r < state.match_items.len()) else {
-        return div().child("请先在左侧选择底图").into_any_element();
+        return div()
+            .p(px(16.0))
+            .text_xs()
+            .text_color(rgb(pal.text_muted))
+            .child("请先在左侧选择底图")
+            .into_any_element();
     };
     let item = &state.match_items[row];
     let order = state.candidate_order(row);

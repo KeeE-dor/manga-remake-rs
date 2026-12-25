@@ -9,6 +9,7 @@ pub(super) fn render_header_row(
     pal: &ThemePalette,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
+    let has_items = !state.match_items.is_empty();
     let threshold = state.config.similar_threshold;
     let ent_th_dec = entity.clone();
     let ent_th_inc = entity.clone();
@@ -36,192 +37,174 @@ pub(super) fn render_header_row(
                         .text_color(rgb(pal.text_main))
                         .child("重嵌"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(rgb(pal.bg_panel))
-                        .border_1()
-                        .border_color(rgb(pal.border))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(pal.text_muted))
-                                .child("匹配阈值"),
-                        )
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .bg(rgb(pal.bg_hover))
-                                .text_xs()
-                                .text_color(rgb(pal.text_main))
-                                .child("-")
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    ent_th_dec.update(cx, |this, cx| {
-                                        this.state.config.similar_threshold =
-                                            (this.state.config.similar_threshold - 0.05)
-                                                .clamp(0.10, 0.99);
-                                        this.save_config();
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family("Consolas")
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal.text_main))
-                                .child(format!("{threshold:.2}")),
-                        )
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .bg(rgb(pal.bg_hover))
-                                .text_xs()
-                                .text_color(rgb(pal.text_main))
-                                .child("+")
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    ent_th_inc.update(cx, |this, cx| {
-                                        this.state.config.similar_threshold =
-                                            (this.state.config.similar_threshold + 0.05)
-                                                .clamp(0.10, 0.99);
-                                        this.save_config();
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                ),
+                .when(has_items, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(pal.bg_panel))
+                            .border_1()
+                            .border_color(rgb(pal.border))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_muted))
+                                    .child("匹配阈值"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(pal.bg_hover))
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_main))
+                                    .child("-")
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        ent_th_dec.update(cx, |this, cx| {
+                                            this.state.config.similar_threshold =
+                                                (this.state.config.similar_threshold - 0.05)
+                                                    .clamp(0.10, 0.99);
+                                            this.state.recompute_assignments_for_threshold();
+                                            this.save_config();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family("Consolas")
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(pal.text_main))
+                                    .child(format!("{threshold:.2}")),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(pal.bg_hover))
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_main))
+                                    .child("+")
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        ent_th_inc.update(cx, |this, cx| {
+                                            this.state.config.similar_threshold =
+                                                (this.state.config.similar_threshold + 0.05)
+                                                    .clamp(0.10, 0.99);
+                                            this.state.recompute_assignments_for_threshold();
+                                            this.save_config();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                }),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .when(
-                    !state.run_state.is_running && state.failed_page_count() > 0,
-                    |el| {
-                        let ent = entity.clone();
-                        let count = state.failed_page_count();
-                        el.child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(7.0))
-                                .rounded(px(8.0))
-                                .cursor_pointer()
-                                .bg(rgb(pal.heat_low_bg))
-                                .text_xs()
-                                .text_color(rgb(pal.heat_low_text))
-                                .child(format!("仅重试失败页 ({count})"))
-                                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                    ent.update(cx, |this, cx| {
-                                        this.state.retry_failed_pages(false);
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                    },
-                )
-                .child({
-                    let ent_match = entity.clone();
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
-                        .child("匹配")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            ent_match.update(cx, |this, cx| {
-                                this.state.run_match_job();
-                                cx.notify();
-                            });
-                        })
-                })
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
-                        .child("按名字匹配")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            ent_name.update(cx, |this, cx| {
-                                this.state.run_by_name_match_async();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
-                        .child("按页数匹配")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            ent_order.update(cx, |this, cx| {
-                                this.state.run_by_order_match_async();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.bg_hover))
-                        .text_xs()
-                        .text_color(rgb(pal.text_main))
-                        .child("重命名导出")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            ent_rename.update(cx, |this, cx| {
-                                this.state.run_rename_job();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    div()
-                        .px(px(14.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(rgb(pal.accent))
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal.accent_text))
-                        .child("批量重制")
-                        .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                            ent_batch.update(cx, |this, cx| {
-                                this.state.run_batch_job(false);
-                                cx.notify();
-                            });
-                        }),
-                ),
-        )
+        .when(has_items, |el| {
+            let ent_match = entity.clone();
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .bg(rgb(pal.bg_hover))
+                            .text_xs()
+                            .text_color(rgb(pal.text_main))
+                            .child("匹配")
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                ent_match.update(cx, |this, cx| {
+                                    this.state.run_match_job();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .bg(rgb(pal.bg_hover))
+                            .text_xs()
+                            .text_color(rgb(pal.text_main))
+                            .child("按名字匹配")
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                ent_name.update(cx, |this, cx| {
+                                    this.state.run_by_name_match_async();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .bg(rgb(pal.bg_hover))
+                            .text_xs()
+                            .text_color(rgb(pal.text_main))
+                            .child("按页数匹配")
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                ent_order.update(cx, |this, cx| {
+                                    this.state.run_by_order_match_async();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .bg(rgb(pal.bg_hover))
+                            .text_xs()
+                            .text_color(rgb(pal.text_main))
+                            .child("重命名导出")
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                ent_rename.update(cx, |this, cx| {
+                                    this.state.run_rename_job();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .bg(rgb(pal.accent))
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal.accent_text))
+                            .child("批量重制")
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                ent_batch.update(cx, |this, cx| {
+                                    this.state.run_batch_job(false);
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+        })
         .into_any_element()
 }
 

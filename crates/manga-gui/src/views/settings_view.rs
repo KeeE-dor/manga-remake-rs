@@ -36,7 +36,7 @@ pub fn render_settings_view(
         .rounded(px(2.0))
         .bg(rgb(pal.accent));
 
-    // Bilibili-inspired borderless flexible horizontal navigation bar with bouncy underline
+    // Borderless flexible horizontal navigation bar with sliding underline
     let nav_bar = div()
         .relative()
         .w_full()
@@ -559,7 +559,7 @@ fn render_export_rename_section(
         .into_any_element()
 }
 
-/// Arke-inspired grouped settings container: small section heading + single rounded card with dividers.
+/// Grouped settings container: small section heading + single rounded card with dividers.
 fn setting_group(pal: &ThemePalette, title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     div()
         .flex()

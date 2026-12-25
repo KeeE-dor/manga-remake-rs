@@ -92,6 +92,7 @@ pub fn render_match_list(
         .filter(|i| i.match_page.is_some())
         .count();
 
+    let has_items = !state.match_items.is_empty();
     let header_row = render_header_row(state, pal, entity.clone());
     let tools = render_tools_bar(state, pal, matched_count, total_count, entity.clone());
     let table_header = render_table_header(pal);
@@ -149,7 +150,11 @@ pub fn render_match_list(
     };
 
     let empty_card = render_empty_state(state, pal, list.is_some(), entity.clone());
-    let sort_dropdown = render_sort_dropdown(state, pal, entity);
+    let sort_dropdown = if has_items {
+        render_sort_dropdown(state, pal, entity)
+    } else {
+        None
+    };
 
     let table_card = div()
         .relative()
@@ -160,8 +165,7 @@ pub fn render_match_list(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(tools)
-        .child(table_header)
+        .when(has_items, |el| el.child(tools).child(table_header))
         .child(list.unwrap_or(empty_card))
         .when_some(sort_dropdown, |el, menu| el.child(menu));
 

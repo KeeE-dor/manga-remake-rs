@@ -20,7 +20,7 @@ fn main() {
         let window_opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("manga-remaker-ui".into()),
+                title: Some("漫画重嵌工具".into()),
                 appears_transparent: false,
                 traffic_light_position: None,
             }),

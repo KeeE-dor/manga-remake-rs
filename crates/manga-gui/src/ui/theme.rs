@@ -63,12 +63,12 @@ pub fn palette_for(mode: ThemeMode) -> ThemePalette {
             accent: 0x3b82f6,
             accent_text: 0xffffff,
             accent_text_fg: 0x2563eb,
-            heat_high_bg: 0x162922,
-            heat_high_text: 0x6ee7b7,
-            heat_mid_bg: 0x2b2316,
-            heat_mid_text: 0xfcd34d,
-            heat_low_bg: 0x2c1a1d,
-            heat_low_text: 0xfda4af,
+            heat_high_bg: 0xdcfce7,
+            heat_high_text: 0x15803d,
+            heat_mid_bg: 0xfef3c7,
+            heat_mid_text: 0xb45309,
+            heat_low_bg: 0xfee2e2,
+            heat_low_text: 0xb91c1c,
         },
     }
 }
