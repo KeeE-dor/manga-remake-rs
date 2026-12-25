@@ -513,6 +513,21 @@ impl AppState {
                                 .mask
                                 .clone()
                                 .unwrap_or_else(|| GrayImage::from_pixel(w, h, Luma([0])));
+                            let issue_pixel_count = if let Some(ref text) = layers.review_text {
+                                if text.dimensions() == (w, h) {
+                                    let issue_mask = manga_core::overlay_quality::audit_issue_mask(
+                                        &layers.base,
+                                        &layers.top,
+                                        &mask_for_mrp,
+                                        text,
+                                    );
+                                    Some(issue_mask.as_raw().iter().filter(|&&v| v > 0).count())
+                                } else {
+                                    Some(0)
+                                }
+                            } else {
+                                Some(0)
+                            };
                             let meta = ProjectMeta {
                                 version: 1,
                                 raw_path: page_plan.raw.path.clone(),
@@ -522,6 +537,7 @@ impl AppState {
                                 height: h,
                                 saved_png_path: Some(output_path.clone()),
                                 edited: false,
+                                issue_pixel_count,
                             };
                             if let Err(err) = save_lightweight_project(
                                 &mrp_path,

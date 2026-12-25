@@ -34,7 +34,8 @@ use manga_core::matcher::{
 use manga_core::ports::OutputPlan;
 use manga_core::ports::{Embedding, FeatureExtractor, RunContext};
 use manga_core::project::{
-    load_lightweight_project, output_png_path_for_page, project_path_for_page,
+    compute_project_issue_pixels, load_lightweight_project, output_png_path_for_page,
+    project_path_for_page,
     save_lightweight_project, ProjectMeta,
 };
 use manga_core::rename::{execute_rename_pages, RenameItem, RenameReport};
@@ -187,6 +188,10 @@ pub enum WorkerEvent {
         seq: u64,
         data: PreviewData,
     },
+    EditorAnomaliesScanned {
+        scan_seq: u64,
+        counts: BTreeMap<usize, usize>,
+    },
     RenameFinished(RenameReport),
     JobError {
         job_id: Option<u64>,
@@ -298,6 +303,9 @@ pub struct AppState {
     pub hovered_setting_id: Option<&'static str>,
     pub editor_saved_rows: HashSet<usize>,
     pub editor_last_saved_path: Option<PathBuf>,
+    pub editor_issue_pixels: BTreeMap<usize, usize>,
+    pub editor_anomaly_scanning: bool,
+    editor_anomaly_scan_seq: u64,
     editor_worker_tx: Option<Sender<EditorRenderRequest>>,
     editor_worker_cfg_key: Option<String>,
     pub zoom_percent: u32,
@@ -379,6 +387,9 @@ impl AppState {
             hovered_setting_id: None,
             editor_saved_rows: HashSet::new(),
             editor_last_saved_path: None,
+            editor_issue_pixels: BTreeMap::new(),
+            editor_anomaly_scanning: false,
+            editor_anomaly_scan_seq: 0,
             editor_worker_tx: None,
             editor_worker_cfg_key: None,
             zoom_percent: 100,

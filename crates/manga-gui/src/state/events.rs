@@ -18,6 +18,7 @@ impl AppState {
                             self.save_settings();
                             if self.active_tab == ActiveTab::Editor {
                                 self.ensure_editor_queue_from_folders();
+                                self.trigger_editor_anomaly_scan(false);
                                 if let Some(row) = self.editable_rows().first().copied() {
                                     self.selected_row = Some(row);
                                     self.run_preview_job(row, false);
@@ -203,8 +204,19 @@ impl AppState {
                     self.run_state.elapsed_ms = data.elapsed_ms;
                     self.status_message =
                         format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
+                    if let Some(ed) = data.editor.as_ref() {
+                        self.editor_issue_pixels
+                            .insert(ed.row_idx, ed.issue_pixel_count);
+                    }
                     self.preview = Some(data);
                     self.preview_open = true;
+                }
+                WorkerEvent::EditorAnomaliesScanned { scan_seq, counts } => {
+                    if scan_seq == self.editor_anomaly_scan_seq {
+                        self.editor_issue_pixels.extend(counts);
+                        self.editor_anomaly_scanning = false;
+                        changed = true;
+                    }
                 }
                 WorkerEvent::RenameFinished(report) => {
                     changed = true;
@@ -283,6 +295,7 @@ impl AppState {
         self.selected_row = None;
         self.selected_candidate = None;
         self.reset_batch_history();
+        self.editor_saved_rows.clear();
         self.status_message = "目录已变更，请重新匹配".into();
     }
 
@@ -292,6 +305,9 @@ impl AppState {
         self.last_results.clear();
         self.page_reports.clear();
         self.page_outcomes.clear();
+        self.editor_issue_pixels.clear();
+        self.editor_anomaly_scanning = false;
+        self.editor_anomaly_scan_seq = self.editor_anomaly_scan_seq.wrapping_add(1);
     }
 
     // A modal Shell dialog pumps Windows messages. Never run it inside a GPUI entity update.

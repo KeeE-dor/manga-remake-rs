@@ -221,10 +221,12 @@ impl AppState {
             .collect();
         if self.editor_sort_anomalies {
             rows.sort_by(|&a, &b| {
+                let issue_a = self.editor_row_issue_pixels(a);
+                let issue_b = self.editor_row_issue_pixels(b);
                 let rev_a = self.page_needs_review(a);
                 let rev_b = self.page_needs_review(b);
-                let ord = rev_b
-                    .cmp(&rev_a)
+                let ord = issue_b.cmp(&issue_a).then(rev_b
+                    .cmp(&rev_a))
                     .then_with(|| {
                         let mae_a = self.page_alignment_metrics(a).map(|m| m.mae_after);
                         let mae_b = self.page_alignment_metrics(b).map(|m| m.mae_after);
@@ -246,6 +248,61 @@ impl AppState {
             rows.reverse();
         }
         rows
+    }
+
+    pub fn editor_row_issue_pixels(&self, row_idx: usize) -> usize {
+        if let Some(editor) = self.preview.as_ref().and_then(|p| p.editor.as_ref()) {
+            if editor.row_idx == row_idx {
+                return editor.issue_pixel_count;
+            }
+        }
+        self.editor_issue_pixels.get(&row_idx).copied().unwrap_or(0)
+    }
+
+    pub fn trigger_editor_anomaly_scan(&mut self, force: bool) {
+        if self.editor_anomaly_scanning {
+            return;
+        }
+        let targets: Vec<(usize, PathBuf)> = self
+            .match_items
+            .iter()
+            .enumerate()
+            .filter_map(|(row_idx, item)| {
+                if self.excluded(item) || item.match_page.is_none() {
+                    return None;
+                }
+                if !force && self.editor_issue_pixels.contains_key(&row_idx) {
+                    return None;
+                }
+                let mrp_path = project_path_for_page(&self.config.match_to_dir, &item.raw_page);
+                mrp_path.is_file().then_some((row_idx, mrp_path))
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        self.editor_anomaly_scanning = true;
+        self.editor_anomaly_scan_seq = self.editor_anomaly_scan_seq.wrapping_add(1);
+        let scan_seq = self.editor_anomaly_scan_seq;
+        let tx = self.event_tx.clone();
+        if std::thread::Builder::new()
+            .name("editor-anomaly-scan".into())
+            .spawn(move || {
+                use rayon::prelude::*;
+                let counts: BTreeMap<usize, usize> = targets
+                    .into_par_iter()
+                    .filter_map(|(row_idx, mrp_path)| {
+                        compute_project_issue_pixels(&mrp_path)
+                            .ok()
+                            .map(|cnt| (row_idx, cnt))
+                    })
+                    .collect();
+                let _ = tx.send(WorkerEvent::EditorAnomaliesScanned { scan_seq, counts });
+            })
+            .is_err()
+        {
+            self.editor_anomaly_scanning = false;
+        }
     }
 
     pub fn editor_row_has_saved_project(&self, row_idx: usize) -> bool {
@@ -365,6 +422,7 @@ impl AppState {
             .map_err(|e| format!("保存成图失败: {e}"))?;
 
         let (w, h) = editor.dimensions();
+        let issue_pixel_count = editor.issue_pixel_count;
         let meta = ProjectMeta {
             version: 1,
             raw_path: editor.raw_page.path.clone(),
@@ -374,6 +432,7 @@ impl AppState {
             height: h,
             saved_png_path: Some(png_path.clone()),
             edited: true,
+            issue_pixel_count: Some(issue_pixel_count),
         };
         save_lightweight_project(
             &mrp_path,
@@ -388,6 +447,7 @@ impl AppState {
         editor.dirty = false;
         editor.from_project = true;
         editor.saved_output_path = Some(png_path.clone());
+        self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
         self.editor_saved_rows.insert(row_idx);
         self.editor_last_saved_path = Some(png_path.clone());
         self.error_message = None;
@@ -488,6 +548,7 @@ impl AppState {
             self.match_items = items;
             self.match_stats = MatchStats::from_items(&self.match_items);
             self.selected_row = self.editable_rows().first().copied();
+            self.trigger_editor_anomaly_scan(false);
         }
     }
 
@@ -505,6 +566,7 @@ impl AppState {
         self.editor_sort_menu_open = false;
         if tab == ActiveTab::Editor && !self.run_state.is_running {
             self.ensure_editor_queue_from_folders();
+            self.trigger_editor_anomaly_scan(false);
             let need_load = self.preview.as_ref().and_then(|p| p.editor.as_ref()).is_none();
             if need_load {
                 let rows = self.editable_rows();

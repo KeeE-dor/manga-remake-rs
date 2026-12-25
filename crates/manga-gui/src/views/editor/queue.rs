@@ -68,6 +68,9 @@ pub(super) fn render_editor_queue(
                             let _ = ent_opt.update(cx, |this, cx| {
                                 this.state.editor_sort_anomalies = anomalies;
                                 this.state.editor_sort_menu_open = false;
+                                if anomalies {
+                                    this.state.trigger_editor_anomaly_scan(false);
+                                }
                                 cx.notify();
                             });
                         })
@@ -101,7 +104,20 @@ pub(super) fn render_editor_queue(
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.text_main))
-                        .child(format!("页面 ({queue_total})")),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(format!("页面 ({queue_total})"))
+                        .when(state.editor_anomaly_scanning, |el| {
+                            el.child(
+                                div()
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(rgb(pal.text_subtle))
+                                    .child("扫描异常中…"),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -177,7 +193,9 @@ pub(super) fn render_editor_queue(
                 .into_any_element()
         } else {
             let drag_flag = queue_scrollbar_dragging.clone();
-            let list_id = format!("editor-page-queue-{sort_anomalies}-{sort_desc}");
+            let issue_len = state.editor_issue_pixels.len();
+            let scanning = state.editor_anomaly_scanning;
+            let list_id = format!("editor-page-queue-{sort_anomalies}-{sort_desc}-{issue_len}-{scanning}");
             let list_el = gpui::uniform_list(
                 SharedString::from(list_id),
                 queue_rows.len(),
@@ -202,6 +220,7 @@ pub(super) fn render_editor_queue(
                             let item = st.match_items.get(row_idx)?;
                             let is_current = active_row == Some(row_idx);
                             let is_saved = st.editor_row_has_saved_project(row_idx);
+                            let has_issue = st.editor_row_issue_pixels(row_idx) > 0;
                             let (badge, badge_bg, badge_fg) = if is_current && active_dirty {
                                 ("未保存", pal.heat_mid_bg, pal.heat_mid_text)
                             } else if is_current {
@@ -277,13 +296,32 @@ pub(super) fn render_editor_queue(
                                             )
                                             .child(
                                                 div()
-                                                    .px(px(6.0))
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.0))
                                                     .py(px(1.0))
                                                     .rounded(px(4.0))
                                                     .bg(rgb(badge_bg))
                                                     .text_xs()
                                                     .text_color(rgb(badge_fg))
-                                                    .child(badge),
+                                                    .child(badge)
+                                                    )
+                                                    .when(has_issue, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .px(px(6.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(rgb(pal.heat_low_bg))
+                                                                .text_xs()
+                                                                .text_color(rgb(pal.heat_low_text))
+                                                                .child("异常"),
+                                                        )
+                                                    }),
                                             ),
                                     ),
                             )
