@@ -232,7 +232,6 @@ pub(super) fn render_editor_toolbar(
     let ent_brush_inc = entity.clone();
     let ent_hard_dec = entity.clone();
     let ent_hard_inc = entity.clone();
-    let ent_issue = entity.clone();
     let ent_mask = entity.clone();
     let ent_compare = entity.clone();
     let ent_zoom_out = entity.clone();
@@ -447,19 +446,6 @@ pub(super) fn render_editor_toolbar(
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .child(toggle_btn(
-                            pal,
-                            "异常",
-                            state.show_issue_overlay,
-                            move |win, cx| {
-                                ent_issue.update(cx, |this, cx| {
-                                    if let Some(old) = this.state.editor_toggle_issue_overlay() {
-                                        let _ = win.drop_image(old);
-                                    }
-                                    cx.notify();
-                                });
-                            },
-                        ))
                         .child(toggle_btn(
                             pal,
                             "蒙版",

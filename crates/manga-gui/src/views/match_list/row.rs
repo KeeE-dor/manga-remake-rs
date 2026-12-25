@@ -5,7 +5,7 @@ use crate::views::sidebar::ThemePalette;
 use gpui::{
     div, img, prelude::*, px, rgb, rgba, AnyElement, Entity, MouseButton, SharedString,
 };
-use manga_core::domain::{AlignmentQualityGrade, PageOutcomeStatus};
+use manga_core::domain::PageOutcomeStatus;
 use manga_core::matcher::MatchSource;
 use std::sync::Arc;
 
@@ -71,45 +71,10 @@ pub(super) fn render_match_row(
                 "未匹配".into()
             }
         });
-    let _label = if excluded {
-        "已排除"
-    } else if row_failure.is_some() {
-        "处理失败"
-    } else if state.alignment_review(idx) {
-        "待复核"
-    } else if kept {
-        "已锁定"
-    } else if state.page_needs_review(idx) {
-        "待复核"
-    } else if paired {
-        "已匹配"
-    } else {
-        "未匹配"
-    };
-    let align_badge = state.page_alignment_metrics(idx).map(|m| {
-        let (text, bg, fg) = match m.quality_grade {
-            AlignmentQualityGrade::Good => (
-                format!("MAE {:.1}", m.mae_after),
-                pal.heat_high_bg,
-                pal.heat_high_text,
-            ),
-            AlignmentQualityGrade::Warning => (
-                format!("MAE {:.1} · 复核", m.mae_after),
-                pal.heat_mid_bg,
-                pal.heat_mid_text,
-            ),
-            AlignmentQualityGrade::Poor => (
-                format!("MAE {:.1} · 复核", m.mae_after),
-                pal.heat_low_bg,
-                pal.heat_low_text,
-            ),
-        };
-        (text, bg, fg)
-    });
     let reason_tags: Vec<String> = state
         .page_review_reasons(idx)
         .into_iter()
-        .filter(|r| matches!(r.as_str(), "空蒙版" | "对齐回退" | "蒙版差异过大"))
+        .filter(|r| matches!(r.as_str(), "空蒙版" | "蒙版差异过大"))
         .collect();
     let reason_badge = if reason_tags.is_empty() {
         None
@@ -227,20 +192,6 @@ pub(super) fn render_match_row(
                     .items_center()
                     .justify_center()
                     .gap(px(2.0))
-                    .when_some(align_badge, |el, (text, bg, fg)| {
-                        el.child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(5.0))
-                                .bg(rgb(bg))
-                                .text_xs()
-                                .font_family(crate::ui::theme::MONO_FONT)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(fg))
-                                .child(text),
-                        )
-                    })
                     .when_some(reason_badge, |el, text| {
                         el.child(
                             div()

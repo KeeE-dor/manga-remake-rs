@@ -171,11 +171,6 @@ pub(super) fn render_editor_canvas(
     } else {
         raw_ri.clone()
     };
-    let issue_ri = if state.show_issue_overlay && !state.compare_raw_only {
-        editor.and_then(|e| e.issue_image.clone())
-    } else {
-        None
-    };
 
     let img_w = preview.width;
     let img_h = preview.height;
@@ -230,10 +225,6 @@ pub(super) fn render_editor_canvas(
                 }
             }
         } else if let Some(ri) = preview.out_image.clone() {
-            stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
-        }
-
-        if let Some(ri) = issue_ri.clone() {
             stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
         }
 

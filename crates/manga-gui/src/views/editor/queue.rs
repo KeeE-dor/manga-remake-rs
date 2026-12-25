@@ -21,64 +21,8 @@ pub(super) fn render_editor_queue(
     let queue_total = queue_rows.len();
     let colors_q = pal.clone();
     let ent_q = entity.clone();
-    let sort_anomalies = state.editor_sort_anomalies;
     let sort_desc = state.editor_sort_desc;
-    let sort_menu_open = state.editor_sort_menu_open;
-    let sort_label = if sort_anomalies { "异常优先" } else { "按页数" };
-    let ent_sort_toggle = entity.clone();
     let ent_sort_dir = entity.clone();
-
-    let sort_dropdown = if sort_menu_open {
-        let sort_options = [("按页数", false), ("异常优先", true)];
-        Some(
-            div()
-                .absolute()
-                .top(px(68.0))
-                .left(px(10.0))
-                .w(px(116.0))
-                .py(px(4.0))
-                .rounded(px(8.0))
-                .bg(rgb(pal.bg_card))
-                .border_1()
-                .border_color(rgb(pal.border))
-                .shadow_md()
-                .occlude()
-                .flex()
-                .flex_col()
-                .children(sort_options.into_iter().map(|(label, anomalies)| {
-                    let is_active = sort_anomalies == anomalies;
-                    let ent_opt = entity.clone();
-                    div()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .cursor_pointer()
-                        .bg(rgb(if is_active {
-                            pal.accent
-                        } else {
-                            pal.bg_card
-                        }))
-                        .text_xs()
-                        .text_color(rgb(if is_active {
-                            pal.accent_text
-                        } else {
-                            pal.text_main
-                        }))
-                        .child(label)
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            ent_opt.update(cx, |this, cx| {
-                                this.state.editor_sort_anomalies = anomalies;
-                                this.state.editor_sort_menu_open = false;
-                                if anomalies {
-                                    this.state.trigger_editor_anomaly_scan(false);
-                                }
-                                cx.notify();
-                            });
-                        })
-                })),
-        )
-    } else {
-        None
-    };
 
     div()
         .relative()
@@ -97,87 +41,35 @@ pub(super) fn render_editor_queue(
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .flex()
-                .flex_col()
+                .flex_row()
+                .items_center()
+                .justify_between()
                 .gap(px(6.0))
                 .child(
                     div()
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.text_main))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .child(format!("页面 ({queue_total})"))
-                        .when(state.editor_anomaly_scanning, |el| {
-                            el.child(
-                                div()
-                                    .font_weight(gpui::FontWeight::NORMAL)
-                                    .text_color(rgb(pal.text_subtle))
-                                    .child("扫描异常中…"),
-                            )
-                        }),
+                        .child(format!("页面 ({queue_total})")),
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .w(px(116.0))
-                                .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(rgb(pal.bg_panel))
-                                .border_1()
-                                .border_color(rgb(if sort_menu_open {
-                                    pal.accent
-                                } else {
-                                    pal.border
-                                }))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .text_xs()
-                                .text_color(rgb(pal.text_main))
-                                .child(sort_label)
-                                .child(
-                                    div()
-                                        .text_color(rgb(pal.text_subtle))
-                                        .child(if sort_menu_open { "▴" } else { "▾" }),
-                                )
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    ent_sort_toggle.update(cx, |this, cx| {
-                                        this.state.editor_sort_menu_open =
-                                            !this.state.editor_sort_menu_open;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .child(
-                            div()
-                                .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(rgb(pal.bg_panel))
-                                .border_1()
-                                .border_color(rgb(pal.border))
-                                .text_xs()
-                                .text_color(rgb(pal.text_main))
-                                .child(if sort_desc { "倒序 ↓" } else { "正序 ↑" })
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    ent_sort_dir.update(cx, |this, cx| {
-                                        this.state.editor_sort_desc = !this.state.editor_sort_desc;
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
+                        .cursor_pointer()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(pal.bg_panel))
+                        .border_1()
+                        .border_color(rgb(pal.border))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child(if sort_desc { "倒序 ↓" } else { "正序 ↑" })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            ent_sort_dir.update(cx, |this, cx| {
+                                this.state.editor_sort_desc = !this.state.editor_sort_desc;
+                                cx.notify();
+                            });
+                        }),
                 ),
         )
         .child(if queue_rows.is_empty() {
@@ -196,7 +88,7 @@ pub(super) fn render_editor_queue(
                 })
                 .into_any_element()
         } else {
-            let list_id = format!("editor-page-queue-{sort_anomalies}-{sort_desc}");
+            let list_id = format!("editor-page-queue-{sort_desc}");
             let list_el = gpui::uniform_list(
                 SharedString::from(list_id),
                 queue_rows.len(),
@@ -222,7 +114,6 @@ pub(super) fn render_editor_queue(
                             let item = st.match_items.get(row_idx)?;
                             let is_current = active_row == Some(row_idx);
                             let is_saved = st.editor_row_has_saved_project(row_idx);
-                            let has_issue = st.editor_row_issue_pixels(row_idx) > 0;
                             let (badge, badge_bg, badge_fg) = if loaded_dirty_row == Some(row_idx) {
                                 ("未保存", pal.heat_mid_bg, pal.heat_mid_text)
                             } else if is_current {
@@ -301,25 +192,13 @@ pub(super) fn render_editor_queue(
                                                     .child(
                                                         div()
                                                             .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(rgb(badge_bg))
-                                                    .text_xs()
-                                                    .text_color(rgb(badge_fg))
-                                                    .child(badge)
-                                                    )
-                                                    .when(has_issue, |el| {
-                                                        el.child(
-                                                            div()
-                                                                .px(px(6.0))
-                                                                .py(px(1.0))
-                                                                .rounded(px(4.0))
-                                                                .bg(rgb(pal.heat_low_bg))
-                                                                .text_xs()
-                                                                .text_color(rgb(pal.heat_low_text))
-                                                                .child("异常"),
-                                                        )
-                                                    }),
+                                                            .py(px(1.0))
+                                                            .rounded(px(4.0))
+                                                            .bg(rgb(badge_bg))
+                                                            .text_xs()
+                                                            .text_color(rgb(badge_fg))
+                                                            .child(badge),
+                                                    ),
                                             ),
                                     ),
                             )
@@ -347,6 +226,5 @@ pub(super) fn render_editor_queue(
                 .child(sb)
                 .into_any_element()
         })
-        .when_some(sort_dropdown, |el, menu| el.child(gpui::deferred(menu).with_priority(1)))
         .into_any_element()
 }
