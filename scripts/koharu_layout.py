@@ -255,21 +255,41 @@ def _protect_external_lineart(cover, active_plain_rooms, base_gray, top_gray):
     return np.zeros_like(shared)
 
 
-def _merge_overlapping_prior(cover, active_rooms_mask, prior):
-    # Complement RF-DETR with upstream CTD+UNet `prior` only where a prior
-    # component overlaps an already-confirmed non-bubble text region in `cover`.
-    non_bubble = cover & ~active_rooms_mask
-    prior_bin = (prior >= 128) & ~active_rooms_mask
-    if not non_bubble.any() or not prior_bin.any():
-        return cover
-    n_lbl, labels = cv2.connectedComponents(prior_bin.astype(np.uint8), connectivity=8)
-    hit = np.unique(labels[prior_bin & non_bubble])
-    hit = hit[hit > 0]
-    if hit.size == 0:
-        return cover
-    keep = np.zeros(n_lbl, dtype=bool)
-    keep[hit] = True
-    return cover | keep[labels]
+def _merge_changed_prior(cover, text, active_rooms_mask, rim, prior, base_gray, top_gray, r):
+    # True dual-model complement: recover non-bubble text regions detected by upstream
+    # CTD (`prior`) even when RF-DETR completely missed them (e.g. handwritten boxes,
+    # phone screens), using the exact same ink-change verification as RF-DETR glyphs
+    # so unchanged SFX / background art are never touched.
+    prior_bin = (prior >= 128) & ~active_rooms_mask & ~rim
+    if not prior_bin.any():
+        return cover, text
+    diff = cv2.absdiff(base_gray, top_gray)
+    kernel = np.ones((3, 3), np.uint8)
+    ink = ((base_gray < 110) & (cv2.erode(top_gray, kernel) > 150)) | (
+        (top_gray < 110) & (cv2.erode(base_gray, kernel) > 150)
+    )
+    strong = ink & (diff > 95)
+    n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(prior_bin.astype(np.uint8), connectivity=8)
+    recovered = np.zeros_like(cover)
+    for i in range(1, n_lbl):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < 24:
+            continue
+        x, y, rw, rh = (
+            int(stats[i, cv2.CC_STAT_LEFT]),
+            int(stats[i, cv2.CC_STAT_TOP]),
+            int(stats[i, cv2.CC_STAT_WIDTH]),
+            int(stats[i, cv2.CC_STAT_HEIGHT]),
+        )
+        sub_comp = labels[y:y + rh, x:x + rw] == i
+        sub_strong = strong[y:y + rh, x:x + rw]
+        if np.count_nonzero(sub_strong & sub_comp) >= max(3, area * 0.012):
+            recovered[y:y + rh, x:x + rw] |= sub_comp
+    if recovered.any():
+        pad = grow(recovered, r + 1) & ~active_rooms_mask & ~rim
+        cover = cover | pad
+        text = text | pad
+    return cover, text
 
 
 def compose(base, top, raw, translated, prior):
@@ -284,7 +304,9 @@ def compose(base, top, raw, translated, prior):
     cover, text, active_plain_rooms, active_rooms_mask = _collect_changed_regions(
         raw, translated, rooms, base_gray, top_gray, r
     )
-    cover = _merge_overlapping_prior(cover, active_rooms_mask, prior)
+    cover, text = _merge_changed_prior(
+        cover, text, active_rooms_mask, rim, prior, base_gray, top_gray, r
+    )
     protected_shared = _protect_external_lineart(
         cover, active_plain_rooms, base_gray, top_gray
     )
