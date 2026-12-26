@@ -299,5 +299,107 @@ class KeepBothOnCudaPolicyTests(unittest.TestCase):
         self.assertEqual(_run_one_page('mps', '1'), ['cpu'])
 
 
+@unittest.skipUnless(hasattr(kl.cv2, 'findContours'), 'requires real OpenCV')
+class ComposeGeometryTests(unittest.TestCase):
+    def _make_bordered_bubble_pair(self, h=200, w=200):
+        base = np.full((h, w, 3), 240, dtype=np.uint8)
+        top = np.full((h, w, 3), 240, dtype=np.uint8)
+        # Draw a solid dark oval bubble outline shared by both base and top.
+        for img in (base, top):
+            kl.cv2.ellipse(img, (100, 100), (50, 75), 0, 0, 360, (255, 255, 255), -1)
+            kl.cv2.ellipse(img, (100, 100), (50, 75), 0, 0, 360, (20, 20, 20), 4)
+        bmask = np.zeros((h, w), dtype=np.uint8)
+        kl.cv2.ellipse(bmask, (100, 100), (50, 75), 0, 0, 360, 1, -1)
+        return base, top, bmask > 0
+
+    def test_bubble_hole_fill_merge_and_nested_filter(self):
+        h, w = 200, 200
+        b1 = np.zeros((h, w), dtype=bool)
+        b1[30:170, 50:150] = True
+        b1[85:115, 90:110] = False  # internal hole (e.g. hollow heart / wavy line)
+        b2 = np.zeros((h, w), dtype=bool)
+        b2[26:168, 52:152] = True  # slightly shifted top bubble of same balloon
+        tiny_heart = np.zeros((h, w), dtype=bool)
+        tiny_heart[130:150, 90:110] = True  # nested tiny false bubble (<1/6 area)
+
+        merged = kl._solidify_and_merge_bubbles([b1, tiny_heart], [b2])
+        self.assertEqual(len(merged), 1)
+        self.assertTrue(merged[0][0][100, 100])  # hole filled
+
+    def test_plain_paper_room_accepts_dense_bold_text_and_rejects_screentone(self):
+        h, w = 160, 120
+        core = np.zeros((h, w), dtype=bool)
+        core[20:140, 20:100] = True
+        bbox = kl._mask_bbox(core)
+        # White bubble with dense bold black strokes + anti-aliased gray halo (undetected glyphs)
+        base_g = np.full((h, w), 255, dtype=np.uint8)
+        top_g = np.full((h, w), 255, dtype=np.uint8)
+        for y in range(30, 130, 18):
+            kl.cv2.line(top_g, (28, y), (92, y), 20, 6, kl.cv2.LINE_AA)
+            kl.cv2.line(base_g, (32, y + 4), (88, y + 4), 20, 4, kl.cv2.LINE_AA)
+        self.assertTrue(kl._is_plain_paper_room(core, bbox, top_g, base_g))
+
+        # Screentone gray bubble must be rejected
+        tone_g = np.full((h, w), 180, dtype=np.uint8)
+        tone_g[::2, ::2] = 225
+        self.assertFalse(kl._is_plain_paper_room(core, bbox, tone_g, tone_g))
+
+    def test_plain_bubble_expands_to_inner_border_without_eating_outline(self):
+        base, top, bmask = self._make_bordered_bubble_pair()
+        # Center JP text replaced by CN text, PLUS a JP stroke right next to inner top-left border
+        kl.cv2.rectangle(base, (88, 70), (112, 115), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (86, 80), (114, 125), (15, 15, 15), -1)
+        kl.cv2.rectangle(base, (58, 92), (64, 108), (15, 15, 15), -1)  # rim-adjacent JP leftover
+
+        glyph = np.zeros((200, 200), dtype=bool)
+        glyph[70:115, 88:112] = True
+        raw = [[], [glyph], [bmask], []]
+        translated = [[], [], [bmask], []]
+        prior = np.zeros((200, 200), dtype=np.uint8)
+
+        mask, _text = kl.compose(base, top, raw, translated, prior)
+        # Rim-adjacent JP leftover must be covered
+        self.assertTrue((mask[92:108, 58:64] == 255).all())
+        # Shared outer bubble border on left/right must remain protected (0)
+        self.assertEqual(int(mask[100, 50]), 0)
+        self.assertEqual(int(mask[100, 150]), 0)
+
+    def test_ctd_prior_activates_bubble_missed_by_rfdetr(self):
+        base, top, bmask = self._make_bordered_bubble_pair()
+        # Top half changed text detected ONLY by CTD prior; bottom half has leftover JP stroke
+        kl.cv2.rectangle(base, (88, 55), (112, 85), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (90, 58), (110, 82), (255, 255, 255), -1)
+        kl.cv2.rectangle(base, (92, 140), (108, 158), (15, 15, 15), -1)
+
+        raw = [[], [], [bmask], []]  # RF-DETR missed all glyphs
+        translated = [[], [], [bmask], []]
+        prior = np.zeros((200, 200), dtype=np.uint8)
+        prior[52:88, 85:115] = 255  # CTD caught only top half
+
+        mask, _text = kl.compose(base, top, raw, translated, prior)
+        # Entire bubble should activate via CTD linkage and cover bottom JP stroke too
+        self.assertTrue((mask[140:158, 92:108] == 255).all())
+
+    def test_protruding_stroke_traced_without_tracing_shifted_border(self):
+        base, top, bmask = self._make_bordered_bubble_pair()
+        # Bold JP horizontal bar protruding past left border into light background, erased in top
+        kl.cv2.rectangle(base, (34, 96), (95, 104), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (34, 96), (48, 104), (240, 240, 240), -1)
+        kl.cv2.rectangle(top, (54, 96), (95, 104), (255, 255, 255), -1)
+        # RF-DETR glyph slightly tighter than actual ink tip (stops at x=37 instead of 34)
+        glyph = np.zeros((200, 200), dtype=bool)
+        glyph[97:103, 37:95] = True
+
+        raw = [[], [glyph], [bmask], []]
+        translated = [[], [], [bmask], []]
+        prior = np.zeros((200, 200), dtype=np.uint8)
+
+        mask, _text = kl.compose(base, top, raw, translated, prior)
+        # Protruding tip at x=34..37 must be traced and covered (no hollow < shell)
+        self.assertTrue((mask[97:103, 34:46] == 255).all())
+        # Unchanged background far from stroke stays untouched
+        self.assertEqual(int(mask[60, 35]), 0)
+
+
 if __name__ == '__main__':
     unittest.main()

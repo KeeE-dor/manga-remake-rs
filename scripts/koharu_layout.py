@@ -210,133 +210,265 @@ class Detector:
             groups[k].append(mask)
         return groups
 
-def grow(m,n):
-    k=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*n+1,2*n+1))
-    return cv2.dilate(m.astype(np.uint8),k)>0
+def grow(m, n):
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * n + 1, 2 * n + 1))
+    return cv2.dilate(m.astype(np.uint8), k) > 0
+
+
+def _mask_bbox(mask):
+    ys, xs = np.where(mask)
+    if ys.size == 0:
+        return None
+    return int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+
+
+def _bbox_slices(bbox, pad, h, w):
+    if bbox is None:
+        return None
+    y0, y1, x0, x1 = bbox
+    return slice(max(0, y0 - pad), min(h, y1 + pad)), slice(max(0, x0 - pad), min(w, x1 + pad))
+
+
+def _bbox_overlap_count(m1, b1, m2, b2):
+    if b1 is None or b2 is None:
+        return 0
+    y0 = max(b1[0], b2[0])
+    y1 = min(b1[1], b2[1])
+    x0 = max(b1[2], b2[2])
+    x1 = min(b1[3], b2[3])
+    if y0 >= y1 or x0 >= x1:
+        return 0
+    return int(np.count_nonzero(m1[y0:y1, x0:x1] & m2[y0:y1, x0:x1]))
+
+
+def _fill_holes(mask):
+    h, w = mask.shape[:2]
+    sl = _bbox_slices(_mask_bbox(mask), 1, h, w)
+    if sl is None:
+        return mask.copy()
+    sub = mask[sl].astype(np.uint8)
+    contours, _ = cv2.findContours(sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return mask.copy()
+    solid = np.zeros_like(sub)
+    cv2.drawContours(solid, contours, -1, 1, thickness=cv2.FILLED)
+    out = mask.copy()
+    out[sl] = solid > 0
+    return out
+
+
+def _solidify_and_merge_bubbles(raw_bubbles, top_bubbles):
+    items = []
+    for raw_b in raw_bubbles + top_bubbles:
+        if not raw_b.any():
+            continue
+        b = _fill_holes(raw_b)
+        items.append([b, _mask_bbox(b), int(np.count_nonzero(b))])
+    if not items:
+        return []
+    merged = []
+    for b, bb, ba in items:
+        matched = False
+        for entry in merged:
+            inter = _bbox_overlap_count(b, bb, entry[0], entry[1])
+            if inter == 0:
+                continue
+            union = ba + entry[2] - inter
+            if inter >= 0.55 * union:
+                comb = _fill_holes(entry[0] | b)
+                entry[0], entry[1], entry[2] = comb, _mask_bbox(comb), int(np.count_nonzero(comb))
+                matched = True
+                break
+        if not matched:
+            merged.append([b, bb, ba])
+    # Drop tiny false bubbles (e.g. hollow heart symbols) nested inside a much larger bubble.
+    kept = []
+    for i, (b, bb, ba) in enumerate(merged):
+        nested = any(
+            i != j and merged[j][2] > ba * 6 and _bbox_overlap_count(b, bb, merged[j][0], merged[j][1]) >= ba * 0.90
+            for j in range(len(merged))
+        )
+        if not nested:
+            kept.append((b, bb))
+    return kept
+
+
+def _split_touching_bubble(bubble, bbox, sub_cores):
+    if len(sub_cores) == 1:
+        return [(bubble, bbox)]
+    h, w = bubble.shape[:2]
+    sl = _bbox_slices(bbox, 1, h, w)
+    if sl is None:
+        return [(bubble, bbox)] * len(sub_cores)
+    sub_b = bubble[sl]
+    dists = np.stack([
+        cv2.distanceTransform((~c[sl]).astype(np.uint8), cv2.DIST_L2, 3) for c in sub_cores
+    ], axis=0)
+    nearest = np.argmin(dists, axis=0)
+    parents = []
+    for idx in range(len(sub_cores)):
+        p = np.zeros((h, w), dtype=bool)
+        p[sl] = sub_b & (nearest == idx)
+        parents.append((p, _mask_bbox(p)))
+    return parents
+
 
 def _extract_bubble_rooms(bubbles, r):
-    # Ignore the narrow rim shared by both pages. Split touching balloons
-    # at narrow necks before selecting the chamber containing each glyph.
     if not bubbles:
-        return None, []
-    rim = np.zeros_like(bubbles[0], dtype=bool)
+        return [], []
     rooms = []
-    for room in bubbles:
-        core = ~grow(~room, r)
-        rim |= room & ~core
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(core.astype(np.uint8))
-        for j in range(1, len(stats)):
-            if stats[j, 4] >= r * r * 8:
-                rooms.append(labels == j)
-    return rim, rooms
+    room_parents = []
+    r_small = max(1, r // 2)
+    for bubble, bbox in bubbles:
+        h, w = bubble.shape[:2]
+        sl = _bbox_slices(bbox, r + 1, h, w)
+        if sl is None:
+            continue
+        sub_cores = []
+        for rad, min_area in ((r, r * r * 8), (r_small, max(24, r_small * r_small * 6))):
+            core_s = ~grow(~bubble[sl], rad)
+            _, labels, stats, _ = cv2.connectedComponentsWithStats(core_s.astype(np.uint8))
+            sub_cores = []
+            for j in range(1, len(stats)):
+                if stats[j, 4] >= min_area:
+                    full_c = np.zeros((h, w), dtype=bool)
+                    full_c[sl] = labels == j
+                    sub_cores.append(full_c)
+            if sub_cores:
+                break
+        if not sub_cores:
+            continue
+        parents = _split_touching_bubble(bubble, bbox, sub_cores)
+        rooms.extend(sub_cores)
+        room_parents.extend(parents)
+    return rooms, room_parents
 
 
-def _is_plain_paper_room(room, top_gray, base_gray, glyph_union):
-    bg = room & ~glyph_union
-    if np.count_nonzero(bg) < 32:
-        bg = room
-    vals = top_gray[bg]
-    if vals.size < 16:
-        return False
-    med = float(np.median(vals))
-    if med < 210.0:
-        return False
-    plain_ratio = float(np.mean(np.abs(vals.astype(np.float32) - med) <= 16.0))
-    if plain_ratio < 0.90:
-        return False
-    diff = cv2.absdiff(base_gray, top_gray)
-    shared_dark = room & (base_gray < 110) & (top_gray < 110) & (diff < 28)
-    return np.count_nonzero(shared_dark & ~glyph_union) < max(24, int(np.count_nonzero(room) * 0.02))
-
-
-def _collect_changed_regions(raw, translated, rooms, base_gray, top_gray, r):
+def _is_plain_paper_room(core, parent_bbox, top_gray, base_gray):
     h, w = base_gray.shape[:2]
-    a, b = base_gray, top_gray
-    diff = cv2.absdiff(a, b)
-    kernel = np.ones((3, 3), np.uint8)
-    # Demand an unmatched stroke, tolerating a one-pixel geometric offset.
-    ink = ((a < 110) & (cv2.erode(b, kernel) > 150)) | ((b < 110) & (cv2.erode(a, kernel) > 150))
-    strong = ink & (diff > 95)
-    edge = cv2.morphologyEx(a, cv2.MORPH_GRADIENT, kernel)
-    edge_hi = (edge > 55) & (diff > 35)
-    text = np.zeros((h, w), bool)
-    cover = np.zeros((h, w), bool)
-    active_plain_rooms = np.zeros((h, w), bool)
-    active_rooms_mask = np.zeros((h, w), bool)
-    changed_glyph_union = np.zeros((h, w), bool)
-    active_room_indices = set()
-    for group in (raw, translated):
-        for kind in (TEXT, EFFECT):
-            for glyph in group[kind]:
-                n = glyph.sum()
-                owner_idx = max(
-                    range(len(rooms)),
-                    key=lambda idx: np.count_nonzero(glyph & rooms[idx]),
-                    default=None,
-                )
-                owner = rooms[owner_idx] if owner_idx is not None else None
-                inside = owner is not None and np.count_nonzero(glyph & owner) >= 0.5 * n
-                nearby = grow(glyph, r)
-                # Preserve unchanged effects and accept short dialogue labelled as SFX.
-                if np.count_nonzero(strong & nearby) < max(3, n * (0.012 if inside or kind == TEXT else 0.06)):
-                    continue
-                text |= nearby
-                changed_glyph_union |= nearby
-                # A stroke's contrasting outline may be wider than the ink.
-                outline = edge_hi & nearby
-                if inside:
-                    active_room_indices.add(owner_idx)
-                    patch = grow(glyph | outline, r + 1) & (owner | glyph)
-                    cover |= patch
-                else:
-                    cover |= grow(glyph | outline, r + 1)
-    for idx in active_room_indices:
-        room = rooms[idx]
-        active_rooms_mask |= room
-        text |= room
-        if _is_plain_paper_room(room, top_gray, base_gray, changed_glyph_union):
-            cover |= room
-            active_plain_rooms |= room
-        else:
-            room_changed = room & ((diff > 18) | ((a < 225) & (b > 200)) | ((b < 225) & (a > 200)))
-            cover |= grow(room_changed, max(2, r // 2 + 1)) & room
-    if cover.any():
-        close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-        cover = cv2.morphologyEx(cover.astype(np.uint8), cv2.MORPH_CLOSE, close_k) > 0
-    return cover, text, active_plain_rooms, active_rooms_mask
+    sl = _bbox_slices(parent_bbox, 2, h, w)
+    if sl is None:
+        return False
+    c_s = core[sl]
+    tg_s, bg_s = top_gray[sl], base_gray[sl]
+    vals = tg_s[c_s]
+    if vals.size < 16 or float(np.mean(vals >= 210)) < 0.42:
+        return False
+    # Strip dark ink plus its 2px anti-aliased gray halo before checking paper uniformity,
+    # so dense bold text/hearts in small white bubbles are never misclassified as screentone.
+    ink_halo = grow(tg_s < 150, 2)
+    paper = tg_s[c_s & (~ink_halo)]
+    if paper.size < 16:
+        paper = vals[vals >= 180]
+    if paper.size < 16:
+        return False
+    med = float(np.median(paper))
+    if med < 220.0 or float(np.mean(np.abs(paper.astype(np.float32) - med) <= 16.0)) < 0.88:
+        return False
+    # Reject bubbles containing thick solid shared dark art (e.g. hair/objects), ignoring thin stroke overlaps.
+    diff_s = cv2.absdiff(bg_s, tg_s)
+    shared_dark = c_s & (bg_s < 110) & (tg_s < 110) & (diff_s < 28)
+    solid_art = cv2.erode(shared_dark.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    return int(np.count_nonzero(solid_art)) < max(16, int(vals.size * 0.02))
 
 
-def _protect_external_lineart(cover, active_plain_rooms, base_gray, top_gray):
-    # Protect shared outlines. Do not make the actual changed strokes translucent.
-    diff = cv2.absdiff(base_gray, top_gray)
-    shared = (base_gray < 110) & (top_gray < 110) & (diff < 28)
-    outside_shared = shared & ~cover
-    if outside_shared.any():
-        n_lbl, s_labels = cv2.connectedComponents(shared.astype(np.uint8), connectivity=8)
-        keep_lbl = np.unique(s_labels[outside_shared])
-        keep_mask = np.zeros(n_lbl, bool)
-        keep_mask[keep_lbl] = True
-        keep_mask[0] = False
-        return keep_mask[s_labels] & ~active_plain_rooms
-    return np.zeros_like(shared)
+def _expand_plain_room(core, parent, parent_bbox, base_gray, top_gray, r):
+    h, w = base_gray.shape[:2]
+    sl = _bbox_slices(parent_bbox, r + 6, h, w)
+    if sl is None:
+        return core.copy()
+    c_s, p_s = core[sl], parent[sl]
+    bg_s, tg_s = base_gray[sl], top_gray[sl]
+    close_r = r + 2
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_r + 1, 2 * close_r + 1))
+    closed_p = cv2.morphologyEx(p_s.astype(np.uint8), cv2.MORPH_CLOSE, close_k) > 0
+    # Stop cleanly at dark borders (including anti-aliased gray rim < 185) so bubble outlines are never eaten.
+    wall = cv2.morphologyEx((tg_s < 185).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
+    passable = closed_p & (~wall) & (tg_s >= 200)
+    seed = c_s & passable
+    if not seed.any():
+        return core.copy()
+    n_lbl, lbl = cv2.connectedComponents(passable.astype(np.uint8), connectivity=4)
+    hit = np.zeros(n_lbl, dtype=bool)
+    hit[np.unique(lbl[seed])] = True
+    hit[0] = False
+    flood = _fill_holes(hit[lbl])
+    expanded = flood | c_s
+    # Absorb translated-only inner stroke tips (far from 1px shifted dark borders on base) touching expanded interior.
+    bg_erode3 = cv2.erode(bg_s, np.ones((3, 3), np.uint8))
+    cn_only = closed_p & (tg_s < 165) & (bg_erode3 > 175)
+    if cn_only.any():
+        n_c, c_lbl = cv2.connectedComponents(cn_only.astype(np.uint8), connectivity=8)
+        c_hit = np.zeros(n_c, dtype=bool)
+        c_hit[np.unique(c_lbl[cn_only & grow(expanded, 1)])] = True
+        c_hit[0] = False
+        expanded |= c_hit[c_lbl]
+    # Also absorb leftover JP ink inside closed_p whose top pixel is clean white paper and connected to expanded.
+    jp_inner = closed_p & (bg_s < 155) & (tg_s >= 200)
+    if jp_inner.any():
+        n_j, j_lbl = cv2.connectedComponents(jp_inner.astype(np.uint8), connectivity=8)
+        j_hit = np.zeros(n_j, dtype=bool)
+        j_hit[np.unique(j_lbl[jp_inner & grow(expanded, 1)])] = True
+        j_hit[0] = False
+        expanded |= j_hit[j_lbl]
+    out = np.zeros((h, w), dtype=bool)
+    out[sl] = expanded
+    return out
 
 
-def _merge_changed_prior(cover, text, active_rooms_mask, rim, prior, base_gray, top_gray, r):
-    # True dual-model complement: recover non-bubble text regions detected by upstream
-    # CTD (`prior`) even when RF-DETR completely missed them (e.g. handwritten boxes,
-    # phone screens), using the exact same ink-change verification as RF-DETR glyphs
-    # so unchanged SFX / background art are never touched.
-    prior_bin = (prior >= 128) & ~active_rooms_mask & ~rim
-    if not prior_bin.any():
-        return cover, text
+def _trace_protruding_ink(protruding, base_gray, top_gray, r):
+    h, w = base_gray.shape[:2]
+    sl = _bbox_slices(_mask_bbox(protruding), r + 4, h, w)
+    if sl is None:
+        return np.zeros((h, w), dtype=bool)
+    p_s = protruding[sl]
+    bg_s, tg_s = base_gray[sl], top_gray[sl]
+    k3 = np.ones((3, 3), np.uint8)
+    window = grow(p_s, r + 1)
+    # Require 1px-offset-tolerant ink change so 1-2px shifted bubble borders are never traced.
+    changed_ink = window & (
+        ((bg_s < 150) & (cv2.erode(tg_s, k3) > 175)) | ((tg_s < 150) & (cv2.erode(bg_s, k3) > 175))
+    )
+    seed = grow(p_s, 2) & changed_ink
+    if not seed.any():
+        return np.zeros((h, w), dtype=bool)
+    n_lbl, lbl = cv2.connectedComponents(changed_ink.astype(np.uint8), connectivity=8)
+    hit = np.zeros(n_lbl, dtype=bool)
+    hit[np.unique(lbl[seed])] = True
+    hit[0] = False
+    traced = grow(hit[lbl], 2) & window
+    out = np.zeros((h, w), dtype=bool)
+    out[sl] = traced
+    return out
+
+
+def _strong_ink_mask(base_gray, top_gray):
     diff = cv2.absdiff(base_gray, top_gray)
     kernel = np.ones((3, 3), np.uint8)
     ink = ((base_gray < 110) & (cv2.erode(top_gray, kernel) > 150)) | (
         (top_gray < 110) & (cv2.erode(base_gray, kernel) > 150)
     )
-    strong = ink & (diff > 95)
+    return diff, ink & (diff > 95)
+
+
+def _find_owner_room(region, reg_bbox, room_parents):
+    if not room_parents or reg_bbox is None:
+        return None, 0
+    best_idx, best_ov = None, 0
+    for idx, (parent, p_bbox) in enumerate(room_parents):
+        ov = _bbox_overlap_count(region, reg_bbox, parent, p_bbox)
+        if ov > best_ov:
+            best_idx, best_ov = idx, ov
+    return best_idx, best_ov
+
+
+def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, active_room_indices, r):
+    h, w = strong.shape[:2]
+    prior_bin = (prior >= 128) & (~active_bubble_union)
+    recovered_out = np.zeros((h, w), dtype=bool)
+    if not prior_bin.any():
+        return recovered_out
     n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(prior_bin.astype(np.uint8), connectivity=8)
-    recovered = np.zeros_like(cover)
     for i in range(1, n_lbl):
         area = int(stats[i, cv2.CC_STAT_AREA])
         if area < 24:
@@ -348,14 +480,104 @@ def _merge_changed_prior(cover, text, active_rooms_mask, rim, prior, base_gray, 
             int(stats[i, cv2.CC_STAT_HEIGHT]),
         )
         sub_comp = labels[y:y + rh, x:x + rw] == i
-        sub_strong = strong[y:y + rh, x:x + rw]
-        if np.count_nonzero(sub_strong & sub_comp) >= max(3, area * 0.012):
-            recovered[y:y + rh, x:x + rw] |= sub_comp
-    if recovered.any():
-        pad = grow(recovered, r + 1) & ~active_rooms_mask & ~rim
-        cover = cover | pad
-        text = text | pad
-    return cover, text
+        if np.count_nonzero(strong[y:y + rh, x:x + rw] & sub_comp) < max(3, area * 0.012):
+            continue
+        comp_bbox = (y, y + rh, x, x + rw)
+        best_idx, best_ov = None, 0
+        for idx, (parent, p_bbox) in enumerate(room_parents):
+            if p_bbox is None or p_bbox[0] >= comp_bbox[1] or comp_bbox[0] >= p_bbox[1] or p_bbox[2] >= comp_bbox[3] or comp_bbox[2] >= p_bbox[3]:
+                continue
+            ov = int(np.count_nonzero(sub_comp & parent[y:y + rh, x:x + rw]))
+            if ov > best_ov:
+                best_idx, best_ov = idx, ov
+        if best_idx is not None and best_ov >= 0.35 * area:
+            active_room_indices.add(best_idx)
+        else:
+            recovered_out[y:y + rh, x:x + rw] |= sub_comp
+    if not recovered_out.any():
+        return recovered_out
+    return grow(recovered_out, r + 1) & (~active_bubble_union)
+
+
+def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_gray, top_gray, r):
+    h, w = base_gray.shape[:2]
+    diff, strong = _strong_ink_mask(base_gray, top_gray)
+    edge = cv2.morphologyEx(base_gray, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    edge_hi = (edge > 55) & (diff > 35)
+    text = np.zeros((h, w), bool)
+    cover = np.zeros((h, w), bool)
+    non_plain_cover = np.zeros((h, w), bool)
+    active_plain_cores = np.zeros((h, w), bool)
+    active_room_indices = set()
+    for group in (raw, translated):
+        for kind in (TEXT, EFFECT):
+            for glyph in group[kind]:
+                g_bbox = _mask_bbox(glyph)
+                if g_bbox is None:
+                    continue
+                n = int(np.count_nonzero(glyph[g_bbox[0]:g_bbox[1], g_bbox[2]:g_bbox[3]]))
+                owner_idx, ov = _find_owner_room(glyph, g_bbox, room_parents)
+                inside = owner_idx is not None and ov >= 0.40 * n
+                sl = _bbox_slices(g_bbox, r + 2, h, w)
+                nearby_s = grow(glyph[sl], r)
+                if np.count_nonzero(strong[sl] & nearby_s) < max(3, n * (0.012 if inside or kind == TEXT else 0.06)):
+                    continue
+                text[sl] |= nearby_s
+                outline_s = edge_hi[sl] & nearby_s
+                if inside:
+                    active_room_indices.add(owner_idx)
+                    parent = room_parents[owner_idx][0]
+                    # Clip glyph patch to safe interior core plus glyph itself so borders are not eaten before plain expansion.
+                    core_s = rooms[owner_idx][sl]
+                    non_plain_cover[sl] |= grow(glyph[sl] | outline_s, r + 1) & (core_s | glyph[sl])
+                    protruding = np.zeros((h, w), dtype=bool)
+                    protruding[sl] = glyph[sl] & ~parent[sl]
+                    if protruding[sl].any():
+                        non_plain_cover |= _trace_protruding_ink(protruding, base_gray, top_gray, r)
+                else:
+                    non_plain_cover[sl] |= grow(glyph[sl] | outline_s, r + 1)
+    active_bubble_union = np.zeros((h, w), dtype=bool)
+    for idx in active_room_indices:
+        active_bubble_union |= room_parents[idx][0]
+    prior_pad = _collect_changed_prior(prior, room_parents, active_bubble_union, strong, active_room_indices, r)
+    if prior_pad.any():
+        non_plain_cover |= prior_pad
+        text |= prior_pad
+    plain_cover = np.zeros((h, w), dtype=bool)
+    for idx in active_room_indices:
+        core = rooms[idx]
+        parent, p_bbox = room_parents[idx]
+        if _is_plain_paper_room(core, p_bbox, top_gray, base_gray):
+            expanded = _expand_plain_room(core, parent, p_bbox, base_gray, top_gray, r)
+            plain_cover |= expanded
+            text |= expanded
+            active_plain_cores |= core
+        else:
+            sl = _bbox_slices(p_bbox, r, h, w)
+            rc_s = core[sl] & ((diff[sl] > 18) | ((base_gray[sl] < 225) & (top_gray[sl] > 200)) | ((top_gray[sl] < 225) & (base_gray[sl] > 200)))
+            non_plain_cover[sl] |= grow(rc_s, max(2, r // 2 + 1)) & core[sl]
+            text[sl] |= core[sl]
+    # Close small gaps only on non-plain glyph patches so adjacent plain bubbles never bridge across borders.
+    if non_plain_cover.any():
+        close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        non_plain_cover = cv2.morphologyEx(non_plain_cover.astype(np.uint8), cv2.MORPH_CLOSE, close_k) > 0
+    cover = plain_cover | non_plain_cover
+    return cover, text, active_plain_cores
+
+
+def _protect_external_lineart(cover, active_plain_cores, base_gray, top_gray):
+    # Protect shared outlines. Do not make the actual changed strokes translucent.
+    diff = cv2.absdiff(base_gray, top_gray)
+    shared = (base_gray < 110) & (top_gray < 110) & (diff < 28)
+    outside_shared = shared & ~cover
+    if outside_shared.any():
+        n_lbl, s_labels = cv2.connectedComponents(shared.astype(np.uint8), connectivity=8)
+        keep_lbl = np.unique(s_labels[outside_shared])
+        keep_mask = np.zeros(n_lbl, bool)
+        keep_mask[keep_lbl] = True
+        keep_mask[0] = False
+        return keep_mask[s_labels] & ~active_plain_cores
+    return np.zeros_like(shared)
 
 
 def compose(base, top, raw, translated, prior):
@@ -363,22 +585,17 @@ def compose(base, top, raw, translated, prior):
     r = max(2, min(9, round(min(h, w) / 430)))
     base_gray = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
     top_gray = cv2.cvtColor(top, cv2.COLOR_RGB2GRAY)
-    bubbles = raw[BUBBLE] + translated[BUBBLE]
-    rim, rooms = _extract_bubble_rooms(bubbles, r)
-    if rim is None:
-        rim = np.zeros((h, w), bool)
-    cover, text, active_plain_rooms, active_rooms_mask = _collect_changed_regions(
-        raw, translated, rooms, base_gray, top_gray, r
-    )
-    cover, text = _merge_changed_prior(
-        cover, text, active_rooms_mask, rim, prior, base_gray, top_gray, r
+    bubbles = _solidify_and_merge_bubbles(raw[BUBBLE], translated[BUBBLE])
+    rooms, room_parents = _extract_bubble_rooms(bubbles, r)
+    cover, text, active_plain_cores = _collect_changed_regions(
+        raw, translated, rooms, room_parents, prior, base_gray, top_gray, r
     )
     protected_shared = _protect_external_lineart(
-        cover, active_plain_rooms, base_gray, top_gray
+        cover, active_plain_cores, base_gray, top_gray
     )
     result = np.zeros((h, w), np.uint8) if cover.any() else prior.copy()
     result[cover & ~protected_shared] = 255
-    result[protected_shared | (rim & ~text)] = 0
+    result[protected_shared] = 0
     return result, text.astype(np.uint8) * 255
 
 def _resolve_model_path(root, env_key, filename):
