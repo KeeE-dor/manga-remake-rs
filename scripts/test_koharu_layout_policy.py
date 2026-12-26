@@ -458,6 +458,74 @@ class ComposeGeometryTests(unittest.TestCase):
         bad_H = np.float32([[1.4, 0.0, 0.0], [0.0, 1.4, 0.0], [0.0, 0.0, 1.0]])
         self.assertFalse(kl._is_valid_homography(bad_H, w, h))
 
+    def test_oob_white_warp_border_blocks_cut_strip_without_touching_shared_margin(self):
+        h, w = 240, 220
+        # Case 1: full-bleed artwork in base; top is cut off on the right 40px (pure white OOB fill).
+        base = np.full((h, w, 3), 245, dtype=np.uint8)
+        for y in range(10, h - 10, 16):
+            kl.cv2.line(base, (0, y), (w - 1, y + 6), (30, 30, 30), 3)
+        top = base.copy()
+        top[:, w - 40:] = 255  # OOB warp fill
+        # Real translated text change inside valid canvas
+        kl.cv2.rectangle(base, (40, 80), (75, 115), (255, 255, 255), -1)
+        kl.cv2.rectangle(top, (40, 80), (75, 115), (255, 255, 255), -1)
+        kl.cv2.rectangle(base, (52, 85), (60, 110), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (46, 94), (68, 102), (15, 15, 15), -1)
+
+        eff_oob = np.zeros((h, w), dtype=bool)
+        eff_oob[60:140, w - 55:w - 10] = True  # crosses OOB cut line
+        eff_bleed = np.zeros((h, w), dtype=bool)
+        eff_bleed[160:200, w - 65:w - 41] = True  # inside valid canvas, unchanged, only dilation touches OOB
+        text_real = np.zeros((h, w), dtype=bool)
+        text_real[80:115, 40:75] = True
+
+        raw = [[text_real], [eff_oob, eff_bleed], [], []]
+        translated = [[], [], [], []]
+        prior = np.zeros((h, w), dtype=np.uint8)
+        prior[60:140, w - 45:w - 5] = 255
+        mask, rev = kl.compose(base, top, raw, translated, prior)
+        # OOB strip must have zero mask and zero review_text (so anomaly_fill cannot paint it white)
+        self.assertEqual(int(np.count_nonzero(mask[:, w - 40:] >= 128)), 0)
+        self.assertEqual(int(np.count_nonzero(rev[:, w - 40:] >= 128)), 0)
+        # Dilation-bleed false EFFECT must be rejected
+        self.assertEqual(int(np.count_nonzero(mask[160:200, w - 65:w - 41] >= 128)), 0)
+        # Real in-canvas text change must remain covered
+        self.assertTrue((mask[85:110, 52:60] == 255).all())
+
+        # Case 2: shared white margin on both base & top with an erased margin note in base must NOT be blocked
+        base2 = np.full((h, w, 3), 255, dtype=np.uint8)
+        for y in range(15, h - 15, 20):
+            kl.cv2.line(base2, (0, y), (w - 50, y), (40, 40, 40), 2)
+        top2 = base2.copy()
+        kl.cv2.rectangle(base2, (w - 30, 90), (w - 16, 135), (15, 15, 15), -1)  # margin JP note erased in top2
+        note_m = np.zeros((h, w), dtype=bool)
+        note_m[85:140, w - 34:w - 12] = True
+        mask2, _ = kl.compose(base2, top2, [[note_m], [], [], []], [[], [], [], []], np.zeros((h, w), np.uint8))
+        self.assertTrue((mask2[90:135, w - 30:w - 16] == 255).all())
+
+    def test_zero_strong_orphan_fragments_pruned_while_plain_bubbles_preserved(self):
+        h, w = 200, 200
+        base, top, bmask = self._make_bordered_bubble_pair(h, w)
+        # Real change inside plain white bubble
+        kl.cv2.rectangle(base, (92, 78), (104, 122), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (84, 94), (116, 106), (15, 15, 15), -1)
+        # Outside bubble: shared thick black line with an unrelated zero-strong fragment next to it
+        kl.cv2.line(base, (10, 20), (45, 20), (15, 15, 15), 5)
+        kl.cv2.line(top, (10, 20), (45, 20), (15, 15, 15), 5)
+
+        plain_cover = bmask.copy()
+        active = plain_cover.copy()
+        active[12:17, 15:40] = True  # zero-strong fragment stranded above shared line
+        _, strong = kl._strong_ink_mask(
+            kl.cv2.cvtColor(base, kl.cv2.COLOR_RGB2GRAY),
+            kl.cv2.cvtColor(top, kl.cv2.COLOR_RGB2GRAY),
+        )
+        pruned = kl._prune_zero_strong_fragments(active, plain_cover, strong)
+        # Zero-strong outside fragment removed
+        self.assertFalse(pruned[12:17, 15:40].any())
+        # Plain bubble interior (including white margins where strong==0) stays 100% intact
+        self.assertTrue((pruned[plain_cover]).all())
+
 
 if __name__ == '__main__':
     unittest.main()

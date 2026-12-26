@@ -528,13 +528,94 @@ def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, bas
     return grow(recovered_out, r + 1) & (~active_bubble_union)
 
 
-def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_gray, top_gray, r):
+def _scan_oob_side(tw, ba, pad):
+    cross_len, axis_len = tw.shape
+    edge_w = min(3, axis_len)
+    if edge_w == 0 or float(tw[:, :edge_w].mean()) < 0.96 or float(ba[:, :edge_w].mean()) < 0.05:
+        return None
+    all_w = tw.all(axis=1)
+    depths = np.where(all_w, axis_len, np.argmin(tw, axis=1))
+    finite = depths[~all_w]
+    if finite.size < max(16, int(cross_len * 0.15)):
+        return None
+    rough = int(np.percentile(finite, 20))
+    if rough < 4 or float(ba[:, :rough].mean()) < 0.08:
+        return None
+    probe_w = min(axis_len, max(rough + 8, int(rough * 1.25)))
+    art_rows = ba[:, :probe_w].any(axis=1)
+    max_d = min(axis_len, max(rough * 2 + 24, rough + 80))
+    anchors = (~all_w) & art_rows & (depths >= max(2, rough // 2)) & (depths <= max_d)
+    if int(anchors.sum()) < max(16, int(cross_len * 0.10)):
+        return None
+    ys = np.where(anchors)[0].astype(np.float64)
+    ds = depths[anchors].astype(np.float64)
+    keep = ds <= (np.percentile(ds, 65) + 4.0)
+    ys_k, ds_k = (ys[keep], ds[keep]) if int(keep.sum()) >= 8 else (ys, ds)
+    a, b = (0.0, float(np.median(ds_k)))
+    if ys_k.max() - ys_k.min() > cross_len * 0.2:
+        slope, intercept = np.polyfit(ys_k, ds_k, 1)
+        if abs(slope) <= 0.10:
+            a, b = float(slope), float(intercept)
+    inl = np.abs(ds - (a * ys + b)) <= 3.0
+    if int(inl.sum()) >= 8:
+        if ys[inl].max() - ys[inl].min() > cross_len * 0.2:
+            slope, intercept = np.polyfit(ys[inl], ds[inl], 1)
+            if abs(slope) <= 0.10:
+                a, b = float(slope), float(intercept)
+        else:
+            a, b = 0.0, float(np.median(ds[inl]))
+    cut = np.ceil(a * np.arange(cross_len, dtype=np.float64) + b + pad).astype(np.int32)
+    return np.clip(np.minimum(cut, depths + pad), 0, axis_len)
+
+
+def _detect_oob_border(base_gray, top_gray, pad=1):
+    h, w = top_gray.shape
+    oob = np.zeros((h, w), dtype=bool)
+    tw = top_gray >= 252
+    ba = base_gray < 230
+    xs = np.arange(w)[None, :]
+    ys = np.arange(h)[:, None]
+    left = _scan_oob_side(tw, ba, pad)
+    if left is not None:
+        oob |= xs < left[:, None]
+    right = _scan_oob_side(tw[:, ::-1], ba[:, ::-1], pad)
+    if right is not None:
+        oob |= xs >= (w - right[:, None])
+    top = _scan_oob_side(tw.T, ba.T, pad)
+    if top is not None:
+        oob |= ys < top[None, :]
+    bottom = _scan_oob_side(tw[::-1, :].T, ba[::-1, :].T, pad)
+    if bottom is not None:
+        oob |= ys >= (h - bottom[None, :])
+    return oob
+
+
+def _prune_zero_strong_fragments(active_mask, plain_cover, strong):
+    outside = active_mask & (~plain_cover)
+    if not outside.any():
+        return active_mask
+    n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(outside.astype(np.uint8), connectivity=8)
+    pruned = active_mask.copy()
+    for i in range(1, n_lbl):
+        x, y, rw, rh = (
+            int(stats[i, cv2.CC_STAT_LEFT]),
+            int(stats[i, cv2.CC_STAT_TOP]),
+            int(stats[i, cv2.CC_STAT_WIDTH]),
+            int(stats[i, cv2.CC_STAT_HEIGHT]),
+        )
+        sub = labels[y:y + rh, x:x + rw] == i
+        if not np.any(strong[y:y + rh, x:x + rw] & sub):
+            pruned[y:y + rh, x:x + rw][sub] = False
+    return pruned
+
+
+def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_gray, top_gray, r, valid_top):
     h, w = base_gray.shape[:2]
     diff, strong = _strong_ink_mask(base_gray, top_gray)
+    strong &= valid_top
     edge = cv2.morphologyEx(base_gray, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
-    edge_hi = (edge > 55) & (diff > 35)
+    edge_hi = (edge > 55) & (diff > 35) & valid_top
     text = np.zeros((h, w), bool)
-    cover = np.zeros((h, w), bool)
     non_plain_cover = np.zeros((h, w), bool)
     active_plain_cores = np.zeros((h, w), bool)
     active_room_indices = set()
@@ -553,6 +634,9 @@ def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_g
                 if strong_cnt < max(3, n * (0.012 if inside or kind == TEXT else 0.06)):
                     continue
                 if not inside:
+                    core_strong = int(np.count_nonzero(strong[sl] & grow(glyph[sl], 1)))
+                    if core_strong < max(3, n * (0.008 if kind == TEXT else 0.03)):
+                        continue
                     sl_bbox = (sl[0].start, sl[0].stop, sl[1].start, sl[1].stop)
                     if _is_shifted_unchanged_art(nearby_s, sl_bbox, base_gray, top_gray, strong_cnt):
                         continue
@@ -597,8 +681,11 @@ def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_g
     if non_plain_cover.any():
         close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
         non_plain_cover = cv2.morphologyEx(non_plain_cover.astype(np.uint8), cv2.MORPH_CLOSE, close_k) > 0
+    plain_cover &= valid_top
+    non_plain_cover &= valid_top
+    text &= valid_top
     cover = plain_cover | non_plain_cover
-    return cover, text, active_plain_cores
+    return cover, plain_cover, text, active_plain_cores, strong
 
 
 def _protect_external_lineart(cover, active_plain_cores, base_gray, top_gray):
@@ -621,17 +708,21 @@ def compose(base, top, raw, translated, prior):
     r = max(2, min(9, round(min(h, w) / 430)))
     base_gray = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
     top_gray = cv2.cvtColor(top, cv2.COLOR_RGB2GRAY)
+    valid_top = ~_detect_oob_border(base_gray, top_gray)
     bubbles = _solidify_and_merge_bubbles(raw[BUBBLE], translated[BUBBLE])
     rooms, room_parents = _extract_bubble_rooms(bubbles, r)
-    cover, text, active_plain_cores = _collect_changed_regions(
-        raw, translated, rooms, room_parents, prior, base_gray, top_gray, r
+    cover, plain_cover, text, active_plain_cores, strong = _collect_changed_regions(
+        raw, translated, rooms, room_parents, prior, base_gray, top_gray, r, valid_top
     )
     protected_shared = _protect_external_lineart(
         cover, active_plain_cores, base_gray, top_gray
     )
-    result = np.zeros((h, w), np.uint8) if cover.any() else prior.copy()
-    result[cover & ~protected_shared] = 255
-    result[protected_shared] = 0
+    if cover.any():
+        final_cover = _prune_zero_strong_fragments(cover & ~protected_shared, plain_cover, strong)
+        result = final_cover.astype(np.uint8) * 255
+    else:
+        result = np.where(valid_top, prior, 0).astype(np.uint8)
+        result[protected_shared] = 0
     return result, text.astype(np.uint8) * 255
 
 def _resolve_model_path(root, env_key, filename):
