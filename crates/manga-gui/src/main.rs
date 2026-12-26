@@ -44,7 +44,6 @@ fn check_models(gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
     let sessions = SessionManager::new();
     for descriptor in [
         matcher_resnet50_descriptor(),
-        bubble_unet_descriptor(),
         ctd_descriptor(),
         xfeat_descriptor(),
         dino_descriptor(),
@@ -59,12 +58,6 @@ fn check_models(gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
         );
         sessions.release_all();
     }
-    let path = resolve("mangajanai_x2.onnx")?;
-    verify_weight(&path)?;
-    let mut session = manga_core::ort_session::build_session(&path, gpu)?;
-    let input = image::RgbImage::from_pixel(31, 35, image::Rgb([160; 3]));
-    let mask = image::GrayImage::from_pixel(31, 35, image::Luma([255]));
-    manga_core::upscale::upscale_bubble_rois(&input, &mask, &mut session, 0)?;
     for file in ["koharu.safetensors", "roma.pt"] {
         verify_weight(&resolve(file)?)?;
         println!("{file} SHA256 OK");

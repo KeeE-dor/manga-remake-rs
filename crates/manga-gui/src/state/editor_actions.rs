@@ -39,18 +39,13 @@ impl AppState {
             return;
         };
 
-        let mut active = self.config.clone();
-        active.matcher_model = MatcherModel::ResNet50;
-        if no_mask {
-            active.segment_model = SegmentModel::ResNetUNet;
-            active.enable_bubble_upscale = false;
-        }
         let mrp_exists =
             resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page).is_file();
         if !mrp_exists {
-            let blockers = unavailable_capability_warnings_with_registry(
-                &active,
+            let blockers = unavailable_render_capability_warnings_for_mode(
+                &self.config,
                 &self.runtime.capabilities,
+                no_mask,
             );
             if !blockers.is_empty() {
                 let msg = format!("已阻止试做预览：{}", blockers.join("；"));

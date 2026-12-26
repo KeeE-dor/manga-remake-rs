@@ -676,7 +676,7 @@ const LEGACY_KNOWN_KEYS: &[&str] = &[
 /// Loads either a v2 ConfigV2 JSON object or a legacy v1 RemakeConfig JSON object,
 /// preserving unknown keys and producing migration diagnostics without silently resetting config.
 pub fn load_config_v2_from_json(raw: &str) -> Result<ConfigMigrationReport, String> {
-    let val: serde_json::Value =
+    let mut val: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("JSON 解析错误: {e}"))?;
     let Some(obj) = val.as_object() else {
         return Err("配置根节点必须是 JSON 对象".to_string());
@@ -686,6 +686,9 @@ pub fn load_config_v2_from_json(raw: &str) -> Result<ConfigMigrationReport, Stri
         || (obj.contains_key("matching") && obj.contains_key("align") && obj.contains_key("mask"));
 
     if is_v2 {
+        if let Some(map) = val.as_object_mut() {
+            map.remove("enhance");
+        }
         let cfg: ConfigV2 =
             serde_json::from_value(val).map_err(|e| format!("ConfigV2 反序列化失败: {e}"))?;
         let preserved_unknown_keys: Vec<String> = cfg.unknown_fields.keys().cloned().collect();
@@ -729,20 +732,29 @@ pub fn unavailable_capability_warnings_with_registry(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
 ) -> Vec<String> {
-    unavailable_capability_warnings_inner(cfg, registry, true)
+    unavailable_capability_warnings_inner(cfg, registry, true, false)
 }
 
 pub fn unavailable_render_capability_warnings_with_registry(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
 ) -> Vec<String> {
-    unavailable_capability_warnings_inner(cfg, registry, false)
+    unavailable_capability_warnings_inner(cfg, registry, false, false)
+}
+
+pub fn unavailable_render_capability_warnings_for_mode(
+    cfg: &RemakeConfig,
+    registry: &CapabilityRegistry,
+    skip_mask: bool,
+) -> Vec<String> {
+    unavailable_capability_warnings_inner(cfg, registry, false, skip_mask)
 }
 
 fn unavailable_capability_warnings_inner(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
     check_matcher: bool,
+    skip_mask: bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     let has_registry = !registry.all().is_empty();
@@ -761,29 +773,9 @@ fn unavailable_capability_warnings_inner(
             warnings.push(format!("匹配模型 DINOv2 暂不可用（{reason}）"));
         }
     }
-    if matches!(cfg.segment_model, SegmentModel::ComicTextDetector) {
-        if let Some(reason) = check_cap(ids::MASK_COMIC_TEXT_DETECTOR, "ctd.onnx") {
-            warnings.push(format!("分割模型 ComicTextDetector 暂不可用（{reason}）"));
-        }
-    }
-    if matches!(cfg.segment_model, SegmentModel::HybridTextBubble) {
-        if has_registry {
-            if let Some(reason) = registry.unavailable_reason(ids::MASK_HYBRID_TEXT_BUBBLE) {
-                warnings.push(format!("分割模型 HybridTextBubble 暂不可用（{reason}）"));
-            }
-        } else {
-            let mut missing = Vec::new();
-            for f in ["ctd.onnx", "bubble_unet.onnx"] {
-                if let Err(err) = manga_core::bootstrap::verify_optional_model_file(f, None) {
-                    missing.push(err);
-                }
-            }
-            if !missing.is_empty() {
-                warnings.push(format!(
-                    "分割模型 HybridTextBubble 暂不可用（{}）",
-                    missing.join("；")
-                ));
-            }
+    if !skip_mask {
+        if let Some(reason) = check_cap(ids::MASK_HYBRID_TEXT_BUBBLE, "ctd.onnx") {
+            warnings.push(format!("分割模型 HybridTextBubble 暂不可用（{reason}）"));
         }
     }
     if matches!(cfg.align_mode, AlignMode::Homography | AlignMode::Tps) {
@@ -799,12 +791,7 @@ fn unavailable_capability_warnings_inner(
             ));
         }
     }
-    if cfg.enable_bubble_upscale {
-        if let Some(reason) = check_cap(ids::UPSCALE_MANGAJANAI_2X, "mangajanai_x2.onnx") {
-            warnings.push(format!("气泡超分暂不可用（{reason}）"));
-        }
-    }
-    if cfg.koharu_layout {
+    if !skip_mask && cfg.koharu_layout {
         if has_registry {
             if !model_present("koharu.safetensors") {
                 warnings.push("Koharu 布局模型暂不可用（缺少模型文件 koharu.safetensors）".to_string());
@@ -813,7 +800,7 @@ fn unavailable_capability_warnings_inner(
             warnings.push(format!("Koharu 布局模型暂不可用（{reason}）"));
         }
     }
-    if cfg.roma_refine {
+    if !skip_mask && cfg.roma_refine {
         if has_registry {
             if !model_present("roma.pt") {
                 warnings.push("RoMa 精配准模型暂不可用（缺少模型文件 roma.pt）".to_string());

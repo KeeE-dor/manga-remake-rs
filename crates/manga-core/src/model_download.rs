@@ -6,7 +6,6 @@ use std::process::Command;
 
 pub const DEFAULT_REQUIRED_MODELS: &[&str] = &[
     "matcher_resnet50.onnx",
-    "bubble_unet.onnx",
     "ctd.onnx",
     "xfeat_backbone.onnx",
     "xfeat_backbone.onnx.data",
@@ -51,12 +50,10 @@ pub fn candidate_urls_for_model(filename: &str) -> Vec<String> {
             urls.push(ROMA_RELEASE_URL.to_string());
         }
         "matcher_resnet50.onnx"
-        | "bubble_unet.onnx"
         | "ctd.onnx"
         | "xfeat_backbone.onnx"
         | "xfeat_backbone.onnx.data"
-        | "dinov2_vits14.onnx"
-        | "mangajanai_x2.onnx" => {
+        | "dinov2_vits14.onnx" => {
             let direct = format!("{MODELS_RELEASE_BASE}/{filename}");
             for mirror in GH_MIRRORS {
                 urls.push(format!("{mirror}{direct}"));

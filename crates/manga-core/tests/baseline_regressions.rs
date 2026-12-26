@@ -301,11 +301,18 @@ fn repro_t03_odd_width_spread_preserves_all_columns() {
 
 #[test]
 fn repro_t01_missing_predictor_must_not_output_full_top() {
-    let raw = RgbImage::from_pixel(32, 32, Rgb([20, 20, 20]));
-    let top = RgbImage::from_pixel(32, 32, Rgb([230, 230, 230]));
+    let mut raw = RgbImage::from_pixel(32, 32, Rgb([240, 240, 240]));
+    let mut top = raw.clone();
+    // Simulate a normal aligned page with a small text difference (MAE << 32)
+    // so alignment succeeds and segment stage must fail due to missing ctd.onnx.
+    for y in 12..18 {
+        for x in 12..20 {
+            raw.put_pixel(x, y, Rgb([30, 30, 30]));
+            top.put_pixel(x, y, Rgb([200, 40, 40]));
+        }
+    }
     let cfg = RemakeConfig {
         align_mode: AlignMode::DirectResize,
-        auto_color: false,
         ..Default::default()
     };
     let cfg_v2 = ConfigV2::from_legacy(&cfg);
@@ -322,13 +329,13 @@ fn repro_t01_missing_predictor_must_not_output_full_top() {
         decision: None,
         no_mask: false,
     };
-    let mut engine = RenderEngine::with_direct_resize(None);
+    let mut engine = RenderEngine::with_direct_resize();
     let ctx = RunContext::new();
 
     let res = engine.render_page(&raw, &top, &plan, &cfg_v2, &ctx);
     assert!(
         res.is_err(),
-        "auto mode (no_mask=false) without a BubbleMaskModel must return Err instead of silently outputting full top image"
+        "auto mode (no_mask=false) without ctd.onnx must return Err instead of silently outputting full top image"
     );
 }
 

@@ -1,6 +1,6 @@
-use crate::domain::{ConfigV2, ConflictPolicy, EngineError, ErrorCode, PageId, PageLayers, PipelineStage, StageReport};
+use crate::domain::{ConflictPolicy, EngineError, ErrorCode, PageId, PageLayers, PipelineStage, StageReport};
 use crate::split::PageRef;
-use image::{GrayImage, RgbImage};
+use image::RgbImage;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -147,14 +147,4 @@ pub trait Exporter {
         target: &OutputPlan,
         ctx: &RunContext,
     ) -> Result<OutputManifest, EngineError>;
-}
-
-pub trait BubbleMaskModel {
-    fn id(&self) -> &str;
-    fn predict(
-        &mut self,
-        base: &RgbImage,
-        config: &ConfigV2,
-        ctx: &RunContext,
-    ) -> Result<(GrayImage, StageReport), EngineError>;
 }

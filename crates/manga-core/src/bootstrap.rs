@@ -1,24 +1,14 @@
 use crate::adapters::onnx::{
-    bubble_unet_descriptor, matcher_resnet50_descriptor, resolve_model_path, xfeat_descriptor,
-    ActualDevice,
+    matcher_resnet50_descriptor, resolve_model_path, xfeat_descriptor, ActualDevice,
     ManagedSession, SessionManager,
 };
-use crate::adapters::{
-    ImageExporter, LayeredDirExporter, MaskPredictorAdapter, NativePsdExporter,
-};
+use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter};
 use crate::application::{DirectResizeAligner, RenderEngine};
 use crate::domain::{ids, ConfigV2, EngineError, ErrorCode, PipelineStage};
-use crate::ports::{BubbleMaskModel, Exporter};
-use crate::segment::ResNetUNetOnnx;
+use crate::ports::Exporter;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-pub type HybridModelsResult = (
-    Option<Box<dyn BubbleMaskModel>>,
-    Option<crate::segment::ComicTextDetectorOnnx>,
-    Vec<String>,
-);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CapabilityStatus {
@@ -129,94 +119,17 @@ impl CapabilityRegistry {
         }
     }
 
-    /// Lazy-loads or reuses a bubble segmentation model only when the Segment stage is invoked.
-    pub fn load_bubble_mask_model(
-        &self,
-        manager: &SessionManager,
-        mask_id: &str,
-        user_models_dir: Option<&Path>,
-        prefer_gpu: bool,
-    ) -> Result<Box<dyn BubbleMaskModel>, EngineError> {
-        self.ensure_available(mask_id, PipelineStage::Segment)?;
-        match mask_id {
-            ids::MASK_BUBBLE_UNET | ids::MASK_COMIC_TEXT_DETECTOR => {
-                let desc = crate::adapters::onnx::descriptor_for_id(mask_id).unwrap();
-                let path = resolve_model_path(&desc.filename, user_models_dir).ok_or_else(|| {
-                    EngineError::new(
-                        PipelineStage::Segment,
-                        ErrorCode::MissingModel,
-                        format!("找不到模型文件: {}", desc.filename),
-                    )
-                })?;
-                let managed = manager.get_or_load(&desc, &path, prefer_gpu, false)?;
-                let (ort_session, actual_device, device_warning) = {
-                    let g = managed.lock().map_err(|e| {
-                        EngineError::new(
-                            PipelineStage::Segment,
-                            ErrorCode::Other,
-                            format!("锁定托管会话失败: {e}"),
-                        )
-                    })?;
-                    (
-                        Arc::clone(&g.session),
-                        g.actual_device,
-                        g.device_warning.clone(),
-                    )
-                };
-                if mask_id == ids::MASK_COMIC_TEXT_DETECTOR {
-                    return Ok(Box::new(MaskPredictorAdapter::new(
-                        ids::MASK_COMIC_TEXT_DETECTOR,
-                        actual_device,
-                        device_warning,
-                        crate::segment::ComicTextDetectorOnnx::new(ort_session),
-                    )));
-                }
-                let inner = ResNetUNetOnnx::new(ort_session);
-                Ok(Box::new(MaskPredictorAdapter::new(
-                    ids::MASK_BUBBLE_UNET,
-                    actual_device,
-                    device_warning,
-                    inner,
-                )))
-            }
-            ids::MASK_HYBRID_TEXT_BUBBLE => Err(EngineError::new(
-                PipelineStage::Segment,
-                ErrorCode::InvalidConfig,
-                "HybridTextBubble 需要同时加载 ctd.onnx 与 bubble_unet.onnx，请使用 load_hybrid_models，禁止以单一模型冒充",
-            )),
-            _ => Err(EngineError::new(
-                PipelineStage::Segment,
-                ErrorCode::MissingModel,
-                format!("蒙版模型 `{mask_id}` 暂未接入"),
-            )),
-        }
-    }
-
-    /// Loads both UNet bubble model and ComicTextDetector for `MASK_HYBRID_TEXT_BUBBLE`.
-    /// Fails explicitly if either file is missing or fails integrity verification (no silent fallback).
+    /// Loads ComicTextDetector for `MASK_HYBRID_TEXT_BUBBLE`.
+    /// Fails explicitly if the file is missing or fails integrity verification (no silent fallback).
     pub fn load_hybrid_models(
         &self,
         manager: &SessionManager,
         user_models_dir: Option<&Path>,
         prefer_gpu: bool,
-    ) -> Result<HybridModelsResult, EngineError> {
+    ) -> Result<crate::segment::ComicTextDetectorOnnx, EngineError> {
         self.ensure_available(ids::MASK_HYBRID_TEXT_BUBBLE, PipelineStage::Segment)?;
-        let unet_desc = bubble_unet_descriptor();
         let ctd_desc = crate::adapters::onnx::ctd_descriptor();
 
-        let unet_path = verify_optional_model_file(&unet_desc.filename, user_models_dir).map_err(
-            |reason| {
-                EngineError::new(
-                    PipelineStage::Segment,
-                    if reason.contains("缺失") {
-                        ErrorCode::MissingModel
-                    } else {
-                        ErrorCode::InvalidShape
-                    },
-                    format!("HybridTextBubble 加载 {} 失败：{reason}", unet_desc.filename),
-                )
-            },
-        )?;
         let ctd_path = verify_optional_model_file(&ctd_desc.filename, user_models_dir).map_err(
             |reason| {
                 EngineError::new(
@@ -231,28 +144,6 @@ impl CapabilityRegistry {
             },
         )?;
 
-        let unet_managed = manager.get_or_load(&unet_desc, &unet_path, prefer_gpu, false)?;
-        let (ort_session, actual_device, device_warning) = {
-            let g = unet_managed.lock().map_err(|e| {
-                EngineError::new(
-                    PipelineStage::Segment,
-                    ErrorCode::Other,
-                    format!("锁定托管会话失败: {e}"),
-                )
-            })?;
-            (
-                Arc::clone(&g.session),
-                g.actual_device,
-                g.device_warning.clone(),
-            )
-        };
-        let unet_model = Box::new(MaskPredictorAdapter::new(
-            ids::MASK_BUBBLE_UNET,
-            actual_device,
-            device_warning,
-            ResNetUNetOnnx::new(ort_session),
-        )) as Box<dyn BubbleMaskModel>;
-
         let ctd_managed = manager.get_or_load(&ctd_desc, &ctd_path, prefer_gpu, false)?;
         let ctd_session = {
             let g = ctd_managed.lock().map_err(|e| {
@@ -266,7 +157,7 @@ impl CapabilityRegistry {
         };
         let ctd_model = crate::segment::ComicTextDetectorOnnx::new(ctd_session);
 
-        Ok((Some(unet_model), Some(ctd_model), Vec::new()))
+        Ok(ctd_model)
     }
 
     /// Constructs a `RenderEngine` from the capability registry without leaking ORT sessions to UI.
@@ -316,54 +207,25 @@ impl CapabilityRegistry {
                 }
             };
 
-        let (mask_model, ctd_model, hybrid_warnings) =
-            if config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE && !no_mask {
-                self.ensure_available(ids::MASK_HYBRID_TEXT_BUBBLE, PipelineStage::Segment)?;
-                self.load_hybrid_models(
-                    manager,
-                    user_models_dir,
-                    config.resource.use_gpu_directml,
-                )?
-            } else {
-                let mask_model = if no_mask
-                    || config.mask.model_id == ids::MASK_BLANK_PROJECT
-                    || config.mask.model_id == ids::MASK_FULL_TOP
-                {
-                    None
-                } else {
-                    Some(self.load_bubble_mask_model(
-                        manager,
-                        &config.mask.model_id,
-                        user_models_dir,
-                        config.resource.use_gpu_directml,
-                    )?)
-                };
+        let ctd_model = if no_mask
+            || matches!(
+                config.mask.model_id.as_str(),
+                ids::MASK_BLANK_PROJECT | ids::MASK_FULL_TOP
+            ) {
+            None
+        } else {
+            self.ensure_available(ids::MASK_HYBRID_TEXT_BUBBLE, PipelineStage::Segment)?;
+            let ctd = self.load_hybrid_models(
+                manager,
+                user_models_dir,
+                config.resource.use_gpu_directml,
+            )?;
+            Some(ctd)
+        };
 
-                (mask_model, None, Vec::new())
-            };
-
-        let mut engine = RenderEngine::new(aligner, mask_model)
+        let engine = RenderEngine::new(aligner)
             .with_user_models_dir(user_models_dir.map(Path::to_path_buf))
-            .with_ctd_model(ctd_model)
-            .with_hybrid_warnings(hybrid_warnings);
-        if !no_mask && !(config.mask.koharu_layout && config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE) && config.enhance.enable_bubble_upscale {
-            self.ensure_available(ids::UPSCALE_MANGAJANAI_2X, PipelineStage::Enhance)?;
-            let path = resolve_model_path("mangajanai_x2.onnx", user_models_dir).ok_or_else(|| {
-                EngineError::new(
-                    PipelineStage::Enhance,
-                    ErrorCode::MissingModel,
-                    "模型文件缺失 mangajanai_x2.onnx",
-                )
-            })?;
-            crate::adapters::onnx::verify_weight(&path).map_err(|e| {
-                EngineError::new(PipelineStage::Enhance, ErrorCode::InvalidShape, e)
-            })?;
-            let session = crate::ort_session::build_session(&path, config.resource.use_gpu_directml)
-                .map_err(|e| {
-                    EngineError::new(PipelineStage::Enhance, ErrorCode::Other, e.to_string())
-                })?;
-            engine.upscale = Some(session);
-        }
+            .with_ctd_model(ctd_model);
         Ok(engine)
     }
 
@@ -471,31 +333,20 @@ fn optional(
 }
 
 fn probe_hybrid_capability(user_models_dir: Option<&Path>) -> AlgorithmCapability {
-    let mut errors = Vec::new();
-    let ctd_res = verify_optional_model_file("ctd.onnx", user_models_dir);
-    if let Err(err) = &ctd_res {
-        errors.push(err.clone());
-    }
-    let unet_res = verify_optional_model_file("bubble_unet.onnx", user_models_dir);
-    if let Err(err) = &unet_res {
-        errors.push(err.clone());
-    }
-    if !errors.is_empty() {
-        return unavailable(
+    match verify_optional_model_file("ctd.onnx", user_models_dir) {
+        Ok(model_path) => AlgorithmCapability {
+            id: ids::MASK_HYBRID_TEXT_BUBBLE.to_owned(),
+            display_name: "HybridTextBubble".to_owned(),
+            stage: PipelineStage::Segment,
+            version: "1.0.0".into(),
+            status: CapabilityStatus::VerifiedFile { model_path },
+        },
+        Err(reason) => unavailable(
             ids::MASK_HYBRID_TEXT_BUBBLE,
             "HybridTextBubble",
             PipelineStage::Segment,
-            &errors.join("；"),
-        );
-    }
-    AlgorithmCapability {
-        id: ids::MASK_HYBRID_TEXT_BUBBLE.to_owned(),
-        display_name: "HybridTextBubble".to_owned(),
-        stage: PipelineStage::Segment,
-        version: "1.0.0".into(),
-        status: CapabilityStatus::VerifiedFile {
-            model_path: ctd_res.unwrap_or_default(),
-        },
+            &reason,
+        ),
     }
 }
 
@@ -549,7 +400,6 @@ pub fn probe_capabilities_with_manager(
     run_smoke_probe: bool,
 ) -> CapabilityRegistry {
     let resnet_desc = matcher_resnet50_descriptor();
-    let unet_desc = bubble_unet_descriptor();
 
     let capabilities = vec![
         probe_onnx_capability(
@@ -568,14 +418,6 @@ pub fn probe_capabilities_with_manager(
         ),
         optional(ids::ALIGN_XFEAT_HOMOGRAPHY,"XFeat Homography",PipelineStage::Align,"xfeat_backbone.onnx",user_models_dir),
         optional(ids::ALIGN_XFEAT_TPS,"XFeat TPS",PipelineStage::Align,"xfeat_backbone.onnx",user_models_dir),
-        probe_onnx_capability(
-            manager,
-            "ResNetUNet 气泡蒙版",
-            &unet_desc,
-            user_models_dir,
-            prefer_gpu,
-            run_smoke_probe,
-        ),
         optional(ids::MASK_COMIC_TEXT_DETECTOR,"ComicTextDetector",PipelineStage::Segment,"ctd.onnx",user_models_dir),
         probe_hybrid_capability(user_models_dir),
         builtin_available(
@@ -588,15 +430,9 @@ pub fn probe_capabilities_with_manager(
             "整页上图",
             PipelineStage::Segment,
         ),
-        optional(ids::UPSCALE_MANGAJANAI_2X,"MangaJaNai",PipelineStage::Enhance,"mangajanai_x2.onnx",user_models_dir),
         builtin_available(
             ids::BLEND_SOFT_ALPHA,
             "SoftAlpha 软融合",
-            PipelineStage::Blend,
-        ),
-        builtin_available(
-            ids::BLEND_POISSON,
-            "Poisson 泊松融合",
             PipelineStage::Blend,
         ),
         builtin_available(ids::EXPORT_IMAGE, "直接图片导出", PipelineStage::Export),
@@ -643,21 +479,20 @@ mod tests {
         let reg = probe_capabilities(Some(Path::new("nonexistent_models_dir_t04")), false, false);
         assert!(!reg.is_available(ids::MATCHER_DINOV2));
         assert!(!reg.is_available(ids::MASK_COMIC_TEXT_DETECTOR));
+        assert!(!reg.is_available(ids::MASK_HYBRID_TEXT_BUBBLE));
         assert!(!reg.is_available(ids::ALIGN_XFEAT_HOMOGRAPHY));
         assert!(!reg.is_available(ids::ALIGN_XFEAT_TPS));
-        assert!(!reg.is_available(ids::UPSCALE_MANGAJANAI_2X));
         assert!(reg.is_available(ids::ALIGN_DIRECT_RESIZE));
         assert!(reg.is_available(ids::MASK_BLANK_PROJECT));
         assert!(reg.is_available(ids::BLEND_SOFT_ALPHA));
         assert!(reg.is_available(ids::EXPORT_IMAGE));
 
         let mgr = SessionManager::new();
-        let err = match reg.load_bubble_mask_model(&mgr, ids::MASK_COMIC_TEXT_DETECTOR, None, false)
-        {
-            Ok(_) => panic!("CTD must be rejected"),
+        let err = match reg.load_hybrid_models(&mgr, None, false) {
+            Ok(_) => panic!("HybridTextBubble must be rejected when ctd.onnx is missing"),
             Err(e) => e,
         };
         assert_eq!(err.code, ErrorCode::MissingModel);
-        assert!(err.message.contains("ComicTextDetector"));
+        assert!(err.message.contains("HybridTextBubble"));
     }
 }

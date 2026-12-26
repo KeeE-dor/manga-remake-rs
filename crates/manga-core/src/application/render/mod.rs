@@ -5,14 +5,12 @@ use crate::domain::{
     PageLayers, PageOutcome, PageOutcomeStatus, PagePlan, PipelineStage, StageReport,
     WARN_MASK_EMPTY,
 };
-use crate::poisson::poisson_blend;
-use crate::ports::{AlignedPage, Aligner, BubbleMaskModel, Exporter, OutputPlan, RunContext};
+use crate::ports::{AlignedPage, Aligner, Exporter, OutputPlan, RunContext};
 use crate::split::load_page_rgb;
-use image::{GrayImage, Luma, RgbImage};
+use image::{GrayImage, RgbImage};
 use std::time::Instant;
 
 mod align_stage;
-mod enhance_stage;
 mod mask_post;
 mod segment_stage;
 
@@ -109,18 +107,6 @@ pub fn blend_soft_alpha_exact(base: &RgbImage, top: &RgbImage, mask: &GrayImage)
     crate::blend::blend_soft_alpha_opt(base, top, Some(mask))
 }
 
-pub(super) fn alpha_vec_to_gray(alpha: &[f32], w: u32, h: u32) -> GrayImage {
-    let mut mask_img = GrayImage::new(w, h);
-    for (i, &a) in alpha.iter().enumerate() {
-        let x = (i as u32) % w;
-        let y = (i as u32) / w;
-        if y < h {
-            mask_img.put_pixel(x, y, Luma([(a * 255.0).round().clamp(0.0, 255.0) as u8]));
-        }
-    }
-    mask_img
-}
-
 pub(super) fn append_detail(target: &mut Option<String>, item: &str) {
     match target.as_mut() {
         Some(d) if !d.is_empty() => {
@@ -137,7 +123,6 @@ fn blend_stage(
     processed_top: &RgbImage,
     final_mask: Option<&GrayImage>,
     effective_mask_mode: &str,
-    effective_highres: bool,
     page_id: &PageId,
     config: &ConfigV2,
     ctx: &RunContext,
@@ -154,18 +139,10 @@ fn blend_stage(
                     blend_warnings.push(WARN_MASK_EMPTY.to_string());
                     blend_warnings.push("自动蒙版为空，保留底图，请人工复核".to_string());
                 }
-                if !effective_highres && config.output.blend_id == ids::BLEND_POISSON {
-                    blend_warnings.push("poisson_non_reconstructible_by_alpha".to_string());
-                    (
-                        poisson_blend(base, processed_top, mask_img, 120),
-                        ids::BLEND_POISSON.to_string(),
-                    )
-                } else {
-                    (
-                        blend_soft_alpha_exact(base, processed_top, mask_img),
-                        ids::BLEND_SOFT_ALPHA.to_string(),
-                    )
-                }
+                (
+                    blend_soft_alpha_exact(base, processed_top, mask_img),
+                    ids::BLEND_SOFT_ALPHA.to_string(),
+                )
             }
             None => (processed_top.clone(), ids::MASK_FULL_TOP.to_string()),
         },
@@ -190,30 +167,19 @@ fn blend_stage(
 /// Depends only on `ports`, `domain`, and deterministic algorithms; never constructs ORT sessions
 /// or hardcodes output formats.
 pub struct RenderEngine<'a> {
-    pub(crate) upscale: Option<ort::session::Session>,
     layout: Option<crate::layout_worker::Worker>,
-    layout_fallback_reason: Option<String>,
     user_models_dir: Option<std::path::PathBuf>,
     ctd_model: Option<crate::segment::ComicTextDetectorOnnx>,
-    hybrid_warnings: Vec<String>,
     aligner: Box<dyn Aligner + 'a>,
-    mask_model: Option<Box<dyn BubbleMaskModel + 'a>>,
 }
 
 impl<'a> RenderEngine<'a> {
-    pub fn new(
-        aligner: Box<dyn Aligner + 'a>,
-        mask_model: Option<Box<dyn BubbleMaskModel + 'a>>,
-    ) -> Self {
+    pub fn new(aligner: Box<dyn Aligner + 'a>) -> Self {
         Self {
             aligner,
-            mask_model,
-            upscale: None,
             layout: None,
-            layout_fallback_reason: None,
             user_models_dir: None,
             ctd_model: None,
-            hybrid_warnings: Vec::new(),
         }
     }
 
@@ -227,13 +193,8 @@ impl<'a> RenderEngine<'a> {
         self
     }
 
-    pub fn with_hybrid_warnings(mut self, warnings: Vec<String>) -> Self {
-        self.hybrid_warnings = warnings;
-        self
-    }
-
-    pub fn with_direct_resize(mask_model: Option<Box<dyn BubbleMaskModel + 'a>>) -> Self {
-        Self::new(Box::new(DirectResizeAligner), mask_model)
+    pub fn with_direct_resize() -> Self {
+        Self::new(Box::new(DirectResizeAligner))
     }
 
     /// Loads base and candidate images referenced by `plan` and delegates to `render_page`.
@@ -258,9 +219,6 @@ impl<'a> RenderEngine<'a> {
     ) -> Result<PageLayers, EngineError> {
         let page_id = plan.raw.page_id();
         let mut reports: Vec<StageReport> = Vec::new();
-        let highres = !plan.no_mask
-            && config.mask.koharu_layout
-            && config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE;
         let effective_mask_mode = if plan.no_mask {
             ids::MASK_BLANK_PROJECT
         } else {
@@ -283,9 +241,7 @@ impl<'a> RenderEngine<'a> {
         let segmented = self.run_segment_stage(
             base,
             aligned.processed_top,
-            aligned.extra_ink.as_ref(),
             effective_mask_mode,
-            highres,
             aligned.poor_alignment,
             &page_id,
             config,
@@ -293,52 +249,34 @@ impl<'a> RenderEngine<'a> {
         )?;
         reports.push(segmented.report);
 
-        // c) Top-layer enhancement stage (base remains strictly read-only)
-        let enhanced = enhance_stage::enhance_top_stage(
-            &mut self.upscale,
-            base,
-            segmented.processed_top,
-            segmented.raw_mask_opt.as_ref(),
-            segmented.effective_highres,
-            &page_id,
-            config,
-            ctx,
-        )?;
-        reports.push(enhanced.report);
-
-        // d) Mask post-processing and quality audit stage
+        // c) Mask post-processing and quality audit stage
         let final_mask = mask_post::postprocess_mask_stage(
             base,
-            &enhanced.processed_top,
+            &segmented.processed_top,
             segmented.raw_mask_opt,
-            aligned.extra_ink,
-            segmented.cached_change_support,
             segmented.review_text.as_ref(),
             effective_mask_mode,
-            segmented.effective_highres,
-            aligned.poor_alignment,
             config,
             &mut reports,
         );
 
-        // e) Blending stage -> flattened (processed_top remains untouched in PageLayers.top)
+        // d) Blending stage -> flattened (processed_top remains untouched in PageLayers.top)
         let (flattened, blend_report) = blend_stage(
             base,
-            &enhanced.processed_top,
+            &segmented.processed_top,
             final_mask.as_ref(),
             effective_mask_mode,
-            segmented.effective_highres,
             &page_id,
             config,
             ctx,
         )?;
         reports.push(blend_report);
 
-        // f) Assemble and validate PageLayers
+        // e) Assemble and validate PageLayers
         let layers = PageLayers {
             review_text: segmented.review_text,
             base: base.clone(),
-            top: enhanced.processed_top,
+            top: segmented.processed_top,
             mask: final_mask,
             flattened,
             reports,

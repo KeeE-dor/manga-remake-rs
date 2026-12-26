@@ -308,7 +308,7 @@ pub fn compute_algorithm_signature(
 
 pub fn compute_config_fingerprint(config: &ConfigV2) -> String {
     let raw = format!(
-        "v={}|align={}|mask={}|blend={}|out={}|fmt={:?}|q={}|gray={}|color={}|blur={}x{}|lvl={}/{}/{:.3}|usm={:.3}/{:.3}/{}|contract={}|feather={:.3}|nonwhite={}",
+        "v={}|align={}|mask={}|blend={}|out={}|fmt={:?}|q={}|koharu={}|roma={}|anomaly_fill={}",
         config.version,
         config.align.algorithm_id,
         config.mask.model_id,
@@ -316,19 +316,9 @@ pub fn compute_config_fingerprint(config: &ConfigV2) -> String {
         config.output.exporter_id,
         config.output.output_format,
         config.output.jpeg_quality,
-        config.enhance.auto_gray,
-        config.enhance.auto_color,
-        config.enhance.blur_filter.radius,
-        config.enhance.blur_filter.threshold,
-        config.enhance.color_level.black,
-        config.enhance.color_level.white,
-        config.enhance.color_level.gray,
-        config.enhance.usm_filter.quantity,
-        config.enhance.usm_filter.radius,
-        config.enhance.usm_filter.threshold,
-        config.mask.selection_contract,
-        config.mask.selection_feather,
-        config.mask.extract_non_white_text_alpha,
+        config.mask.koharu_layout,
+        config.mask.roma_refine,
+        config.mask.fill_anomaly_mask,
     );
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in raw.as_bytes() {
@@ -1033,7 +1023,7 @@ mod tests {
             Err(EngineError::new(
                 PipelineStage::Segment,
                 ErrorCode::MissingModel,
-                "bubble_unet.onnx 缺失",
+                "ctd.onnx 缺失",
             ))
         });
 

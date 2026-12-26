@@ -2,15 +2,13 @@ use crate::domain::{
     ids, AlignmentMetrics, AlignmentQualityGrade, ConfigV2, EngineError, ErrorCode, PageId,
     PipelineStage, StageReport, WARN_ALIGN_FALLBACK, WARN_ALIGN_NEEDS_REVIEW,
 };
-use crate::nonrigid::NonRigidRefineResult;
 use crate::ports::{Aligner, RunContext};
-use image::{GrayImage, RgbImage};
+use image::RgbImage;
 
-use super::{append_detail, DirectResizeAligner};
+use super::DirectResizeAligner;
 
 pub(super) struct AlignStageOutput {
     pub processed_top: RgbImage,
-    pub extra_ink: Option<GrayImage>,
     pub poor_alignment: bool,
     pub report: StageReport,
 }
@@ -30,24 +28,6 @@ fn classify_alignment_grade(
         AlignmentQualityGrade::Good
     };
     (grade, hard_poor, over_threshold)
-}
-
-fn try_nonrigid_refine(
-    base: &RgbImage,
-    processed_top: &mut RgbImage,
-    details: &mut Option<String>,
-) -> Option<NonRigidRefineResult> {
-    let nr = crate::nonrigid::refine_local_mesh(base, processed_top)?;
-    *processed_top = nr.image.clone();
-    append_detail(details, "+nonrigid_mesh");
-    Some(nr)
-}
-
-fn nonrigid_reason(nr: &NonRigidRefineResult) -> String {
-    format!(
-        "局部网格配准改善 MAE {:.2} -> {:.2} (valid_nodes={}/{}, max_disp={:.2}px)",
-        nr.mae_before, nr.mae_after, nr.valid_nodes, nr.total_nodes, nr.max_local_disp_px
-    )
 }
 
 pub(super) fn align_and_refine_stage(
@@ -82,14 +62,13 @@ pub(super) fn align_and_refine_stage(
     aligned.report.page_id = page_id.clone();
 
     let mut processed_top = aligned.image;
-    let mut extra_ink = None;
     let mut poor_alignment = false;
     let prev_metrics = aligned.report.alignment_metrics.clone();
 
     let uses_patch_reg = !no_mask
-        && matches!(
+        && !matches!(
             config.mask.model_id.as_str(),
-            ids::MASK_BUBBLE_UNET | ids::MASK_COMIC_TEXT_DETECTOR | ids::MASK_HYBRID_TEXT_BUBBLE
+            ids::MASK_BLANK_PROJECT | ids::MASK_FULL_TOP
         );
 
     if uses_patch_reg {
@@ -129,18 +108,7 @@ pub(super) fn align_and_refine_stage(
             }
         }
 
-        let nonrigid_res = if config.align.enable_nonrigid_refine
-            && mae(&processed_top) as f32 <= 32.0
-        {
-            try_nonrigid_refine(base, &mut processed_top, &mut aligned.report.details)
-        } else {
-            None
-        };
-
-        let mae_after = nonrigid_res
-            .as_ref()
-            .map(|nr| nr.mae_after)
-            .unwrap_or_else(|| mae(&processed_top) as f32);
+        let mae_after = mae(&processed_top) as f32;
         let review_threshold = config.align.align_review_mae_threshold;
         let (quality_grade, hard_poor, over_threshold) = classify_alignment_grade(
             mae_after,
@@ -161,9 +129,6 @@ pub(super) fn align_and_refine_stage(
             if let Some(ref fb) = aligned.report.fallback_reason {
                 reasons.push(fb.clone());
             }
-        }
-        if let Some(ref nr) = nonrigid_res {
-            reasons.push(nonrigid_reason(nr));
         }
 
         let existing_am = aligned.report.align_metrics.as_ref();
@@ -195,7 +160,6 @@ pub(super) fn align_and_refine_stage(
                 .as_ref()
                 .map(|r| r.mae_before)
                 .or_else(|| prev_metrics.as_ref().and_then(|m| m.mae_before))
-                .or_else(|| nonrigid_res.as_ref().map(|nr| nr.mae_before))
                 .or(Some(mae_initial)),
             mae_after,
             inliers,
@@ -206,17 +170,10 @@ pub(super) fn align_and_refine_stage(
                 .and_then(|m| m.median_reproj_error_px)
                 .or_else(|| existing_am.and_then(|m| m.median_reproj_error_px)),
             p95_reproj_error_px: prev_metrics.as_ref().and_then(|m| m.p95_reproj_error_px),
-            max_displacement_px: match (
-                patch_res
-                    .as_ref()
-                    .map(|r| r.max_delta_px)
-                    .or_else(|| prev_metrics.as_ref().and_then(|m| m.max_displacement_px)),
-                nonrigid_res.as_ref(),
-            ) {
-                (Some(a), Some(nr)) => Some(a.max(nr.max_local_disp_px)),
-                (None, Some(nr)) => Some(nr.max_local_disp_px),
-                (other, None) => other,
-            },
+            max_displacement_px: patch_res
+                .as_ref()
+                .map(|r| r.max_delta_px)
+                .or_else(|| prev_metrics.as_ref().and_then(|m| m.max_displacement_px)),
             quality_grade,
             reasons,
         });
@@ -247,60 +204,10 @@ pub(super) fn align_and_refine_stage(
             }
             aligned.report.warning_codes.push("对齐需复核".into());
         }
-        if config.mask.extract_non_white_text_alpha && !poor_alignment {
-            extra_ink = crate::registration::changed_ink(base, &processed_top);
-        }
-    } else if !no_mask && !poor_alignment && config.align.enable_nonrigid_refine {
-        let pre_poor = prev_metrics
-            .as_ref()
-            .map(|m| m.quality_grade == AlignmentQualityGrade::Poor)
-            .unwrap_or(false);
-        if !pre_poor {
-            if let Some(nr) =
-                try_nonrigid_refine(base, &mut processed_top, &mut aligned.report.details)
-            {
-                let (quality_grade, _, _) = classify_alignment_grade(
-                    nr.mae_after,
-                    config.align.align_review_mae_threshold,
-                    aligned.report.fallback_reason.is_some(),
-                );
-                let mut am = aligned
-                    .report
-                    .alignment_metrics
-                    .take()
-                    .unwrap_or(AlignmentMetrics {
-                        mode_used: aligned.report.actual_algorithm.clone(),
-                        mae_before: Some(nr.mae_before),
-                        mae_after: nr.mae_after,
-                        inliers: aligned.report.align_metrics.as_ref().map(|m| m.inliers),
-                        total_matches: aligned.report.align_metrics.as_ref().map(|m| m.matches),
-                        inlier_ratio: aligned.report.align_metrics.as_ref().map(|m| m.inlier_ratio),
-                        median_reproj_error_px: aligned
-                            .report
-                            .align_metrics
-                            .as_ref()
-                            .and_then(|m| m.median_reproj_error_px),
-                        p95_reproj_error_px: None,
-                        max_displacement_px: Some(nr.max_local_disp_px),
-                        quality_grade,
-                        reasons: Vec::new(),
-                    });
-                am.mae_after = nr.mae_after;
-                am.max_displacement_px = Some(
-                    am.max_displacement_px
-                        .map(|d| d.max(nr.max_local_disp_px))
-                        .unwrap_or(nr.max_local_disp_px),
-                );
-                am.quality_grade = quality_grade;
-                am.reasons.push(nonrigid_reason(&nr));
-                aligned.report.alignment_metrics = Some(am);
-            }
-        }
     }
 
     Ok(AlignStageOutput {
         processed_top,
-        extra_ink,
         poor_alignment,
         report: aligned.report,
     })

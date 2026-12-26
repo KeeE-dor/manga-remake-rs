@@ -68,60 +68,6 @@ def _load_image_tensor(image_path: Path, size: Tuple[int, int]) -> np.ndarray:
     return np.expand_dims(chw, axis=0).astype(np.float32)
 
 
-def compute_iou(pred_a: np.ndarray, pred_b: np.ndarray, threshold: float = 0.5) -> float:
-    mask_a = pred_a >= threshold
-    mask_b = pred_b >= threshold
-    inter = np.logical_and(mask_a, mask_b).sum()
-    union = np.logical_or(mask_a, mask_b).sum()
-    if union == 0:
-        return 1.0
-    return float(inter) / float(union)
-
-
-def verify_bubble_unet(
-    project_root: Path,
-    onnx_path: Path,
-    image_path: Optional[Path] = None,
-    seed: int = 42,
-) -> Tuple[bool, float, float]:
-    """Compare bubble_unet.onnx against PyTorch ResNetUNet."""
-    from ResNetUNet import ResNetUNet  # type: ignore
-
-    ckpt_path = project_root / "weight" / "20260111_051417_best_loss_0.0260_fp16.pth"
-    if not onnx_path.exists():
-        raise FileNotFoundError(f"ONNX model not found: {onnx_path}")
-    if not ckpt_path.exists():
-        raise FileNotFoundError(f"PyTorch checkpoint not found: {ckpt_path}")
-
-    torch_model = ResNetUNet(n_channels=3, n_classes=1, local_model=True)
-    raw = torch.load(os.fspath(ckpt_path), map_location="cpu")
-    torch_model.load_state_dict(_extract_state_dict(raw), strict=False)
-    torch_model = torch_model.float().eval()
-
-    if image_path is not None:
-        x_np = _load_image_tensor(image_path, (512, 512))
-    else:
-        rng = np.random.default_rng(seed)
-        x_np = rng.random((1, 3, 512, 512), dtype=np.float32)
-
-    with torch.no_grad():
-        torch_out = torch_model(torch.from_numpy(x_np)).cpu().numpy()
-
-    sess = ort.InferenceSession(os.fspath(onnx_path), providers=["CPUExecutionProvider"])
-    input_name = sess.get_inputs()[0].name
-    onnx_out = sess.run(None, {input_name: x_np})[0]
-
-    max_abs_diff = float(np.max(np.abs(torch_out - onnx_out)))
-    iou = compute_iou(torch_out, onnx_out, threshold=0.5)
-    passed = (max_abs_diff < 1e-3) and (iou > 0.99)
-
-    print(
-        f"[bubble_unet] max_abs_diff={max_abs_diff:.6e}, iou={iou:.6f}, "
-        f"passed={passed} (req: max_abs_diff < 1e-3, iou > 0.99)"
-    )
-    return passed, max_abs_diff, iou
-
-
 def verify_matcher_resnet50(
     project_root: Path,
     onnx_path: Path,
@@ -177,14 +123,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     project_root, _, models_dir = resolve_paths()
 
-    unet_onnx = models_dir / "bubble_unet.onnx"
     resnet_onnx = models_dir / "matcher_resnet50.onnx"
-
-    try:
-        unet_ok, _, _ = verify_bubble_unet(project_root, unet_onnx, image_path=args.image, seed=args.seed)
-    except Exception as exc:
-        print(f"[ERROR] bubble_unet verification failed: {exc}")
-        return 1
 
     resnet_ok = True
     if resnet_onnx.exists():
@@ -198,7 +137,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         print(f"[INFO] Optional {resnet_onnx} not found; skipping ResNet50 verification.")
 
-    return 0 if (unet_ok and resnet_ok) else 1
+    return 0 if resnet_ok else 1
 
 
 if __name__ == "__main__":

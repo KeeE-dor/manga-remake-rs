@@ -16,15 +16,14 @@ pub enum AlignMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SegmentModel {
-    ResNetUNet,
-    ComicTextDetector,
+    #[serde(alias = "ResNetUNet", alias = "ComicTextDetector")]
     HybridTextBubble,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlendMode {
+    #[serde(alias = "Poisson")]
     SoftAlpha,
-    Poisson,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,58 +39,6 @@ pub enum OutputFormat {
     Png,
     Jpg,
     Webp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct BlurFilterConfig {
-    pub radius: u32,
-    pub threshold: u8,
-}
-
-impl Default for BlurFilterConfig {
-    fn default() -> Self {
-        Self {
-            radius: 3,
-            threshold: 15,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ColorLevelConfig {
-    pub black: u8,
-    pub white: u8,
-    pub gray: f32,
-}
-
-impl Default for ColorLevelConfig {
-    fn default() -> Self {
-        Self {
-            black: 0,
-            white: 255,
-            gray: 1.0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UsmFilterConfig {
-    pub quantity: f32,
-    pub radius: f32,
-    pub threshold: u8,
-}
-
-impl Default for UsmFilterConfig {
-    fn default() -> Self {
-        Self {
-            quantity: 50.0,
-            radius: 1.0,
-            threshold: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,22 +58,11 @@ pub struct RemakeConfig {
     pub tiled_inference: bool,
     pub tile_size: u32,
     pub tile_overlap: u32,
-    pub extract_non_white_text_alpha: bool,
-    pub preserve_bubble_border: bool,
     pub roma_refine: bool,
     pub koharu_layout: bool,
     #[serde(default)]
     pub fill_anomaly_mask: bool,
-    pub enable_nonrigid_refine: bool,
     pub align_review_mae_threshold: f32,
-    pub enable_bubble_upscale: bool,
-    pub auto_gray: bool,
-    pub auto_color: bool,
-    pub blur_filter: BlurFilterConfig,
-    pub color_level: ColorLevelConfig,
-    pub usm_filter: UsmFilterConfig,
-    pub selection_contract: u32,
-    pub selection_feather: f32,
     pub blend_mode: BlendMode,
     pub output_mode: OutputMode,
     pub output_format: OutputFormat,
@@ -152,25 +88,14 @@ impl Default for RemakeConfig {
             matcher_model: MatcherModel::ResNet50,
             use_gpu_directml: cfg!(any(windows, target_os = "macos")),
             align_mode: AlignMode::DirectResize,
-            segment_model: SegmentModel::ResNetUNet,
+            segment_model: SegmentModel::HybridTextBubble,
             tiled_inference: false,
             tile_size: 1024,
             tile_overlap: 128,
-            extract_non_white_text_alpha: true,
-            preserve_bubble_border: true,
-            roma_refine: false,
-            koharu_layout: false,
+            roma_refine: true,
+            koharu_layout: true,
             fill_anomaly_mask: false,
-            enable_nonrigid_refine: false,
             align_review_mae_threshold: 28.0,
-            enable_bubble_upscale: false,
-            auto_gray: true,
-            auto_color: true,
-            blur_filter: BlurFilterConfig::default(),
-            color_level: ColorLevelConfig::default(),
-            usm_filter: UsmFilterConfig::default(),
-            selection_contract: 0,
-            selection_feather: 0.0,
             blend_mode: BlendMode::SoftAlpha,
             output_mode: OutputMode::DirectImage,
             output_format: OutputFormat::Png,

@@ -134,8 +134,8 @@
         });
         let mut auto = blank_layers.clone();
         let report = auto.reports.last_mut().unwrap();
-        report.actual_algorithm = ids::MASK_BUBBLE_UNET.to_string();
-        report.requested_algorithm = ids::MASK_BUBBLE_UNET.to_string();
+        report.actual_algorithm = ids::MASK_HYBRID_TEXT_BUBBLE.to_string();
+        report.requested_algorithm = ids::MASK_HYBRID_TEXT_BUBBLE.to_string();
         assert!(!is_blank_project(&auto));
         assert!(is_blank_project(&blank_layers));
         let err = exporter
@@ -156,20 +156,7 @@
     #[test]
     fn test_layered_dir_exporter_preserves_unblended_top_and_legacy_bg_compat() {
         let dir = make_temp_dir("layered");
-        let mut layers = make_sample_layers();
-        layers.reports.push(StageReport {
-            page_id: make_page_id("01.png"),
-            stage: PipelineStage::Blend,
-            requested_algorithm: ids::BLEND_POISSON.to_string(),
-            actual_algorithm: ids::BLEND_POISSON.to_string(),
-            device: "cpu".to_string(),
-            elapsed_ms: 2,
-            warning_codes: vec!["poisson_non_reconstructible_by_alpha".to_string()],
-            fallback_reason: None,
-            align_metrics: None,
-            alignment_metrics: None,
-            details: None,
-        });
+        let layers = make_sample_layers();
 
         let exporter = LayeredDirExporter::new();
         let plan = OutputPlan {
@@ -196,11 +183,8 @@
         assert_ne!(top_decoded, preview_decoded, "top.png must stay unblended");
 
         let json = fs::read_to_string(out_dir.join("manifest.json")).expect("read manifest");
-        assert!(json.contains("\"poisson_non_reconstructible_by_alpha\": true"));
-        assert!(manifest
-            .warnings
-            .iter()
-            .any(|w| w == "poisson_non_reconstructible_by_alpha"));
+        assert!(json.contains("\"stage_reports\""));
+        assert!(manifest.warnings.is_empty());
 
         // Legacy bg.png compatibility
         let legacy_dir = dir.join("legacy_dir");

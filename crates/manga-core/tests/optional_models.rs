@@ -1,4 +1,4 @@
-use image::{GrayImage, Luma, Rgb, RgbImage};
+use image::{Rgb, RgbImage};
 use manga_core::adapters::onnx::{dino_descriptor, verify_weight, ActualDevice, SessionManager};
 use manga_core::matcher::ResNet50FeatureExtractor;
 use manga_core::ports::{FeatureExtractor, RunContext};
@@ -69,17 +69,4 @@ fn live_dino_and_upscale() {
     let different = cos(&pair[0].vector, &solo[0].vector);
     eprintln!("DINO similarity same={same} different={different}");
     assert!(same > 0.99 && same > different);
-    let sr = root.join("mangajanai_x2.onnx");
-    verify_weight(&sr).unwrap();
-    let mut session = manga_core::ort_session::build_session(&sr, gpu).unwrap();
-    let base = RgbImage::from_fn(95, 111, |x, y| Rgb([((3 * x + 5 * y) % 250) as u8; 3]));
-    let mask = GrayImage::from_fn(95, 111, |x, y| {
-        Luma([if x < 45 && y < 67 { 255 } else { 0 }])
-    });
-    let result = manga_core::upscale::upscale_bubble_rois(&base, &mask, &mut session, 8).unwrap();
-    assert_eq!(result.dimensions(), base.dimensions());
-    assert!(base
-        .enumerate_pixels()
-        .all(|(x, y, p)| mask[(x, y)][0] > 0 || *p == result[(x, y)]));
-    assert!(result != base);
 }

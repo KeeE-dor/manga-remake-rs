@@ -4,7 +4,7 @@ pub mod types;
 
 pub use config_v2::{
     ids, migrate_legacy_config, AlignConfig, ConfigMigrationReport, ConfigV2,
-    ConfigValidationError, EnhanceConfig, MatchConfig, MaskConfig, OutputConfig, RawConfigValue,
+    ConfigValidationError, MatchConfig, MaskConfig, OutputConfig, RawConfigValue,
     ResourceConfig, CONFIG_V2_VERSION,
 };
 pub use error::{EngineError, ErrorCode, PipelineStage};
@@ -18,7 +18,7 @@ pub use types::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AlignMode, BlendMode, ColorLevelConfig, MatcherModel, OutputMode, RemakeConfig, SegmentModel};
+    use crate::config::{AlignMode, BlendMode, MatcherModel, OutputMode, RemakeConfig, SegmentModel};
     use crate::ort_session::CoreError;
     use crate::split::CropRegion;
     use image::{GrayImage, RgbImage};
@@ -148,8 +148,8 @@ mod tests {
         let legacy = RemakeConfig {
             matcher_model: MatcherModel::Dinov2,
             align_mode: AlignMode::Tps,
-            segment_model: SegmentModel::ComicTextDetector,
-            blend_mode: BlendMode::Poisson,
+            segment_model: SegmentModel::HybridTextBubble,
+            blend_mode: BlendMode::SoftAlpha,
             output_mode: OutputMode::NativePsd,
             similar_threshold: 0.82,
             ..Default::default()
@@ -167,8 +167,8 @@ mod tests {
         assert_eq!(report1.config.version, CONFIG_V2_VERSION);
         assert_eq!(report1.config.matching.matcher_id, ids::MATCHER_DINOV2);
         assert_eq!(report1.config.align.algorithm_id, ids::ALIGN_XFEAT_TPS);
-        assert_eq!(report1.config.mask.model_id, ids::MASK_COMIC_TEXT_DETECTOR);
-        assert_eq!(report1.config.output.blend_id, ids::BLEND_POISSON);
+        assert_eq!(report1.config.mask.model_id, ids::MASK_HYBRID_TEXT_BUBBLE);
+        assert_eq!(report1.config.output.blend_id, ids::BLEND_SOFT_ALPHA);
         assert_eq!(report1.config.output.exporter_id, ids::EXPORT_NATIVE_PSD);
         assert_eq!(report1.preserved_unknown_keys.len(), 2);
         assert_eq!(report1.config.unknown_fields, unknown);
@@ -186,23 +186,14 @@ mod tests {
 
         cfg.matching.similar_threshold = 1.5;
         cfg.mask.tile_size = 32;
-        cfg.enhance.color_level = ColorLevelConfig {
-            black: 200,
-            white: 100,
-            gray: 0.0,
-        };
         cfg.output.jpeg_quality = 0;
-        cfg.mask.selection_feather = -1.0;
         cfg.output.output_root = Some(PathBuf::new());
 
         let errs = cfg.validate().expect_err("must reject invalid config");
         let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
         assert!(fields.contains(&"matching.similar_threshold"));
         assert!(fields.contains(&"mask.tile_size"));
-        assert!(fields.contains(&"enhance.color_level"));
-        assert!(fields.contains(&"enhance.color_level.gray"));
         assert!(fields.contains(&"output.jpeg_quality"));
-        assert!(fields.contains(&"mask.selection_feather"));
         assert!(fields.contains(&"output.output_root"));
 
         let mut overlap_cfg = ConfigV2::default();
@@ -255,38 +246,37 @@ mod tests {
         let minimal_legacy_json = r#"{
             "match_to_dir": "raw",
             "match_from_dir": "cand",
-            "similar_threshold": 0.8
+            "similar_threshold": 0.8,
+            "segment_model": "ResNetUNet",
+            "blend_mode": "Poisson"
         }"#;
         let legacy: RemakeConfig =
             serde_json::from_str(minimal_legacy_json).expect("minimal legacy config deserializes");
         assert_eq!(legacy.match_to_dir, PathBuf::from("raw"));
         assert!((legacy.similar_threshold - 0.8).abs() < 1e-6);
-        assert!(legacy.preserve_bubble_border);
-        assert!(!legacy.enable_nonrigid_refine);
         assert!((legacy.align_review_mae_threshold - 28.0).abs() < 1e-6);
-        assert_eq!(legacy.segment_model, SegmentModel::ResNetUNet);
+        assert_eq!(legacy.segment_model, SegmentModel::HybridTextBubble);
+        assert_eq!(legacy.blend_mode, BlendMode::SoftAlpha);
         assert_eq!(legacy.tile_size, 1024);
 
         let minimal_v2_json = r#"{
             "matching": { "similar_threshold": 0.85 },
             "align": { "algorithm_id": "align.xfeat_homography" },
-            "mask": { "model_id": "mask.hybrid_text_bubble" }
+            "mask": { "model_id": "mask.bubble_unet" },
+            "output": { "blend_id": "blend.poisson" }
         }"#;
         let v2: ConfigV2 =
             serde_json::from_str(minimal_v2_json).expect("minimal v2 config deserializes");
         assert_eq!(v2.version, CONFIG_V2_VERSION);
         assert!((v2.matching.similar_threshold - 0.85).abs() < 1e-6);
-        assert!(!v2.align.enable_nonrigid_refine);
         assert!((v2.align.align_review_mae_threshold - 28.0).abs() < 1e-6);
-        assert!(v2.mask.preserve_bubble_border);
         assert_eq!(v2.mask.model_id, ids::MASK_HYBRID_TEXT_BUBBLE);
+        assert_eq!(v2.output.blend_id, ids::BLEND_SOFT_ALPHA);
 
         let back_legacy = v2.to_legacy();
         assert_eq!(back_legacy.segment_model, SegmentModel::HybridTextBubble);
         let roundtrip_v2 = ConfigV2::from_legacy(&back_legacy);
         assert_eq!(roundtrip_v2.mask.model_id, ids::MASK_HYBRID_TEXT_BUBBLE);
-        assert!(roundtrip_v2.mask.preserve_bubble_border);
-        assert!(!roundtrip_v2.align.enable_nonrigid_refine);
         assert!((roundtrip_v2.align.align_review_mae_threshold - 28.0).abs() < 1e-6);
 
         assert!(warning_requires_review(WARN_ALIGN_NEEDS_REVIEW));

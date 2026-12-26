@@ -100,9 +100,8 @@ impl Exporter for LayeredDirExporter {
         output_files.push("preview.png");
         output_files.push("manifest.json");
 
-        let poisson_note = has_poisson_blend(layers);
         let manifest_json =
-            build_layered_manifest_json(target, self.id(), &output_files, layers, poisson_note);
+            build_layered_manifest_json(target, self.id(), &output_files, layers);
         fs::write(&manifest_tmp, manifest_json.as_bytes()).map_err(|e| {
             EngineError::new(
                 PipelineStage::Export,
@@ -131,14 +130,7 @@ impl Exporter for LayeredDirExporter {
         commit_temp_path(&mut guard, &final_dir, target.conflict_policy, &target.page_id)?;
 
         let written_files = output_files.into_iter().map(|f| final_dir.join(f)).collect();
-        let mut warnings = collect_report_warnings(layers);
-        if poisson_note
-            && !warnings
-                .iter()
-                .any(|w| w == "poisson_non_reconstructible_by_alpha")
-        {
-            warnings.push("poisson_non_reconstructible_by_alpha".to_string());
-        }
+        let warnings = collect_report_warnings(layers);
 
         Ok(OutputManifest {
             page_id: target.page_id.clone(),

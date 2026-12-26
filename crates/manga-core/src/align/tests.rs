@@ -410,7 +410,7 @@
             AlignQualityThresholds::default(),
             false,
         );
-        let mut engine = RenderEngine::new(Box::new(aligner), None);
+        let mut engine = RenderEngine::new(Box::new(aligner));
 
         let base = RgbImage::from_pixel(120, 120, Rgb([20, 20, 20]));
         let mut top = RgbImage::from_pixel(120, 120, Rgb([10, 10, 10]));
@@ -432,10 +432,6 @@
         };
         let mut cfg = ConfigV2::default();
         cfg.mask.model_id = ids::MASK_BLANK_PROJECT.to_string();
-        cfg.enhance.auto_color = false;
-        cfg.enhance.auto_gray = false;
-        cfg.enhance.blur_filter.radius = 0;
-        cfg.enhance.usm_filter.quantity = 0.0;
 
         let layers = engine
             .render_page(&base, &top, &plan, &cfg, &RunContext::new())

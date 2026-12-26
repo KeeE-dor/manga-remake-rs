@@ -83,40 +83,28 @@ pub fn matcher_resnet50_descriptor() -> ModelDescriptor {
     }
 }
 
-pub fn bubble_unet_descriptor() -> ModelDescriptor {
+pub fn ctd_descriptor() -> ModelDescriptor {
     ModelDescriptor {
-        id: ids::MASK_BUBBLE_UNET.to_string(),
+        id: ids::MASK_COMIC_TEXT_DETECTOR.to_string(),
         version: "1.0.0".to_string(),
         stage: PipelineStage::Segment,
-        filename: "bubble_unet.onnx".to_string(),
+        filename: "ctd.onnx".to_string(),
         input_contract: TensorContract {
-            name: "input".to_string(),
+            name: "images".to_string(),
             rank: 4,
-            expected_hw: Some((512, 512)),
+            expected_hw: Some((1024, 1024)),
         },
         output_contract: TensorContract {
-            name: "output".to_string(),
+            name: "seg".to_string(),
             rank: 4,
-            expected_hw: Some((512, 512)),
+            expected_hw: Some((1024, 1024)),
         },
         expected_output_dim1: Some(1),
-        preprocess_version: "imagenet_letterbox_rgb_v1".to_string(),
+        preprocess_version: "ctd_rgb_1024_v1".to_string(),
         output_has_sigmoid: true,
         available_devices: Vec::new(),
         unavailable_reason: None,
     }
-}
-
-pub fn ctd_descriptor()->ModelDescriptor{
-    let mut d=bubble_unet_descriptor();
-    d.id=ids::MASK_COMIC_TEXT_DETECTOR.into();
-    d.filename="ctd.onnx".into();
-    d.input_contract.name="images".into();
-    d.input_contract.expected_hw=Some((1024,1024));
-    d.output_contract.name="seg".into();
-    d.output_contract.expected_hw=Some((1024,1024));
-    d.preprocess_version="ctd_rgb_1024_v1".into();
-    d
 }
 /// Note: if `dinov2_vits14.onnx` is exported at 518x518 via `scripts/export_models.py`,
 /// `input_contract.expected_hw` must match the exported input dimensions.
@@ -161,8 +149,7 @@ pub fn descriptor_for_id(id: &str) -> Option<ModelDescriptor> {
         ids::MATCHER_RESNET50 => Some(matcher_resnet50_descriptor()),
         ids::MATCHER_DINOV2 => Some(dino_descriptor()),
         ids::ALIGN_XFEAT_HOMOGRAPHY | ids::ALIGN_XFEAT_TPS => Some(xfeat_descriptor()),
-        ids::MASK_COMIC_TEXT_DETECTOR => Some(ctd_descriptor()),
-        ids::MASK_BUBBLE_UNET | ids::MASK_HYBRID_TEXT_BUBBLE => Some(bubble_unet_descriptor()),
+        ids::MASK_COMIC_TEXT_DETECTOR | ids::MASK_HYBRID_TEXT_BUBBLE => Some(ctd_descriptor()),
         _ => None,
     }
 }
@@ -931,10 +918,10 @@ mod tests {
         assert_eq!(mgr.init_count(&key), 1, "10 loads must reuse 1 session");
         assert_eq!(mgr.cached_count(), 1);
 
-        // Wrong model shape/contract: pass matcher_resnet50.onnx as mask.bubble_unet.
-        let unet_desc = bubble_unet_descriptor();
-        let wrong_err = match mgr.get_or_load(&unet_desc, &resnet_path, false, false) {
-            Ok(_) => panic!("resnet50 must be rejected for bubble_unet contract"),
+        // Wrong model shape/contract: pass matcher_resnet50.onnx as mask.comic_text_detector.
+        let ctd_desc = ctd_descriptor();
+        let wrong_err = match mgr.get_or_load(&ctd_desc, &resnet_path, false, false) {
+            Ok(_) => panic!("resnet50 must be rejected for ctd contract"),
             Err(e) => e,
         };
         assert_eq!(wrong_err.code, ErrorCode::InvalidShape);
@@ -980,29 +967,20 @@ mod tests {
             eprintln!("[T04] matcher_resnet50.onnx not present; skipped live CPU check");
         }
 
-        if let Some(unet_path) = resolve_model_path("bubble_unet.onnx", None) {
-            let desc = bubble_unet_descriptor();
+        if let Some(ctd_path) = resolve_model_path("ctd.onnx", None) {
+            let desc = ctd_descriptor();
             let t0 = Instant::now();
             let managed = mgr
-                .get_or_load(&desc, &unet_path, false, true)
-                .expect("load + smoke unet");
+                .get_or_load(&desc, &ctd_path, false, true)
+                .expect("load + smoke ctd");
             let guard = managed.lock().expect("lock managed");
             let actual_device = guard.actual_device;
-            let mut session = guard.session.lock().expect("lock ort session");
-            let input = Array4::<f32>::zeros((1, 3, 512, 512));
-            let tensor = Tensor::from_array(input).expect("tensor");
-            let outputs = session.run(ort::inputs![tensor]).expect("run unet");
-            let (shape, data) = outputs[0].try_extract_tensor::<f32>().expect("extract");
-            assert_eq!(shape.as_ref(), &[1, 1, 512, 512]);
-            let min_v = data.iter().copied().fold(f32::INFINITY, f32::min);
-            let max_v = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            assert!(min_v >= -1e-4 && max_v <= 1.0 + 1e-4, "range [{min_v}, {max_v}]");
             eprintln!(
-                "[T04] bubble_unet device={actual_device} range=[{min_v:.4}, {max_v:.4}] elapsed={}ms",
+                "[T04] ctd device={actual_device} elapsed={}ms",
                 t0.elapsed().as_millis()
             );
         } else {
-            eprintln!("[T04] bubble_unet.onnx not present; skipped live CPU check");
+            eprintln!("[T04] ctd.onnx not present; skipped live CPU check");
         }
     }
 

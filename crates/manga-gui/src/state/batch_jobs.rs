@@ -136,14 +136,10 @@ impl AppState {
             self.status_message = format!("错误：{msg}");
             return false;
         }
-        let mut active = self.config.clone();
-        if no_mask {
-            active.segment_model = SegmentModel::ResNetUNet;
-            active.enable_bubble_upscale = false;
-        }
-        let blockers = unavailable_render_capability_warnings_with_registry(
-            &active,
+        let blockers = unavailable_render_capability_warnings_for_mode(
+            &self.config,
             &self.runtime.capabilities,
+            no_mask,
         );
         if !blockers.is_empty() {
             let msg = format!("已阻止批量导出：{}", blockers.join("；"));
@@ -717,7 +713,7 @@ fn compute_batch_fingerprint_and_load_prior(
     let weights = if no_mask {
         Some("blank".to_string())
     } else {
-        manga_core::adapters::resolve_model_path("bubble_unet.onnx", None)
+        manga_core::adapters::resolve_model_path("ctd.onnx", None)
             .and_then(|p| manga_core::split::compute_file_fingerprint(&p).ok())
     };
     let mut files = Vec::new();
@@ -725,12 +721,6 @@ fn compute_batch_fingerprint_and_load_prior(
         files.extend(["xfeat_backbone.onnx", "xfeat_backbone.onnx.data"]);
     }
     if !no_mask {
-        if cfg.segment_model != SegmentModel::ResNetUNet {
-            files.push("ctd.onnx");
-        }
-        if cfg.enable_bubble_upscale {
-            files.push("mangajanai_x2.onnx");
-        }
         if cfg.koharu_layout {
             files.push("koharu.safetensors");
             if cfg.roma_refine {

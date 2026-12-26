@@ -50,10 +50,8 @@ fn e2e_real_manga_all_features() {
     for name in [
         "matcher_resnet50.onnx",
         "dinov2_vits14.onnx",
-        "bubble_unet.onnx",
         "ctd.onnx",
         "xfeat_backbone.onnx",
-        "mangajanai_x2.onnx",
         "koharu.safetensors",
         "roma.pt",
     ] {
@@ -216,8 +214,6 @@ fn e2e_real_manga_all_features() {
     let legacy_cfg = RemakeConfig {
         koharu_layout: true,
         roma_refine: true,
-        extract_non_white_text_alpha: true,
-        preserve_bubble_border: true,
         tiled_inference: true,
         ..Default::default()
     };

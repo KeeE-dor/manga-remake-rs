@@ -1,6 +1,5 @@
 use crate::config::{
-    AlignMode, BlendMode, BlurFilterConfig, ColorLevelConfig, MatcherModel, OutputFormat,
-    OutputMode, RemakeConfig, SegmentModel, UsmFilterConfig,
+    AlignMode, BlendMode, MatcherModel, OutputFormat, OutputMode, RemakeConfig, SegmentModel,
 };
 use crate::domain::types::ConflictPolicy;
 use serde::{Deserialize, Serialize};
@@ -19,16 +18,12 @@ pub mod ids {
     pub const ALIGN_XFEAT_HOMOGRAPHY: &str = "align.xfeat_homography";
     pub const ALIGN_XFEAT_TPS: &str = "align.xfeat_tps";
 
-    pub const MASK_BUBBLE_UNET: &str = "mask.bubble_unet";
     pub const MASK_COMIC_TEXT_DETECTOR: &str = "mask.comic_text_detector";
     pub const MASK_HYBRID_TEXT_BUBBLE: &str = "mask.hybrid_text_bubble";
     pub const MASK_BLANK_PROJECT: &str = "mask.blank_project";
     pub const MASK_FULL_TOP: &str = "mask.full_top";
 
-    pub const UPSCALE_MANGAJANAI_2X: &str = "upscale.mangajanai_2x";
-
     pub const BLEND_SOFT_ALPHA: &str = "blend.soft_alpha";
-    pub const BLEND_POISSON: &str = "blend.poisson";
 
     pub const EXPORT_IMAGE: &str = "export.image";
     pub const EXPORT_LAYERED_DIR: &str = "export.layered_dir";
@@ -67,37 +62,46 @@ pub struct MatchConfig {
 #[serde(default)]
 pub struct AlignConfig {
     pub algorithm_id: String,
-    pub enable_nonrigid_refine: bool,
     pub align_review_mae_threshold: f32,
+}
+
+fn deserialize_mask_model_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.as_str() {
+        "mask.bubble_unet" | ids::MASK_COMIC_TEXT_DETECTOR => {
+            Ok(ids::MASK_HYBRID_TEXT_BUBBLE.to_string())
+        }
+        _ => Ok(raw),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaskConfig {
+    #[serde(deserialize_with = "deserialize_mask_model_id")]
     pub model_id: String,
     pub tiled_inference: bool,
     pub tile_size: u32,
     pub tile_overlap: u32,
-    pub extract_non_white_text_alpha: bool,
-    pub preserve_bubble_border: bool,
     pub roma_refine: bool,
     pub koharu_layout: bool,
     #[serde(default)]
     pub fill_anomaly_mask: bool,
-    pub selection_contract: u32,
-    pub selection_feather: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct EnhanceConfig {
-    pub enable_bubble_upscale: bool,
-    pub upscale_model_id: Option<String>,
-    pub auto_gray: bool,
-    pub auto_color: bool,
-    pub blur_filter: BlurFilterConfig,
-    pub color_level: ColorLevelConfig,
-    pub usm_filter: UsmFilterConfig,
+fn deserialize_blend_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    if raw == "blend.poisson" {
+        Ok(ids::BLEND_SOFT_ALPHA.to_string())
+    } else {
+        Ok(raw)
+    }
 }
 
 fn deserialize_exporter_id<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -116,6 +120,7 @@ where
 #[serde(default)]
 pub struct OutputConfig {
     pub output_root: Option<PathBuf>,
+    #[serde(deserialize_with = "deserialize_blend_id")]
     pub blend_id: String,
     #[serde(deserialize_with = "deserialize_exporter_id")]
     pub exporter_id: String,
@@ -166,7 +171,6 @@ pub struct ConfigV2 {
     pub matching: MatchConfig,
     pub align: AlignConfig,
     pub mask: MaskConfig,
-    pub enhance: EnhanceConfig,
     pub output: OutputConfig,
     pub resource: ResourceConfig,
     #[serde(flatten)]
@@ -194,7 +198,6 @@ impl Default for AlignConfig {
         let d = RemakeConfig::default();
         Self {
             algorithm_id: ids::ALIGN_DIRECT_RESIZE.to_string(),
-            enable_nonrigid_refine: d.enable_nonrigid_refine,
             align_review_mae_threshold: d.align_review_mae_threshold,
         }
     }
@@ -204,32 +207,13 @@ impl Default for MaskConfig {
     fn default() -> Self {
         let d = RemakeConfig::default();
         Self {
-            model_id: ids::MASK_BUBBLE_UNET.to_string(),
+            model_id: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
             tiled_inference: d.tiled_inference,
             tile_size: d.tile_size,
             tile_overlap: d.tile_overlap,
-            extract_non_white_text_alpha: d.extract_non_white_text_alpha,
-            preserve_bubble_border: d.preserve_bubble_border,
             roma_refine: d.roma_refine,
             koharu_layout: d.koharu_layout,
             fill_anomaly_mask: d.fill_anomaly_mask,
-            selection_contract: d.selection_contract,
-            selection_feather: d.selection_feather,
-        }
-    }
-}
-
-impl Default for EnhanceConfig {
-    fn default() -> Self {
-        let d = RemakeConfig::default();
-        Self {
-            enable_bubble_upscale: d.enable_bubble_upscale,
-            upscale_model_id: None,
-            auto_gray: d.auto_gray,
-            auto_color: d.auto_color,
-            blur_filter: d.blur_filter,
-            color_level: d.color_level,
-            usm_filter: d.usm_filter,
         }
     }
 }
@@ -288,14 +272,11 @@ impl ConfigV2 {
         }
         .to_string();
         let mask_id = match legacy.segment_model {
-            SegmentModel::ResNetUNet => ids::MASK_BUBBLE_UNET,
-            SegmentModel::ComicTextDetector => ids::MASK_COMIC_TEXT_DETECTOR,
             SegmentModel::HybridTextBubble => ids::MASK_HYBRID_TEXT_BUBBLE,
         }
         .to_string();
         let blend_id = match legacy.blend_mode {
             BlendMode::SoftAlpha => ids::BLEND_SOFT_ALPHA,
-            BlendMode::Poisson => ids::BLEND_POISSON,
         }
         .to_string();
         let exporter_id = match legacy.output_mode {
@@ -319,7 +300,6 @@ impl ConfigV2 {
             },
             align: AlignConfig {
                 algorithm_id: align_id,
-                enable_nonrigid_refine: legacy.enable_nonrigid_refine,
                 align_review_mae_threshold: legacy.align_review_mae_threshold,
             },
             mask: MaskConfig {
@@ -327,26 +307,9 @@ impl ConfigV2 {
                 tiled_inference: legacy.tiled_inference,
                 tile_size: legacy.tile_size,
                 tile_overlap: legacy.tile_overlap,
-                extract_non_white_text_alpha: legacy.extract_non_white_text_alpha,
-                preserve_bubble_border: legacy.preserve_bubble_border,
                 roma_refine: legacy.roma_refine,
                 koharu_layout: legacy.koharu_layout,
                 fill_anomaly_mask: legacy.fill_anomaly_mask,
-                selection_contract: legacy.selection_contract,
-                selection_feather: legacy.selection_feather,
-            },
-            enhance: EnhanceConfig {
-                enable_bubble_upscale: legacy.enable_bubble_upscale,
-                upscale_model_id: if legacy.enable_bubble_upscale {
-                    Some(ids::UPSCALE_MANGAJANAI_2X.to_string())
-                } else {
-                    None
-                },
-                auto_gray: legacy.auto_gray,
-                auto_color: legacy.auto_color,
-                blur_filter: legacy.blur_filter,
-                color_level: legacy.color_level,
-                usm_filter: legacy.usm_filter,
             },
             output: OutputConfig {
                 output_root: None,
@@ -376,15 +339,8 @@ impl ConfigV2 {
             ids::ALIGN_XFEAT_TPS => AlignMode::Tps,
             _ => AlignMode::Homography,
         };
-        let segment_model = match self.mask.model_id.as_str() {
-            ids::MASK_COMIC_TEXT_DETECTOR => SegmentModel::ComicTextDetector,
-            ids::MASK_HYBRID_TEXT_BUBBLE => SegmentModel::HybridTextBubble,
-            _ => SegmentModel::ResNetUNet,
-        };
-        let blend_mode = match self.output.blend_id.as_str() {
-            ids::BLEND_POISSON => BlendMode::Poisson,
-            _ => BlendMode::SoftAlpha,
-        };
+        let segment_model = SegmentModel::HybridTextBubble;
+        let blend_mode = BlendMode::SoftAlpha;
         let output_mode = match self.output.exporter_id.as_str() {
             ids::EXPORT_NATIVE_PSD | "export.photoshop" => OutputMode::NativePsd,
             ids::EXPORT_LAYERED_DIR => OutputMode::LayeredFolder,
@@ -405,21 +361,10 @@ impl ConfigV2 {
             tiled_inference: self.mask.tiled_inference,
             tile_size: self.mask.tile_size,
             tile_overlap: self.mask.tile_overlap,
-            extract_non_white_text_alpha: self.mask.extract_non_white_text_alpha,
-            preserve_bubble_border: self.mask.preserve_bubble_border,
             roma_refine: self.mask.roma_refine,
             koharu_layout: self.mask.koharu_layout,
             fill_anomaly_mask: self.mask.fill_anomaly_mask,
-            enable_nonrigid_refine: self.align.enable_nonrigid_refine,
             align_review_mae_threshold: self.align.align_review_mae_threshold,
-            enable_bubble_upscale: self.enhance.enable_bubble_upscale,
-            auto_gray: self.enhance.auto_gray,
-            auto_color: self.enhance.auto_color,
-            blur_filter: self.enhance.blur_filter,
-            color_level: self.enhance.color_level,
-            usm_filter: self.enhance.usm_filter,
-            selection_contract: self.mask.selection_contract,
-            selection_feather: self.mask.selection_feather,
             blend_mode,
             output_mode,
             output_format: self.output.output_format,
@@ -462,40 +407,10 @@ impl ConfigV2 {
             ));
         }
 
-        if self.enhance.color_level.black >= self.enhance.color_level.white {
-            errors.push(ConfigValidationError::new(
-                "enhance.color_level",
-                format!(
-                    "色阶黑场 ({}) 必须小于白场 ({})",
-                    self.enhance.color_level.black, self.enhance.color_level.white
-                ),
-            ));
-        }
-
-        if !self.enhance.color_level.gray.is_finite() || self.enhance.color_level.gray <= 0.0 {
-            errors.push(ConfigValidationError::new(
-                "enhance.color_level.gray",
-                format!(
-                    "灰场伽马必须为正有限数，当前值 {}",
-                    self.enhance.color_level.gray
-                ),
-            ));
-        }
-
         if !(1..=100).contains(&self.output.jpeg_quality) {
             errors.push(ConfigValidationError::new(
                 "output.jpeg_quality",
                 format!("必须在 1..=100 范围内，当前值 {}", self.output.jpeg_quality),
-            ));
-        }
-
-        if !self.mask.selection_feather.is_finite() || self.mask.selection_feather < 0.0 {
-            errors.push(ConfigValidationError::new(
-                "mask.selection_feather",
-                format!(
-                    "羽化半径必须 >= 0.0 且为有限数，当前值 {}",
-                    self.mask.selection_feather
-                ),
             ));
         }
 

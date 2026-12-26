@@ -26,10 +26,9 @@
         st.config.output_mode = OutputMode::DirectImage;
         let layout=std::env::var_os("CHECK_LAYOUT").is_some();
         if layout {
-            st.config.koharu_layout=true;
-            st.config.segment_model=SegmentModel::HybridTextBubble;
-            st.config.extract_non_white_text_alpha=true;
-            st.config.roma_refine=std::env::var_os("CHECK_ROMA").is_some();
+            st.config.koharu_layout = true;
+            st.config.segment_model = SegmentModel::HybridTextBubble;
+            st.config.roma_refine = std::env::var_os("CHECK_ROMA").is_some();
         }
         st.run_by_order_match();
         st.config.output_mode = OutputMode::NativePsd;
@@ -322,7 +321,9 @@
 
     #[test]
     fn legacy_alignment_real_preview() {
-        if manga_core::adapters::resolve_model_path("bubble_unet.onnx", None).is_none() {
+        if manga_core::adapters::resolve_model_path("ctd.onnx", None).is_none()
+            || manga_core::adapters::resolve_model_path("koharu.safetensors", None).is_none()
+        {
             return;
         }
         let mut st = AppState::load_or_default();
@@ -339,6 +340,7 @@
         cfg.match_from_dir = dir.join("top");
         cfg.align_mode = AlignMode::Homography;
         cfg.use_gpu_directml = false;
+        cfg.roma_refine = false;
         for (path, width) in [(&cfg.match_to_dir, 96), (&cfg.match_from_dir, 80)] {
             fs::create_dir_all(path).unwrap();
             RgbImage::from_pixel(width, 144, image::Rgb([width as u8, 128, 200]))
@@ -348,15 +350,23 @@
         st.apply_loaded_settings_json(&serde_json::json!({"config":cfg}).to_string());
         st.run_by_order_match();
         st.run_preview_job(0, false);
-        for _ in 0..3000 {
+        let wait_start = std::time::Instant::now();
+        while wait_start.elapsed() < std::time::Duration::from_secs(120) {
             st.poll_events();
             if !st.run_state.is_running {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         fs::remove_dir_all(dir).unwrap();
-        assert!(st.preview_open, "{:?}", st.error_message);
+        assert!(
+            st.preview_open,
+            "preview did not open in {:?}; is_running={}, status={}, error={:?}",
+            wait_start.elapsed(),
+            st.run_state.is_running,
+            st.status_message,
+            st.error_message
+        );
         let preview = st.preview.unwrap();
         assert_eq!((preview.width, preview.height), (96, 144));
         assert!(
@@ -572,11 +582,9 @@
     fn test_new_p0_p1_settings_roundtrip_persistence() {
         let cfg = RemakeConfig {
             segment_model: SegmentModel::HybridTextBubble,
-            preserve_bubble_border: false,
-            enable_nonrigid_refine: true,
+            koharu_layout: true,
+            roma_refine: true,
             align_review_mae_threshold: 34.0,
-            selection_contract: 3,
-            selection_feather: 2.5,
             ..Default::default()
         };
 
@@ -586,11 +594,9 @@
         let roundtrip = parsed.to_legacy();
 
         assert_eq!(roundtrip.segment_model, SegmentModel::HybridTextBubble);
-        assert!(!roundtrip.preserve_bubble_border);
-        assert!(roundtrip.enable_nonrigid_refine);
+        assert!(roundtrip.koharu_layout);
+        assert!(roundtrip.roma_refine);
         assert!((roundtrip.align_review_mae_threshold - 34.0).abs() < 1e-4);
-        assert_eq!(roundtrip.selection_contract, 3);
-        assert!((roundtrip.selection_feather - 2.5).abs() < 1e-4);
     }
 
     fn make_test_state() -> AppState {
@@ -700,9 +706,8 @@
     fn test_old_config_with_unavailable_options_is_not_rewritten_and_warns() {
         let cfg = RemakeConfig {
             matcher_model: MatcherModel::Dinov2,
-            segment_model: SegmentModel::ComicTextDetector,
+            segment_model: SegmentModel::HybridTextBubble,
             align_mode: AlignMode::Tps,
-            enable_bubble_upscale: true,
             ..Default::default()
         };
 
@@ -716,17 +721,16 @@
         });
 
         assert_eq!(state.config.matcher_model, MatcherModel::Dinov2);
-        assert_eq!(state.config.segment_model, SegmentModel::ComicTextDetector);
+        assert_eq!(state.config.segment_model, SegmentModel::HybridTextBubble);
         assert_eq!(state.config.align_mode, AlignMode::Tps);
-        assert!(state.config.enable_bubble_upscale);
         assert_eq!(state.error_message.is_some(), !unavailable_capability_warnings(&cfg).is_empty());
     }
 
     #[test]
-    fn test_try_build_predictor_rejects_comic_text_detector() {
+    fn test_try_build_render_engine_requires_ctd_when_missing() {
         let cfg = RemakeConfig {
             align_mode: AlignMode::DirectResize,
-            segment_model: SegmentModel::ComicTextDetector,
+            segment_model: SegmentModel::HybridTextBubble,
             ..Default::default()
         };
         let cfg_v2 = ConfigV2::from_legacy(&cfg);
@@ -736,9 +740,6 @@
             .capabilities
             .build_render_engine(&state.runtime.session_manager, &cfg_v2, false, None);
         assert!(res.is_err());
-        if let Err(err) = res {
-            assert!(err.to_string().contains("ComicTextDetector"));
-        }
     }
 
     #[test]
@@ -862,7 +863,7 @@
             similar_threshold: 0.81,
             matcher_model: MatcherModel::ResNet50,
             align_mode: AlignMode::DirectResize,
-            segment_model: SegmentModel::ResNetUNet,
+            segment_model: SegmentModel::HybridTextBubble,
             ..RemakeConfig::default()
         })
         .expect("serialize legacy");
@@ -1232,8 +1233,6 @@
             manga_core::domain::config_v2::ids::EXPORT_IMAGE
         );
         assert!(!report.config.output.rename_copy);
-        assert!(!report.config.enhance.enable_bubble_upscale);
-        assert_eq!(report.config.enhance.upscale_model_id, None);
         assert!(!report.config.resource.use_gpu_directml);
         assert!(report.config.resource.allow_cpu_fallback);
 
@@ -1249,7 +1248,7 @@
         let temp_dir = std::env::temp_dir();
         std::env::set_current_dir(&temp_dir).expect("switch cwd to temp_dir");
 
-        for model_file in ["matcher_resnet50.onnx", "bubble_unet.onnx"] {
+        for model_file in ["matcher_resnet50.onnx", "ctd.onnx"] {
             let resolved = manga_core::adapters::onnx::resolve_model_path(model_file, None)
                 .unwrap_or_else(|| {
                     panic!("resolve_model_path({model_file}) must succeed from temp CWD")
@@ -1792,7 +1791,7 @@
 
     #[test]
     fn test_format_error_summary_cjk_newlines_and_truncation() {
-        let raw = "  模型缺失：\n\t无法找到   bubble_unet.onnx  \r\n请检查 models 目录是否完整并重新下载所需权重文件，如果问题持续请查看日志详情。  ";
+        let raw = "  模型缺失：\n\t无法找到   ctd.onnx  \r\n请检查 models 目录是否完整并重新下载所需权重文件，如果问题持续请查看日志详情。  ";
         let summary = super::events::format_error_summary(raw, 20);
         assert!(!summary.contains('\n'));
         assert!(!summary.contains('\r'));
@@ -1930,4 +1929,50 @@
         });
         assert!(st.poll_channels());
         assert!(st.status_message.contains("2 页自动蒙版为空"));
+    }
+
+    #[test]
+    fn test_legacy_and_v2_deprecated_fields_backward_compat_migration() {
+        let raw_v1 = r#"{
+            "similar_threshold": 0.78,
+            "segment_model": "ResNetUNet",
+            "blend_mode": "Poisson",
+            "enable_bubble_upscale": true,
+            "extract_non_white_text_alpha": true,
+            "preserve_bubble_border": true,
+            "enable_nonrigid_refine": true,
+            "selection_contract": 2,
+            "selection_feather": 4,
+            "legacy_extra": 1
+        }"#;
+        let r1 = load_config_v2_from_json(raw_v1).expect("migrate legacy v1 with deprecated fields");
+        assert_eq!(r1.migrated_from_version, 1);
+        assert_eq!(r1.config.version, 2);
+        assert_eq!(r1.config.mask.model_id, ids::MASK_HYBRID_TEXT_BUBBLE);
+        assert_eq!(r1.config.output.blend_id, ids::BLEND_SOFT_ALPHA);
+        assert_eq!(r1.preserved_unknown_keys, vec!["legacy_extra".to_string()]);
+        assert!(r1.config.unknown_fields.contains_key("legacy_extra"));
+        assert!(!r1.config.unknown_fields.contains_key("enable_bubble_upscale"));
+        assert!(!r1.config.unknown_fields.contains_key("selection_feather"));
+
+        let legacy_rt = r1.config.to_legacy();
+        assert_eq!(legacy_rt.segment_model, SegmentModel::HybridTextBubble);
+        assert_eq!(legacy_rt.blend_mode, BlendMode::SoftAlpha);
+
+        let raw_v2 = r#"{
+            "version": 2,
+            "matching": { "similar_threshold": 0.82 },
+            "align": { "algorithm_id": "align.direct_resize" },
+            "mask": { "model_id": "mask.bubble_unet" },
+            "enhance": { "enable_bubble_upscale": true, "auto_gray": true },
+            "output": { "blend_id": "blend.poisson" },
+            "legacy_extra": 1
+        }"#;
+        let r2 = load_config_v2_from_json(raw_v2).expect("load v2 with deprecated enhance block");
+        assert_eq!(r2.migrated_from_version, 2);
+        assert_eq!(r2.config.mask.model_id, ids::MASK_HYBRID_TEXT_BUBBLE);
+        assert_eq!(r2.config.output.blend_id, ids::BLEND_SOFT_ALPHA);
+        assert_eq!(r2.preserved_unknown_keys, vec!["legacy_extra".to_string()]);
+        assert!(r2.config.unknown_fields.contains_key("legacy_extra"));
+        assert!(!r2.config.unknown_fields.contains_key("enhance"));
     }

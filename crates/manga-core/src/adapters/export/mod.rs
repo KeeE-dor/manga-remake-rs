@@ -308,24 +308,22 @@ fn is_blank_project(layers: &PageLayers) -> bool {
         return true;
     }
     // Only a completed prediction may legitimately yield an empty mask.
-    if layers.reports.iter().any(|r| r.stage == PipelineStage::Segment
-        && matches!(r.actual_algorithm.as_str(), ids::MASK_BUBBLE_UNET | ids::MASK_COMIC_TEXT_DETECTOR | ids::MASK_HYBRID_TEXT_BUBBLE)
-        && r.fallback_reason.is_none()) {
+    if layers.reports.iter().any(|r| {
+        r.stage == PipelineStage::Segment
+            && matches!(
+                r.actual_algorithm.as_str(),
+                "koharu_highres+hybrid"
+                    | ids::MASK_COMIC_TEXT_DETECTOR
+                    | ids::MASK_HYBRID_TEXT_BUBBLE
+            )
+            && r.fallback_reason.is_none()
+    }) {
         return false;
     }
     layers
         .mask
         .as_ref()
         .is_some_and(|m| !m.is_empty() && m.pixels().all(|p| p[0] == 0))
-}
-
-fn has_poisson_blend(layers: &PageLayers) -> bool {
-    layers.reports.iter().any(|r| {
-        (r.stage == PipelineStage::Blend && r.actual_algorithm == ids::BLEND_POISSON)
-            || r.warning_codes
-                .iter()
-                .any(|w| w == "poisson_non_reconstructible_by_alpha")
-    })
 }
 
 fn job_tag(page_id: &PageId) -> String {
@@ -471,7 +469,6 @@ fn build_layered_manifest_json(
     exporter_id: &str,
     output_files: &[&str],
     layers: &PageLayers,
-    poisson_note: bool,
 ) -> String {
     let mut out = String::new();
     out.push_str("{\n");
@@ -503,19 +500,7 @@ fn build_layered_manifest_json(
         out.push('"');
     }
     out.push_str("],\n");
-    out.push_str(&format!(
-        "  \"poisson_non_reconstructible_by_alpha\": {},\n",
-        poisson_note
-    ));
-    out.push_str("  \"notes\": [");
-    if poisson_note {
-        out.push('"');
-        out.push_str(&json_escape(
-            "Poisson 融合无法仅靠普通透明度蒙版精确重建，top.png 保留未融合原始上层，preview.png 为融合成品",
-        ));
-        out.push('"');
-    }
-    out.push_str("],\n");
+    out.push_str("  \"notes\": [],\n");
     out.push_str("  \"stage_reports\": [");
     if !layers.reports.is_empty() {
         out.push('\n');

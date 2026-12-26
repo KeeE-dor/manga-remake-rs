@@ -16,31 +16,8 @@
     "tiled_inference": false,
     "tile_size": 1024,
     "tile_overlap": 128,
-    "extract_non_white_text_alpha": false,
     "roma_refine": true,
-    "koharu_layout": true,
-    "selection_contract": 0,
-    "selection_feather": 0.0
-  },
-  "enhance": {
-    "enable_bubble_upscale": false,
-    "upscale_model_id": null,
-    "auto_gray": true,
-    "auto_color": true,
-    "blur_filter": {
-      "radius": 3,
-      "threshold": 15
-    },
-    "color_level": {
-      "black": 0,
-      "white": 255,
-      "gray": 1.0
-    },
-    "usm_filter": {
-      "quantity": 50.0,
-      "radius": 1.0,
-      "threshold": 0
-    }
+    "koharu_layout": true
   },
   "output": {
     "output_root": "D:\\manga-data\\output_v2",

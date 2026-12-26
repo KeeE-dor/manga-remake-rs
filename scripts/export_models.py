@@ -107,41 +107,6 @@ class ResNet50EmbeddingWrapper(nn.Module):
         return x
 
 
-def export_bubble_unet(project_root: Path, models_dir: Path) -> Path:
-    """Offline export of bubble_unet.onnx from ResNetUNet + fp16 local checkpoint."""
-    from ResNetUNet import ResNetUNet  # type: ignore
-
-    ckpt_path = project_root / "weight" / "20260111_051417_best_loss_0.0260_fp16.pth"
-    if not ckpt_path.exists():
-        raise FileNotFoundError(f"Bubble UNet checkpoint not found: {ckpt_path}")
-
-    model = ResNetUNet(n_channels=3, n_classes=1, local_model=True)
-    raw = torch.load(os.fspath(ckpt_path), map_location="cpu")
-    state_dict = _convert_state_dict_to_fp32(_extract_state_dict(raw))
-    model.load_state_dict(state_dict, strict=False)
-    model = model.float().eval()
-
-    out_path = models_dir / "bubble_unet.onnx"
-    dummy_input = torch.randn(1, 3, 512, 512, dtype=torch.float32)
-
-    torch.onnx.export(
-        model,
-        dummy_input,
-        os.fspath(out_path),
-        export_params=True,
-        opset_version=17,
-        do_constant_folding=True,
-        input_names=["input"],
-        output_names=["output"],
-        dynamic_axes={
-            "input": {0: "batch"},
-            "output": {0: "batch"},
-        },
-    )
-    print(f"[OK] Exported {out_path}")
-    return out_path
-
-
 def export_matcher_resnet50(project_root: Path, models_dir: Path) -> Path:
     """Offline export of matcher_resnet50.onnx without fc head (L2-normalized 2048-d)."""
     ckpt_path = project_root / "pth" / "resnet50-11ad3fa6.pth"
@@ -301,28 +266,13 @@ def export_ctd(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
         return None
 
 
-def export_mangajanai(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
-    """Optional online download/export for MangaJaNai."""
-    cache_path = models_dir / "cache" / "mangajanai_info.json"
-    url = "https://huggingface.co/datasets/caa1211/MangaJaNai/resolve/main/README.md"
-    try:
-        download_with_resume(url, cache_path, mirrors=mirrors)
-        print(f"[INFO] Fetched MangaJaNai metadata to {cache_path}; ONNX export pending model weights.")
-        return cache_path
-    except Exception as exc:
-        print(f"[WARN] Optional export --mangajanai skipped/failed: {exc}")
-        return None
-
-
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Export models to ONNX for manga-remake-ui.")
     parser.add_argument("--all", action="store_true", help="Export offline models (and optional if requested).")
-    parser.add_argument("--unet", action="store_true", help="Export offline bubble_unet.onnx.")
     parser.add_argument("--resnet50", action="store_true", help="Export offline matcher_resnet50.onnx.")
     parser.add_argument("--dinov2", action="store_true", help="Optional online export for DINOv2.")
     parser.add_argument("--xfeat", action="store_true", help="Optional online export for XFeat.")
     parser.add_argument("--ctd", action="store_true", help="Optional online download/export for CTD.")
-    parser.add_argument("--mangajanai", action="store_true", help="Optional online download/export for MangaJaNai.")
     parser.add_argument(
         "--mirrors",
         nargs="*",
@@ -337,19 +287,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     project_root, _, models_dir = resolve_paths()
 
     no_flag = not any(
-        [args.all, args.unet, args.resnet50, args.dinov2, args.xfeat, args.ctd, args.mangajanai]
+        [args.all, args.resnet50, args.dinov2, args.xfeat, args.ctd]
     )
-    run_offline_unet = args.all or args.unet or no_flag
     run_offline_resnet50 = args.all or args.resnet50 or no_flag
 
     failures: List[str] = []
-
-    if run_offline_unet:
-        try:
-            export_bubble_unet(project_root, models_dir)
-        except Exception as exc:
-            failures.append(f"bubble_unet: {exc}")
-            print(f"[ERROR] bubble_unet export failed: {exc}")
 
     if run_offline_resnet50:
         try:
@@ -365,8 +307,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         export_xfeat(models_dir, args.mirrors)
     if args.ctd:
         export_ctd(models_dir, args.mirrors)
-    if args.mangajanai:
-        export_mangajanai(models_dir, args.mirrors)
 
     if failures:
         print(f"[FAIL] Offline exports failed: {'; '.join(failures)}")
