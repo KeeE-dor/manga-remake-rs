@@ -114,7 +114,11 @@ pub(super) fn render_editor_queue(
                             let item = st.match_items.get(row_idx)?;
                             let is_current = active_row == Some(row_idx);
                             let is_saved = st.editor_row_has_saved_project(row_idx);
-                            let (badge, badge_bg, badge_fg) = if loaded_dirty_row == Some(row_idx) {
+                            let (badge, badge_bg, badge_fg) = if st.is_editor_row_remaking(row_idx) {
+                                ("重嵌中", pal.heat_mid_bg, pal.heat_mid_text)
+                            } else if st.is_editor_row_queued_for_remake(row_idx) {
+                                ("排队中", pal.heat_mid_bg, pal.heat_mid_text)
+                            } else if loaded_dirty_row == Some(row_idx) {
                                 ("未保存", pal.heat_mid_bg, pal.heat_mid_text)
                             } else if is_current {
                                 ("当前", pal.accent, pal.accent_text)

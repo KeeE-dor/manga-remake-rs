@@ -92,11 +92,7 @@ pub fn render_editor_view(
                 !state.editor_queue_loading && queue_total > 0 && state.editor_active_row().is_some(),
                 |el| {
                     let can_remake = state.can_remake_current_editor_page();
-                    let label = if state.is_remaking_current_editor_page() {
-                        "重嵌中..."
-                    } else {
-                        "重嵌当前页"
-                    };
+                    let label = state.editor_remake_button_label();
                     let ent_remake = entity.clone();
                     let mut btn = div()
                         .mt(px(4.0))

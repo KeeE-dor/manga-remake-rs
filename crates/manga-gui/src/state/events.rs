@@ -57,6 +57,8 @@ impl AppState {
                     self.runtime.capabilities = caps;
                     self.runtime.editor_worker_tx = None;
                     self.runtime.editor_worker_cfg_key = None;
+                    self.runtime.editor_remake_tx = None;
+                    self.runtime.editor_remake_cfg_key = None;
                     changed = true;
                 }
                 WorkerEvent::EnvHealthChecked(result) => {
@@ -119,6 +121,8 @@ impl AppState {
                     self.runtime.capabilities = capabilities;
                     self.runtime.editor_worker_tx = None;
                     self.runtime.editor_worker_cfg_key = None;
+                    self.runtime.editor_remake_tx = None;
+                    self.runtime.editor_remake_cfg_key = None;
                     self.model_download_status = None;
                     self.model_download_active = false;
                     if failed.is_empty() {
@@ -169,6 +173,7 @@ impl AppState {
                     self.cached_similarity_matrix = Some(similarity_matrix);
                     let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                     self.reset_batch_history();
+                    self.reset_editor_remake_queue();
                     self.cancel_background_pair_scoring();
                     self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
                     self.editor_queue_loading = false;
@@ -216,6 +221,7 @@ impl AppState {
                     self.raw_pages = raw_pages;
                     self.candidate_pages = candidate_pages;
                     self.reset_batch_history();
+                    self.reset_editor_remake_queue();
                     self.editor_saved_rows = saved_rows;
                     self.selected_candidate = None;
                     self.selected_rows.clear();
@@ -397,21 +403,13 @@ impl AppState {
                         continue;
                     }
                     changed = true;
-                    let is_remake = self.editor_remake_seq == Some(seq);
-                    if is_remake {
-                        self.editor_remake_seq = None;
-                    }
                     self.preview_loading = false;
                     let title = data.title.clone();
                     let elapsed_ms = data.elapsed_ms;
                     if !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
                         self.run_state.elapsed_ms = elapsed_ms;
-                        self.status_message = if is_remake {
-                            format!("重嵌完成：{title}（{elapsed_ms} ms）")
-                        } else {
-                            format!("预览就绪：{title}（{elapsed_ms} ms）")
-                        };
+                        self.status_message = format!("预览就绪：{title}（{elapsed_ms} ms）");
                     }
                     let loaded_row = data.editor.as_ref().map(|ed| ed.row_idx);
                     if let Some(ed) = data.editor.as_mut() {
@@ -428,12 +426,6 @@ impl AppState {
                         self.queue_drop_preview(old);
                     }
                     self.preview_open = true;
-                    if is_remake {
-                        if let Err(err) = self.save_current_editor_page_async() {
-                            self.error_message = Some(err.clone());
-                            self.status_message = format!("重嵌保存失败：{err}");
-                        }
-                    }
                     if let Some(row_idx) = loaded_row {
                         self.prefetch_adjacent_editor_page(row_idx);
                     }
@@ -490,6 +482,76 @@ impl AppState {
                             self.status_message = format!("导出失败：{err}");
                         }
                     }
+                }
+                WorkerEvent::EditorRemakePageFinished {
+                    gen,
+                    row_idx,
+                    png_path,
+                    issue_pixel_count,
+                    data,
+                    result,
+                } => {
+                    if gen != self.editor_remake_gen {
+                        if let Some(stale) = data {
+                            self.queue_drop_preview(stale);
+                        }
+                        continue;
+                    }
+                    changed = true;
+                    if self.editor_remake_active_row == Some(row_idx) {
+                        self.editor_remake_active_row = None;
+                    }
+                    match result {
+                        Ok(()) => {
+                            self.editor_saved_rows.insert(row_idx);
+                            self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+                            self.editor_last_saved_path = Some(png_path);
+                            self.evict_editor_prefetch_row(row_idx);
+                            let mut finished_title = self
+                                .match_items
+                                .get(row_idx)
+                                .map(|i| i.raw_page.display_name.clone())
+                                .unwrap_or_default();
+                            let mut elapsed_ms = 0u128;
+                            if let Some(mut preview_data) = data {
+                                finished_title = preview_data.title.clone();
+                                elapsed_ms = preview_data.elapsed_ms;
+                                if self.editor_active_row() == Some(row_idx) {
+                                    if let Some(ed) = preview_data.editor.as_mut() {
+                                        if self.editor_left_show_top {
+                                            ed.ensure_top_image();
+                                        }
+                                        if self.show_mask_overlay {
+                                            let _ = ed.sync_dirty_mask_tiles();
+                                        }
+                                    }
+                                    if let Some(old) = self.preview.replace(preview_data) {
+                                        self.queue_drop_preview(old);
+                                    }
+                                    self.preview_open = true;
+                                    self.preview_loading = false;
+                                    self.prefetch_adjacent_editor_page(row_idx);
+                                } else {
+                                    self.queue_drop_preview(preview_data);
+                                }
+                            }
+                            self.clear_error();
+                            let remaining = self.editor_remake_queue.len();
+                            self.status_message = if remaining > 0 {
+                                format!("重嵌完成：{finished_title}（{elapsed_ms} ms）· 队列剩余 {remaining} 页")
+                            } else {
+                                format!("重嵌完成：{finished_title}（{elapsed_ms} ms）")
+                            };
+                        }
+                        Err(err) => {
+                            if let Some(stale) = data {
+                                self.queue_drop_preview(stale);
+                            }
+                            self.set_error(err.clone());
+                            self.status_message = format!("重嵌失败：{err}");
+                        }
+                    }
+                    self.dispatch_next_editor_remake();
                 }
                 WorkerEvent::EditorAnomaliesScanned { scan_seq, counts } => {
                     if scan_seq == self.editor_anomaly_scan_seq {
@@ -577,7 +639,6 @@ impl AppState {
                         || (fatal && job_id.is_none() && preview_seq.is_none());
                     changed = true;
                     self.preview_loading = false;
-                    self.editor_remake_seq = None;
                     if !self.batch_lifecycle.is_active() || is_batch_error {
                         self.run_state.is_running = false;
                     }
@@ -595,7 +656,6 @@ impl AppState {
                 WorkerEvent::Error(msg) => {
                     changed = true;
                     self.preview_loading = false;
-                    self.editor_remake_seq = None;
                     if !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
                     }
@@ -631,6 +691,7 @@ impl AppState {
             self.queue_drop_preview(old);
         }
         self.preview_open = false;
+        self.reset_editor_remake_queue();
         self.preview_seq = self.preview_seq.wrapping_add(1);
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);

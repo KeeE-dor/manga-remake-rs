@@ -330,11 +330,7 @@ pub(super) fn render_editor_toolbar(
     let ent_save = entity;
 
     let can_remake = state.can_remake_current_editor_page();
-    let remake_label = if state.is_remaking_current_editor_page() {
-        "重嵌中..."
-    } else {
-        "重嵌当前页"
-    };
+    let remake_label = state.editor_remake_button_label();
     let is_paint_white = state.editor_brush_mode == BrushStrokeMode::RevealTop;
 
     div()

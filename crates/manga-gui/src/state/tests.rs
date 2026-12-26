@@ -635,7 +635,9 @@
             active_job_id: 0,
             preview_seq: 0,
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
-            editor_remake_seq: None,
+            editor_remake_active_row: None,
+            editor_remake_queue: std::collections::VecDeque::new(),
+            editor_remake_gen: 0,
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
             pause_notify: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
@@ -696,6 +698,8 @@
                 ),
                 editor_worker_tx: None,
                 editor_worker_cfg_key: None,
+                editor_remake_tx: None,
+                editor_remake_cfg_key: None,
                 editor_save_tx: None,
                 editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 pending_drop_images: Vec::new(),
@@ -2199,10 +2203,8 @@
                 !st.can_remake_current_editor_page(),
                 "must be disabled during {active_state:?}"
             );
-            let seq_before = st.preview_seq;
             st.remake_current_editor_page();
-            assert_eq!(st.preview_seq, seq_before);
-            assert!(st.editor_remake_seq.is_none());
+            assert!(!st.has_active_editor_remake());
         }
 
         // Re-enabled once batch reaches terminal/idle states
@@ -2220,13 +2222,31 @@
             );
         }
 
-        // Disabled while another render/preview is running
+        // Disabled while a non-preview job (e.g. matching) is running, or when row is already active/queued
         st.batch_lifecycle = BatchLifecycleState::Idle;
-        st.preview_loading = true;
-        assert!(!st.can_remake_current_editor_page());
-        st.preview_loading = false;
         st.run_state.is_running = true;
+        st.preview_loading = false;
         assert!(!st.can_remake_current_editor_page());
+        st.run_state.is_running = false;
+
+        // While row 0 is actively remaking, row 0 is disabled ("重嵌中...") and another matched row is enabled for queueing
+        st.match_items.push(MatchItem {
+            raw_page: make_page("raw", "03"),
+            match_page: Some(make_page("cand", "03")),
+            similarity: Some(0.92),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        st.editor_remake_active_row = Some(0);
+        assert!(!st.can_remake_current_editor_page());
+        assert_eq!(st.editor_remake_button_label(), "重嵌中...");
+        st.selected_row = Some(2);
+        assert!(st.can_remake_current_editor_page());
+        assert_eq!(st.editor_remake_button_label(), "重嵌当前页");
+        st.editor_remake_queue.push_back(2);
+        assert!(!st.can_remake_current_editor_page());
+        assert_eq!(st.editor_remake_button_label(), "排队中...");
+        assert_eq!(st.editor_remake_pending_count(), 2);
     }
 
     #[test]
@@ -2256,10 +2276,10 @@
                 top.put_pixel(x, y, image::Rgb([20, 20, 20]));
             }
         }
-        let raw_path = raw_dir.join("01.png");
-        let top_path = top_dir.join("01.png");
-        base.save(&raw_path).unwrap();
-        top.save(&top_path).unwrap();
+        for name in ["01.png", "02.png"] {
+            base.save(raw_dir.join(name)).unwrap();
+            top.save(top_dir.join(name)).unwrap();
+        }
 
         let mut st = make_test_state();
         st.config.match_to_dir = raw_dir.clone();
@@ -2268,30 +2288,34 @@
         st.config.use_gpu_directml = false;
         st.config.roma_refine = false;
         st.run_by_order_match();
+        assert_eq!(st.match_items.len(), 2);
 
-        // Seed an existing stale .mrp (all-zero mask) on disk just like a previously batch-remade page.
-        let raw_page = st.match_items[0].raw_page.clone();
-        let mrp_path = resolve_existing_project_path(&raw_dir, &raw_page);
-        let stale_png = output_png_path_for_page(&raw_dir, &raw_page);
-        let stale_mask = GrayImage::new(128, 160);
+        // Seed existing stale .mrp for page 0 on disk; page 1 has no .mrp yet ("待重嵌").
+        let raw_page0 = st.match_items[0].raw_page.clone();
+        let raw_page1 = st.match_items[1].raw_page.clone();
+        let mrp0 = resolve_existing_project_path(&raw_dir, &raw_page0);
+        let png0 = output_png_path_for_page(&raw_dir, &raw_page0);
+        let mrp1 = resolve_existing_project_path(&raw_dir, &raw_page1);
+        let png1 = output_png_path_for_page(&raw_dir, &raw_page1);
         let stale_meta = ProjectMeta {
             version: 1,
-            raw_path: raw_path.clone(),
+            raw_path: raw_dir.join("01.png"),
             raw_region: CropRegion::Full,
-            top_path: Some(top_path.clone()),
+            top_path: Some(top_dir.join("01.png")),
             width: 128,
             height: 160,
-            saved_png_path: Some(stale_png.clone()),
+            saved_png_path: Some(png0.clone()),
             edited: false,
             issue_pixel_count: Some(0),
         };
-        save_lightweight_project(&mrp_path, &stale_meta, &top, &stale_mask, None).unwrap();
+        save_lightweight_project(&mrp0, &stale_meta, &top, &GrayImage::new(128, 160), None)
+            .unwrap();
 
-        // Reproduce the exact real-app startup race:
+        // Reproduce the exact real-app startup race + multi-page queueing:
         // 1) capabilities starts empty before background probe completes;
-        // 2) open_editor_row_if_remade spawns editor-render-worker while capabilities is empty;
+        // 2) open_editor_row_if_remade(0) spawns editor-render-worker while capabilities is empty;
         // 3) CapabilitiesProbed arrives later;
-        // 4) user clicks "重嵌当前页" -> must NOT fail with "未知算法能力 ID".
+        // 4) user clicks "重嵌当前页" on page 0, immediately switches to page 1 and clicks again -> queued!
         st.runtime.capabilities = CapabilityRegistry::default();
         st.selected_row = Some(0);
         st.open_editor_row_if_remade(0);
@@ -2313,15 +2337,23 @@
             .send(WorkerEvent::CapabilitiesProbed(probed));
         st.poll_events();
 
-        // Now trigger "重嵌当前页" and wait for both fresh render + background save to finish.
+        // Start remake on page 0, then immediately navigate to page 1 and enqueue page 1 while page 0 runs.
         assert!(st.can_remake_current_editor_page());
         st.remake_current_editor_page();
-        assert!(st.is_remaking_current_editor_page());
+        assert_eq!(st.editor_remake_active_row, Some(0));
+
+        st.editor_navigate_to(1, false);
+        assert!(st.can_remake_current_editor_page());
+        st.remake_current_editor_page();
+        assert_eq!(st.editor_remake_queue.front().copied(), Some(1));
+        // Clicking page 1 again while queued must be ignored (no duplicates).
+        assert!(!st.can_remake_current_editor_page());
+        assert_eq!(st.editor_remake_pending_count(), 2);
 
         let wait_remake = std::time::Instant::now();
-        while wait_remake.elapsed() < std::time::Duration::from_secs(120) {
+        while wait_remake.elapsed() < std::time::Duration::from_secs(180) {
             st.poll_events();
-            if !st.preview_loading && !st.run_state.is_running && st.editor_save_in_flight == 0 {
+            if !st.has_active_editor_remake() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2329,14 +2361,20 @@
 
         let err = st.error_message.clone();
         let status = st.status_message.clone();
-        let saved_exists = stale_png.is_file() && mrp_path.is_file();
-        let saved_ok = st.editor_saved_rows.contains(&0);
+        let files_ok = png0.is_file() && mrp0.is_file() && png1.is_file() && mrp1.is_file();
+        let rows_saved = st.editor_saved_rows.contains(&0) && st.editor_saved_rows.contains(&1);
+        let active_swapped = st
+            .preview
+            .as_ref()
+            .and_then(|p| p.editor.as_ref())
+            .is_some_and(|e| e.row_idx == 1);
         let _ = fs::remove_dir_all(&dir);
 
         assert!(
             err.is_none(),
-            "remake_current_editor_page failed! error={err:?}, status={status}"
+            "queued remake_current_editor_page failed! error={err:?}, status={status}"
         );
-        assert!(st.preview_open && st.editor_remake_seq.is_none());
-        assert!(saved_exists && saved_ok, "updated .png/.mrp not persisted");
+        assert!(!st.has_active_editor_remake());
+        assert!(files_ok && rows_saved, "both queued pages must persist .png and .mrp");
+        assert!(active_swapped, "currently viewed page 1 should hot-swap preview on finish");
     }

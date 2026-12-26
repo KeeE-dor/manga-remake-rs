@@ -114,6 +114,18 @@ pub(crate) struct EditorRenderRequest {
     is_prefetch: bool,
 }
 
+pub(crate) struct EditorRemakeRequest {
+    gen: u64,
+    row_idx: usize,
+    raw_page: PageRef,
+    top_page: Option<PageRef>,
+    page_plan: PagePlan,
+    cfg_v2: ConfigV2,
+    no_mask: bool,
+    raw_root: PathBuf,
+    capabilities: CapabilityRegistry,
+}
+
 #[derive(Clone)]
 pub(super) struct PendingSaveSnapshot {
     pub(super) save_seq: u64,
@@ -219,6 +231,14 @@ pub enum WorkerEvent {
         issue_pixel_count: usize,
         result: Result<(), String>,
     },
+    EditorRemakePageFinished {
+        gen: u64,
+        row_idx: usize,
+        png_path: PathBuf,
+        issue_pixel_count: usize,
+        data: Option<PreviewData>,
+        result: Result<(), String>,
+    },
     EditorAnomaliesScanned {
         scan_seq: u64,
         counts: BTreeMap<usize, usize>,
@@ -276,6 +296,8 @@ pub(crate) struct RuntimeHandles {
     pub(crate) capabilities: CapabilityRegistry,
     pub(crate) editor_worker_tx: Option<Sender<EditorRenderRequest>>,
     pub(crate) editor_worker_cfg_key: Option<String>,
+    pub(crate) editor_remake_tx: Option<Sender<EditorRemakeRequest>>,
+    pub(crate) editor_remake_cfg_key: Option<String>,
     pub(crate) editor_save_tx: Option<Sender<EditorSaveRequest>>,
     pub(crate) editor_pending_saves:
         Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PendingSaveSnapshot>>>,
@@ -318,7 +340,9 @@ pub struct AppState {
     pub active_job_id: u64,
     pub preview_seq: u64,
     pub latest_preview_seq: Arc<AtomicU64>,
-    pub editor_remake_seq: Option<u64>,
+    pub editor_remake_active_row: Option<usize>,
+    pub editor_remake_queue: std::collections::VecDeque<usize>,
+    pub editor_remake_gen: u64,
     pub batch_lifecycle: BatchLifecycleState,
     pub pause_flag: Arc<AtomicBool>,
     pub pause_notify: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
@@ -410,7 +434,9 @@ impl AppState {
             active_job_id: 0,
             preview_seq: 0,
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
-            editor_remake_seq: None,
+            editor_remake_active_row: None,
+            editor_remake_queue: std::collections::VecDeque::new(),
+            editor_remake_gen: 0,
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
             pause_notify: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
@@ -467,6 +493,8 @@ impl AppState {
                 capabilities: CapabilityRegistry::default(),
                 editor_worker_tx: None,
                 editor_worker_cfg_key: None,
+                editor_remake_tx: None,
+                editor_remake_cfg_key: None,
                 editor_save_tx: None,
                 editor_pending_saves: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),

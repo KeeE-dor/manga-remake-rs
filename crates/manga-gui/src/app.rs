@@ -97,6 +97,7 @@ impl MangaRemakeApp {
                     || this.state.model_download_active
                     || this.state.preview_loading
                     || this.state.editor_save_in_flight > 0
+                    || this.state.has_active_editor_remake()
                     || this.state.editor_queue_loading
                     || !this.state.scoring_rows.is_empty()
             });
@@ -479,6 +480,25 @@ impl Render for MangaRemakeApp {
                         )
                     })
                     .when_some(self.state.model_download_status.clone(), |el, label| {
+                        el.child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(pal.heat_mid_bg))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(pal.heat_mid_text))
+                                .child(label),
+                        )
+                    })
+                    .when(self.state.has_active_editor_remake(), |el| {
+                        let n = self.state.editor_remake_pending_count();
+                        let label = if n > 1 {
+                            format!("重嵌队列 ({n})")
+                        } else {
+                            "重嵌中".to_string()
+                        };
                         el.child(
                             div()
                                 .px(px(8.0))

@@ -13,17 +13,56 @@ impl AppState {
         })
     }
 
+    pub fn has_active_editor_remake(&self) -> bool {
+        self.editor_remake_active_row.is_some() || !self.editor_remake_queue.is_empty()
+    }
+
+    pub fn editor_remake_pending_count(&self) -> usize {
+        usize::from(self.editor_remake_active_row.is_some()) + self.editor_remake_queue.len()
+    }
+
+    pub fn is_editor_row_remaking(&self, row_idx: usize) -> bool {
+        self.editor_remake_active_row == Some(row_idx)
+    }
+
+    pub fn is_editor_row_queued_for_remake(&self, row_idx: usize) -> bool {
+        self.editor_remake_queue.contains(&row_idx)
+    }
+
+    pub fn editor_remake_button_label(&self) -> &'static str {
+        if let Some(row_idx) = self.editor_active_row() {
+            if self.is_editor_row_remaking(row_idx) {
+                return "重嵌中...";
+            }
+            if self.is_editor_row_queued_for_remake(row_idx) {
+                return "排队中...";
+            }
+        }
+        "重嵌当前页"
+    }
+
     pub fn can_remake_current_editor_page(&self) -> bool {
-        if self.batch_lifecycle.is_active() || self.run_state.is_running || self.preview_loading {
+        if self.batch_lifecycle.is_active() || (self.run_state.is_running && !self.preview_loading)
+        {
             return false;
         }
-        self.editor_active_row()
-            .and_then(|r| self.match_items.get(r))
+        let Some(row_idx) = self.editor_active_row() else {
+            return false;
+        };
+        if self.is_editor_row_remaking(row_idx) || self.is_editor_row_queued_for_remake(row_idx) {
+            return false;
+        }
+        self.match_items
+            .get(row_idx)
             .is_some_and(|item| item.match_page.is_some())
     }
 
-    pub fn is_remaking_current_editor_page(&self) -> bool {
-        self.preview_loading && self.editor_remake_seq == Some(self.preview_seq)
+    pub fn reset_editor_remake_queue(&mut self) {
+        self.editor_remake_gen = self.editor_remake_gen.wrapping_add(1);
+        self.editor_remake_active_row = None;
+        self.editor_remake_queue.clear();
+        self.runtime.editor_remake_tx = None;
+        self.runtime.editor_remake_cfg_key = None;
     }
 
     pub fn remake_current_editor_page(&mut self) {
@@ -33,6 +72,38 @@ impl AppState {
         let Some(row_idx) = self.editor_active_row() else {
             return;
         };
+        let no_mask = self.blank_patch();
+        let blockers = unavailable_render_capability_warnings_for_mode(
+            &self.config,
+            &self.runtime.capabilities,
+            no_mask,
+        );
+        if !blockers.is_empty() {
+            let msg = format!("已阻止重嵌当前页：{}", blockers.join("；"));
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
+        self.evict_editor_prefetch_row(row_idx);
+        let title = self
+            .match_items
+            .get(row_idx)
+            .map(|i| i.raw_page.display_name.clone())
+            .unwrap_or_default();
+        if self.editor_remake_active_row.is_none() {
+            self.editor_remake_active_row = Some(row_idx);
+            self.status_message = format!("正在重嵌：{title}");
+            self.dispatch_editor_remake(row_idx);
+        } else {
+            self.editor_remake_queue.push_back(row_idx);
+            self.status_message = format!(
+                "已加入重嵌队列：{title}（队列共 {} 页）",
+                self.editor_remake_pending_count()
+            );
+        }
+    }
+
+    pub(crate) fn evict_editor_prefetch_row(&mut self, row_idx: usize) {
         let mut idx = 0;
         while idx < self.editor_prefetch_cache.len() {
             if self.editor_prefetch_cache[idx].0 == row_idx {
@@ -43,16 +114,262 @@ impl AppState {
                 idx += 1;
             }
         }
-        let title = self
-            .match_items
-            .get(row_idx)
-            .map(|i| i.raw_page.display_name.clone())
-            .unwrap_or_default();
+    }
+
+    pub(crate) fn dispatch_next_editor_remake(&mut self) {
+        if self.editor_remake_active_row.is_some() || self.batch_lifecycle.is_active() {
+            return;
+        }
+        while let Some(next_row) = self.editor_remake_queue.pop_front() {
+            let valid = self
+                .match_items
+                .get(next_row)
+                .is_some_and(|item| item.match_page.is_some());
+            if valid {
+                self.editor_remake_active_row = Some(next_row);
+                self.dispatch_editor_remake(next_row);
+                return;
+            }
+        }
+    }
+
+    fn dispatch_editor_remake(&mut self, row_idx: usize) {
+        let Some(item) = self.match_items.get(row_idx).cloned() else {
+            self.editor_remake_active_row = None;
+            self.dispatch_next_editor_remake();
+            return;
+        };
+        let Some(matched) = item.match_page.clone() else {
+            self.editor_remake_active_row = None;
+            self.dispatch_next_editor_remake();
+            return;
+        };
         let no_mask = self.blank_patch();
-        self.run_preview_job_inner(row_idx, no_mask, false, false);
-        if self.preview_loading {
-            self.editor_remake_seq = Some(self.preview_seq);
-            self.status_message = format!("正在重嵌：{title}");
+        let preview_pages = vec![PagePlan {
+            raw: PageRecord::from_page_ref(&item.raw_page, "raw", item.raw_page.path.clone(), None),
+            matched: Some(PageRecord::from_page_ref(
+                &matched,
+                "cand",
+                matched.path.clone(),
+                None,
+            )),
+            decision: None,
+            no_mask,
+        }];
+        let frozen_plan = match self.freeze_job_plan("editor_remake", preview_pages) {
+            Ok(p) => p,
+            Err(msg) => {
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+                self.editor_remake_active_row = None;
+                self.dispatch_next_editor_remake();
+                return;
+            }
+        };
+        let cfg_v2 = frozen_plan.config_snapshot.clone();
+        let page_plan = frozen_plan.pages[0].clone();
+        let cfg_key = format!("{cfg_v2:?}:{no_mask}");
+
+        if self.runtime.editor_remake_cfg_key.as_deref() != Some(cfg_key.as_str())
+            || self.runtime.editor_remake_tx.is_none()
+        {
+            self.runtime.editor_remake_tx = None;
+            let (req_tx, req_rx) = flume::unbounded::<EditorRemakeRequest>();
+            let worker_tx = self.runtime.event_tx.clone();
+            let worker_sm = Arc::clone(&self.runtime.session_manager);
+            let pending_saves = Arc::clone(&self.runtime.editor_pending_saves);
+            std::thread::Builder::new()
+                .name("editor-remake-worker".into())
+                .spawn(move || {
+                    let mut cached_engine = None;
+                    while let Ok(req) = req_rx.recv() {
+                        let start = Instant::now();
+                        let png_path = output_png_path_for_page(&req.raw_root, &req.raw_page);
+                        let mrp_path = resolve_existing_project_path(&req.raw_root, &req.raw_page);
+                        if cached_engine.is_none() {
+                            let caps = if req.capabilities.all().is_empty() {
+                                probe_capabilities_with_manager(
+                                    &worker_sm,
+                                    None,
+                                    req.cfg_v2.resource.use_gpu_directml,
+                                    false,
+                                )
+                            } else {
+                                req.capabilities.clone()
+                            };
+                            match caps.build_render_engine(&worker_sm, &req.cfg_v2, req.no_mask, None)
+                            {
+                                Ok(e) => cached_engine = Some(e),
+                                Err(e) => {
+                                    let _ = worker_tx.send(WorkerEvent::EditorRemakePageFinished {
+                                        gen: req.gen,
+                                        row_idx: req.row_idx,
+                                        png_path,
+                                        issue_pixel_count: 0,
+                                        data: None,
+                                        result: Err(format!("渲染引擎初始化失败: {e}")),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
+                        let engine = cached_engine.as_mut().unwrap();
+                        let ctx = RunContext::new();
+                        let layers =
+                            match engine.render_page_from_plan(&req.page_plan, &req.cfg_v2, &ctx) {
+                                Ok(l) => l,
+                                Err(e) => {
+                                    let _ = worker_tx.send(WorkerEvent::EditorRemakePageFinished {
+                                        gen: req.gen,
+                                        row_idx: req.row_idx,
+                                        png_path,
+                                        issue_pixel_count: 0,
+                                        data: None,
+                                        result: Err(format!("重嵌失败: {e}")),
+                                    });
+                                    continue;
+                                }
+                            };
+                        let (w, h) = layers.base.dimensions();
+                        let mask_u8 = layers
+                            .mask
+                            .clone()
+                            .unwrap_or_else(|| GrayImage::from_pixel(w, h, image::Luma([255])));
+                        let issue_pixel_count = layers.review_text.as_ref().map_or(0, |text| {
+                            manga_core::overlay_quality::audit_issue_mask(
+                                &layers.base,
+                                &layers.top,
+                                &mask_u8,
+                                text,
+                            )
+                            .as_raw()
+                            .iter()
+                            .filter(|&&v| v > 0)
+                            .count()
+                        });
+                        let meta = ProjectMeta {
+                            version: 1,
+                            raw_path: req.raw_page.path.clone(),
+                            raw_region: req.raw_page.region,
+                            top_path: req.top_page.as_ref().map(|p| p.path.clone()),
+                            width: w,
+                            height: h,
+                            saved_png_path: Some(png_path.clone()),
+                            edited: false,
+                            issue_pixel_count: Some(issue_pixel_count),
+                        };
+                        let save_res = (|| -> Result<(), String> {
+                            if let Some(parent) = png_path.parent() {
+                                fs::create_dir_all(parent)
+                                    .map_err(|e| format!("无法创建成图输出目录: {e}"))?;
+                            }
+                            let flattened = manga_core::project::composite_direct_overlay(
+                                &layers.base,
+                                &layers.top,
+                                &mask_u8,
+                            );
+                            flattened
+                                .save(&png_path)
+                                .map_err(|e| format!("保存成图失败: {e}"))?;
+                            save_lightweight_project(
+                                &mrp_path,
+                                &meta,
+                                &layers.top,
+                                &mask_u8,
+                                layers.review_text.as_ref(),
+                            )
+                            .map_err(|e| format!("保存轻量化工程 (.mrp) 失败: {e}"))?;
+                            Ok(())
+                        })();
+                        if let Ok(mut pending) = pending_saves.lock() {
+                            pending.remove(&mrp_path);
+                        }
+                        if let Err(err) = save_res {
+                            let _ = worker_tx.send(WorkerEvent::EditorRemakePageFinished {
+                                gen: req.gen,
+                                row_idx: req.row_idx,
+                                png_path,
+                                issue_pixel_count,
+                                data: None,
+                                result: Err(err),
+                            });
+                            continue;
+                        }
+                        let raw_rgba = rgb_to_rgba(&layers.base);
+                        let raw_image = image::RgbaImage::from_raw(w, h, raw_rgba)
+                            .map(crate::thumbs::rgba_to_render_image);
+                        let warnings: Vec<String> = layers
+                            .reports
+                            .iter()
+                            .flat_map(|r| r.warning_codes.iter().cloned())
+                            .collect();
+                        let warning = if warnings.is_empty() {
+                            None
+                        } else {
+                            Some(warnings.join("; "))
+                        };
+                        let session = match EditorSession::new(
+                            req.row_idx,
+                            req.raw_page.clone(),
+                            req.top_page.clone(),
+                            layers.base,
+                            layers.top,
+                            Some(mask_u8),
+                            layers.review_text,
+                            Some(png_path.clone()),
+                        ) {
+                            Ok(s) => s,
+                            Err(msg) => {
+                                let _ = worker_tx.send(WorkerEvent::EditorRemakePageFinished {
+                                    gen: req.gen,
+                                    row_idx: req.row_idx,
+                                    png_path,
+                                    issue_pixel_count,
+                                    data: None,
+                                    result: Err(msg),
+                                });
+                                continue;
+                            }
+                        };
+                        let data = PreviewData {
+                            title: req.raw_page.display_name,
+                            raw_image,
+                            out_image: None,
+                            mask_image: None,
+                            width: w,
+                            height: h,
+                            warning,
+                            elapsed_ms: start.elapsed().as_millis(),
+                            page_reports: layers.reports,
+                            editor: Some(session),
+                        };
+                        let _ = worker_tx.send(WorkerEvent::EditorRemakePageFinished {
+                            gen: req.gen,
+                            row_idx: req.row_idx,
+                            png_path,
+                            issue_pixel_count,
+                            data: Some(data),
+                            result: Ok(()),
+                        });
+                    }
+                })
+                .ok();
+            self.runtime.editor_remake_tx = Some(req_tx);
+            self.runtime.editor_remake_cfg_key = Some(cfg_key);
+        }
+
+        if let Some(worker) = &self.runtime.editor_remake_tx {
+            let _ = worker.send(EditorRemakeRequest {
+                gen: self.editor_remake_gen,
+                row_idx,
+                raw_page: item.raw_page,
+                top_page: Some(matched),
+                page_plan,
+                cfg_v2,
+                no_mask,
+                raw_root: self.config.match_to_dir.clone(),
+                capabilities: self.runtime.capabilities.clone(),
+            });
         }
     }
 

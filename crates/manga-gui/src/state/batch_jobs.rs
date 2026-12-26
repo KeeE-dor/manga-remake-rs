@@ -129,6 +129,12 @@ impl AppState {
 
 
     fn validate_batch_preflight(&mut self, no_mask: bool) -> bool {
+        if self.has_active_editor_remake() {
+            let msg = "编辑页单页重嵌队列进行中，请等待完成后再启动批量重嵌".to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return false;
+        }
         if no_mask && matches!(self.effective_output(), OutputMode::DirectImage) {
             let msg = "空白蒙版工程（no_mask）禁止直接导出普通图片（会导出纯底图），请改用原生 PSD 或分层包导出"
                 .to_string();
