@@ -93,24 +93,16 @@ def _resolve_device():
     return 'cpu'
 
 def _release_cuda():
-    if _should_keep_both_on_cuda():
-        return
-    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     elif hasattr(torch, 'mps') and _mps_available():
         torch.mps.empty_cache()
 
-_KEEP_BOTH_ON_CUDA = None
+_KEEP_BOTH_ON_CUDA = False
 def _should_keep_both_on_cuda():
-    global _KEEP_BOTH_ON_CUDA
-    if _KEEP_BOTH_ON_CUDA is None:
-        _KEEP_BOTH_ON_CUDA = (
-            os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1'
-            and torch.cuda.is_available()
-            and torch.cuda.get_device_properties(0).total_memory >= 8 * 1024**3
-        )
-    return _KEEP_BOTH_ON_CUDA
+    # Keep RF-DETR and RoMa mutually exclusive on GPU so DirectML (XFeat/CTD) and
+    # the desktop compositor never spill into shared system RAM on Windows WDDM.
+    return False
 
 class Detector:
     def __init__(self, weights):
@@ -528,9 +520,10 @@ def serve(root,reader,writer):
         for a in (top,mask,text): writer.write(a.tobytes())
         writer.flush()
         del base,top,prior,raw,translated,mask,text
-        if _should_keep_both_on_cuda():
-            continue
-        _release_cuda()
+        if detector.device in ('cuda', 'mps'):
+            detector.move_to('cpu')
+        else:
+            _release_cuda()
 
 if __name__=='__main__':
     with contextlib.redirect_stdout(sys.stderr):
