@@ -1,5 +1,5 @@
 use crate::app::MangaRemakeApp;
-use crate::editor::BrushStrokeMode;
+use crate::editor::{BrushStrokeMode, EditorStageLayer};
 use crate::state::{AppState, PreviewData};
 use crate::ui::theme::ThemePalette;
 use gpui::{
@@ -210,22 +210,35 @@ pub(super) fn render_editor_canvas(
                 CursorStyle::None
             });
 
-        if state.compare_raw_only {
-            if let Some(ri) = raw_ri.clone() {
-                stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
-            }
-        } else if let Some(ed) = editor {
-            if let Some(full_ri) = ed.out_image.clone().or_else(|| preview.out_image.clone()) {
-                stage = stage.child(div().absolute().inset_0().child(img(full_ri).w_full().h_full()));
-            }
-            if state.show_mask_overlay {
-                if let Some(full_mask) = ed.mask_image.clone() {
-                    stage = stage
-                        .child(div().absolute().inset_0().child(img(full_mask).w_full().h_full()));
+        match state.editor_stage_layer {
+            EditorStageLayer::Base => {
+                if let Some(ri) = raw_ri.clone() {
+                    stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
                 }
             }
-        } else if let Some(ri) = preview.out_image.clone() {
-            stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+            EditorStageLayer::Top => {
+                let top_ri = editor
+                    .and_then(|e| e.top_image.clone())
+                    .or_else(|| raw_ri.clone());
+                if let Some(ri) = top_ri {
+                    stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+                }
+            }
+            EditorStageLayer::Output => {
+                if let Some(ed) = editor {
+                    if let Some(full_ri) = ed.out_image.clone().or_else(|| preview.out_image.clone()) {
+                        stage = stage.child(div().absolute().inset_0().child(img(full_ri).w_full().h_full()));
+                    }
+                    if state.show_mask_overlay {
+                        if let Some(full_mask) = ed.mask_image.clone() {
+                            stage = stage
+                                .child(div().absolute().inset_0().child(img(full_mask).w_full().h_full()));
+                        }
+                    }
+                } else if let Some(ri) = preview.out_image.clone() {
+                    stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+                }
+            }
         }
 
         // Hairline border overlay so stage content box stays exact (stage_w x stage_h) for cursor mapping
@@ -299,7 +312,7 @@ pub(super) fn render_editor_canvas(
                     ent_l.update(cx, |this, cx| {
                         this.state.editor_hover_window_pos =
                             Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                        if !this.state.compare_raw_only {
+                        if this.state.editor_stage_layer.is_output() {
                             let mode = this.state.editor_brush_mode;
                             let (_, dropped) = this.state.editor_begin_stroke(mode, ix, iy);
                             for old in dropped {
@@ -317,7 +330,7 @@ pub(super) fn render_editor_canvas(
                     ent_r.update(cx, |this, cx| {
                         this.state.editor_hover_window_pos =
                             Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                        if !this.state.compare_raw_only {
+                        if this.state.editor_stage_layer.is_output() {
                             let mode = this.state.editor_brush_mode.opposite();
                             let (_, dropped) = this.state.editor_begin_stroke(mode, ix, iy);
                             for old in dropped {
@@ -528,7 +541,7 @@ pub(super) fn render_editor_canvas(
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(pal.accent_text_fg))
-                            .child("成品"),
+                            .child(state.editor_stage_layer.label()),
                     )
                     .child(right_viewport),
             )

@@ -18,6 +18,36 @@ pub enum EditorViewMode {
     SideBySide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditorStageLayer {
+    #[default]
+    Output,
+    Top,
+    Base,
+}
+
+impl EditorStageLayer {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Output => Self::Top,
+            Self::Top => Self::Base,
+            Self::Base => Self::Output,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Output => "成图",
+            Self::Top => "顶图",
+            Self::Base => "底图",
+        }
+    }
+
+    pub fn is_output(self) -> bool {
+        matches!(self, Self::Output)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrushStrokeMode {
     /// Left click: paint white (255) -> reveal aligned translated overlay.

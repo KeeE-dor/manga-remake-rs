@@ -461,11 +461,11 @@ pub(super) fn render_editor_toolbar(
                         ))
                         .child(toggle_btn(
                             pal,
-                            "原图",
-                            state.compare_raw_only,
+                            state.editor_stage_layer.label(),
+                            !state.editor_stage_layer.is_output(),
                             move |_win, cx| {
                                 ent_compare.update(cx, |this, cx| {
-                                    this.state.compare_raw_only = !this.state.compare_raw_only;
+                                    this.state.editor_cycle_stage_layer();
                                     cx.notify();
                                 });
                             },

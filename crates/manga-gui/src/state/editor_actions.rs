@@ -503,6 +503,15 @@ impl AppState {
         }
     }
 
+    pub fn editor_cycle_stage_layer(&mut self) {
+        self.editor_stage_layer = self.editor_stage_layer.next();
+        if self.editor_stage_layer == crate::editor::EditorStageLayer::Top {
+            if let Some(ed) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+                ed.ensure_top_image();
+            }
+        }
+    }
+
     pub fn editor_toggle_mask_overlay(&mut self) -> Vec<Arc<gpui::RenderImage>> {
         self.show_mask_overlay = !self.show_mask_overlay;
         if self.show_mask_overlay {
@@ -772,7 +781,7 @@ impl AppState {
             }
         }
         self.selected_row = Some(target_row);
-        self.compare_raw_only = false;
+        self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
         if let Some(pos) = self
             .editor_prefetch_cache
             .iter()
@@ -815,7 +824,7 @@ impl AppState {
         self.drawer_open = false;
         self.selected_row = Some(row_idx);
         self.selected_candidate = None;
-        self.compare_raw_only = false;
+        self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
         self.open_editor_row_if_remade(row_idx);
     }
 
@@ -1016,7 +1025,7 @@ impl AppState {
 
     pub fn switch_tab(&mut self, tab: ActiveTab) {
         if self.active_tab == ActiveTab::Editor && tab != ActiveTab::Editor {
-            self.compare_raw_only = false;
+            self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
         }
         self.active_tab = tab;
         self.drawer_open = false;
@@ -1057,7 +1066,7 @@ impl AppState {
         self.preview_seq = self.preview_seq.wrapping_add(1);
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);
-        self.compare_raw_only = false;
+        self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
         self.editor_worker_tx = None;
         self.editor_worker_cfg_key = None;
         self.clear_prefetch_cache();

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use crate::editor::{
-    BrushStrokeMode, EditorSession, EditorViewMode, DEFAULT_BRUSH_RADIUS, MAX_BRUSH_RADIUS,
-    MIN_BRUSH_RADIUS,
+    BrushStrokeMode, EditorSession, EditorStageLayer, EditorViewMode, DEFAULT_BRUSH_RADIUS,
+    MAX_BRUSH_RADIUS, MIN_BRUSH_RADIUS,
 };
 use flume::{Receiver, Sender};
 use image::{GrayImage, Luma, RgbImage};
@@ -314,7 +314,7 @@ pub struct AppState {
     pub preview_loading: bool,
     pub show_mask_overlay: bool,
     pub show_issue_overlay: bool,
-    pub compare_raw_only: bool,
+    pub editor_stage_layer: EditorStageLayer,
     pub editor_left_show_top: bool,
     pub editor_view_mode: EditorViewMode,
     pub editor_brush_mode: BrushStrokeMode,
@@ -409,7 +409,7 @@ impl AppState {
             preview_loading: false,
             show_mask_overlay: false,
             show_issue_overlay: false,
-            compare_raw_only: false,
+            editor_stage_layer: EditorStageLayer::Output,
             editor_left_show_top: false,
             editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_mode: BrushStrokeMode::RevealTop,

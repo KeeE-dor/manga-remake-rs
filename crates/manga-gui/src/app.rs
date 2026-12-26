@@ -657,7 +657,7 @@ pub fn handle_editor_key_down(
             cx.notify();
         }
         "v" | "V" if !ctrl => {
-            app.state.compare_raw_only = !app.state.compare_raw_only;
+            app.state.editor_cycle_stage_layer();
             cx.notify();
         }
         "escape" => {

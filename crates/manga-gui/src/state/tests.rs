@@ -651,7 +651,7 @@
             preview_loading: false,
             show_mask_overlay: false,
             show_issue_overlay: false,
-            compare_raw_only: false,
+            editor_stage_layer: crate::editor::EditorStageLayer::Output,
             editor_left_show_top: false,
             editor_view_mode: EditorViewMode::SideBySide,
             editor_brush_mode: BrushStrokeMode::RevealTop,
