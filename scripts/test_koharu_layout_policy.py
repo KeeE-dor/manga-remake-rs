@@ -6,6 +6,7 @@ import struct
 import sys
 import types
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -19,7 +20,9 @@ def _ensure_stub_deps():
     if importlib.util.find_spec('cv2') is None and 'cv2' not in sys.modules:
         cv2_mod = types.ModuleType('cv2')
         cv2_mod.COLOR_RGB2GRAY = 0
+        cv2_mod.INTER_NEAREST = 0
         cv2_mod.INTER_CUBIC = 2
+        cv2_mod.INTER_AREA = 3
         cv2_mod.BORDER_REPLICATE = 1
         cv2_mod.cvtColor = lambda img, _code: img[:, :, 0] if img.ndim == 3 else img
         cv2_mod.resize = lambda img, size, **_kw: img[:size[1], :size[0]]
@@ -52,6 +55,14 @@ def _ensure_stub_deps():
                 return lambda f: f
             return fn
 
+        class _FakeDevice:
+            def __init__(self, spec):
+                self.type = str(spec).split(':', 1)[0]
+
+            def __eq__(self, other):
+                return isinstance(other, _FakeDevice) and self.type == other.type
+
+        torch_mod.device = _FakeDevice
         torch_mod.cuda = cuda_mod
         torch_mod.backends = backends_mod
         torch_mod.nn = nn_mod
@@ -297,6 +308,61 @@ class KeepBothOnCudaPolicyTests(unittest.TestCase):
         self.assertEqual(_run_one_page('cuda', '1'), [])
         self.assertEqual(_run_one_page('cuda', '0'), ['cpu'])
         self.assertEqual(_run_one_page('mps', '1'), ['cpu'])
+
+    def test_set_roma_device_syncs_loaded_romav2_modules(self):
+        mps_dev = kl.torch.device('mps')
+        root_mod = types.ModuleType('romav2')
+        root_mod.device = mps_dev
+        sub_mod = types.ModuleType('romav2.matcher')
+        sub_mod.device = mps_dev
+        str_mod = types.ModuleType('romav2.non_device')
+        str_mod.device = 'mps'
+        other_mod = types.ModuleType('unrelated_pkg')
+        other_mod.device = mps_dev
+
+        with mock.patch.dict(sys.modules, {
+            'romav2': root_mod,
+            'romav2.matcher': sub_mod,
+            'romav2.non_device': str_mod,
+            'unrelated_pkg': other_mod,
+        }):
+            kl._set_roma_device('cpu')
+
+        self.assertEqual(root_mod.device, kl.torch.device('cpu'))
+        self.assertEqual(sub_mod.device, kl.torch.device('cpu'))
+        self.assertEqual(str_mod.device, 'mps')
+        self.assertEqual(other_mod.device, mps_dev)
+
+    def test_romav2_device_module_respects_force_cpu(self):
+        device_py = _SCRIPTS_DIR / 'vision' / 'roma' / 'src' / 'romav2' / 'device.py'
+        spec = importlib.util.spec_from_file_location('_test_romav2_device', device_py)
+
+        def _eval_device(force_cpu, cuda_ok, mps_ok):
+            if force_cpu is None:
+                os.environ.pop('MANGA_LAYOUT_FORCE_CPU', None)
+            else:
+                os.environ['MANGA_LAYOUT_FORCE_CPU'] = force_cpu
+            mod = importlib.util.module_from_spec(spec)
+            with mock.patch.object(kl.torch.cuda, 'is_available', return_value=cuda_ok), \
+                 mock.patch.object(kl.torch.backends.mps, 'is_available', return_value=mps_ok):
+                spec.loader.exec_module(mod)
+            return mod.device
+
+        self.assertEqual(_eval_device('1', True, True), kl.torch.device('cpu'))
+        self.assertEqual(_eval_device(None, False, True), kl.torch.device('mps'))
+
+    def test_serve_reports_mps_as_gpu(self):
+        w, h, flags = 2, 2, 0
+        payload = struct.pack('<III', w, h, flags) + bytes(w * h * 7)
+        writer = io.BytesIO()
+        detector = _FakeDetector(device='mps')
+        zero_mask = np.zeros((h, w), dtype=np.uint8)
+        with mock.patch.object(kl, 'Detector', return_value=detector), \
+             mock.patch.object(kl, 'compose', return_value=(zero_mask, zero_mask)):
+            kl.serve(Path('.'), io.BytesIO(payload), writer)
+        magic, gpu_flag, _c0, _c1 = struct.unpack('<4sIII', writer.getvalue()[:16])
+        self.assertEqual(magic, b'KHL1')
+        self.assertEqual(gpu_flag, 1)
 
 
 @unittest.skipUnless(hasattr(kl.cv2, 'findContours'), 'requires real OpenCV')
@@ -633,6 +699,55 @@ class ComposeGeometryTests(unittest.TestCase):
         self.assertTrue((mask[66:82, 58:61] == 255).all())
         # Surrounding unchanged screentone remains completely untouched
         self.assertEqual(int(np.count_nonzero(mask[20:45, 20:140] >= 128)), 0)
+
+    def test_apply_roma_warp_preserves_1px_glyph_exclusion_with_inter_area(self):
+        h, w = 240, 200
+        ph, pw = 20, 16  # 12x downsampling where naive uint8 resize drops 1px lines
+        base = np.full((h, w, 3), 240, dtype=np.uint8)
+        top = base.copy()
+        glyph = np.zeros((h, w), dtype=bool)
+        glyph[120, :] = True  # single 1px horizontal stroke at py == 10
+
+        yy, xx = np.mgrid[:ph, :pw]
+        nx = (xx + 0.5) / pw * 2.0 - 1.0
+        ny = (yy + 0.5) / ph * 2.0 - 1.0
+        warp = np.stack([nx, ny], axis=-1).astype(np.float32)
+        conf = np.full((ph, pw), 0.95, dtype=np.float32)
+
+        captured_pts = []
+        orig_find_homography = kl.cv2.findHomography
+
+        def _spy_find_homography(src, dst, *args, **kwargs):
+            captured_pts.append(dst.copy())
+            return orig_find_homography(src, dst, *args, **kwargs)
+
+        with mock.patch.object(kl.cv2, 'findHomography', side_effect=_spy_find_homography):
+            kl._apply_roma_warp(base, top, [[glyph], [], [], []], warp, conf)
+
+        self.assertEqual(len(captured_pts), 1)
+        pts_y = captured_pts[0][:, 1]
+        # Row py=10 spans y in [120, 132); its center is 126.0 and must be fully excluded.
+        self.assertFalse(np.any((pts_y >= 120.0) & (pts_y < 132.0)))
+
+    def test_apply_roma_warp_narrow_image_returns_without_empty_mean_warning(self):
+        h, w = 240, 2
+        ph, pw = 160, 4
+        base = np.full((h, w, 3), 240, dtype=np.uint8)
+        top = np.full((h, w, 3), 235, dtype=np.uint8)
+        yy, xx = np.mgrid[:ph, :pw]
+        nx = (xx + 0.5) / pw * 2.0 - 1.0
+        ny = (yy + 0.5) / ph * 2.0 - 1.0
+        warp = np.stack([nx, ny], axis=-1).astype(np.float32)
+        conf = np.zeros((ph, pw), dtype=np.float32)
+        # 160 valid matches (>= 128) in sub-column 1 that drop out when resized to width=2.
+        conf[:, 1] = 0.95
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always', RuntimeWarning)
+            out = kl._apply_roma_warp(base, top, [[], [], [], []], warp, conf)
+
+        self.assertTrue(np.array_equal(out, top))
+        self.assertFalse(any(issubclass(w_item.category, RuntimeWarning) for w_item in caught))
 
 
 if __name__ == '__main__':

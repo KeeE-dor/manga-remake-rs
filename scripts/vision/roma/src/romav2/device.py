@@ -1,9 +1,11 @@
+import os
 import torch
 
-device = torch.device("cpu")
-if torch.cuda.is_available():
+if os.environ.get("MANGA_LAYOUT_FORCE_CPU") == "1":
+    device = torch.device("cpu")
+elif torch.cuda.is_available():
     device = torch.device("cuda")
-elif torch.backends.mps.is_available():
+elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
     device = torch.device("mps")
 else:
     device = torch.device("cpu")

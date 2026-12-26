@@ -203,13 +203,43 @@ def download_with_resume(
     raise RuntimeError(f"All download candidates failed for {url}: {last_err}")
 
 
+class _DINOv2Wrapper(nn.Module):
+    """Expose DINOv2 CLS + patch tokens as rank-3 `last_hidden_state`."""
+
+    def __init__(self, backbone: nn.Module) -> None:
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        feats = self.backbone.forward_features(pixel_values)
+        return torch.cat(
+            [feats["x_norm_clstoken"].unsqueeze(1), feats["x_norm_patchtokens"]],
+            dim=1,
+        )
+
+
+class _XFeatBackboneWrapper(nn.Module):
+    """Expose XFeat dense descriptors, full-res heatmap, and reliability map."""
+
+    def __init__(self, model: nn.Module) -> None:
+        super().__init__()
+        self.net = getattr(model, "net", model)
+
+    def forward(
+        self, image: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        descriptors, kpts, reliability = self.net(image)
+        heatmap = F.pixel_shuffle(F.softmax(kpts, dim=1)[:, :64], 8)
+        return descriptors, heatmap, reliability
+
+
 def export_dinov2(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
-    """Optional online export for DINOv2 (dinov2_vits14)."""
+    """Optional online export for DINOv2 (dinov2_vits14) matching Rust ONNX contract."""
     out_path = models_dir / "dinov2_vits14.onnx"
     try:
-        model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", trust_repo=True)
-        model = model.float().eval()
-        dummy = torch.randn(1, 3, 518, 518, dtype=torch.float32)
+        backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", trust_repo=True)
+        model = _DINOv2Wrapper(backbone).float().eval()
+        dummy = torch.randn(1, 3, 224, 224, dtype=torch.float32)
         torch.onnx.export(
             model,
             dummy,
@@ -217,9 +247,12 @@ def export_dinov2(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
             export_params=True,
             opset_version=17,
             do_constant_folding=True,
-            input_names=["input"],
-            output_names=["embedding"],
-            dynamic_axes={"input": {0: "batch"}, "embedding": {0: "batch"}},
+            input_names=["pixel_values"],
+            output_names=["last_hidden_state"],
+            dynamic_axes={
+                "pixel_values": {0: "batch"},
+                "last_hidden_state": {0: "batch"},
+            },
         )
         print(f"[OK] Exported {out_path}")
         return out_path
@@ -229,11 +262,11 @@ def export_dinov2(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
 
 
 def export_xfeat(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
-    """Optional online export for XFeat."""
-    out_path = models_dir / "xfeat.onnx"
+    """Optional online export for XFeat backbone matching Rust ONNX contract."""
+    out_path = models_dir / "xfeat_backbone.onnx"
     try:
-        model = torch.hub.load("verlab/accelerated_features", "XFeat", pretrained=True, trust_repo=True)
-        model = model.float().eval()
+        hub_model = torch.hub.load("verlab/accelerated_features", "XFeat", pretrained=True, trust_repo=True)
+        model = _XFeatBackboneWrapper(hub_model).float().eval()
         dummy = torch.randn(1, 3, 480, 640, dtype=torch.float32)
         torch.onnx.export(
             model,
@@ -242,9 +275,14 @@ def export_xfeat(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
             export_params=True,
             opset_version=17,
             do_constant_folding=True,
-            input_names=["input"],
-            output_names=["output"],
-            dynamic_axes={"input": {0: "batch"}, "output": {0: "batch"}},
+            input_names=["image"],
+            output_names=["descriptors", "heatmap", "reliability"],
+            dynamic_axes={
+                "image": {0: "batch", 2: "height", 3: "width"},
+                "descriptors": {0: "batch", 2: "h8", 3: "w8"},
+                "heatmap": {0: "batch", 2: "height", 3: "width"},
+                "reliability": {0: "batch", 2: "h8", 3: "w8"},
+            },
         )
         print(f"[OK] Exported {out_path}")
         return out_path
@@ -254,13 +292,16 @@ def export_xfeat(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
 
 
 def export_ctd(models_dir: Path, mirrors: Sequence[str]) -> Optional[Path]:
-    """Optional online download/export for Comic Text Detector (CTD)."""
+    """Download CTD .pt weights only; ctd.onnx is not exported by this script."""
     cache_path = models_dir / "cache" / "comictextdetector.pt"
     url = "https://github.com/zyddnys/comic-text-detector/releases/download/mc/comictextdetector.pt"
     try:
         download_with_resume(url, cache_path, mirrors=mirrors)
-        print(f"[INFO] Downloaded CTD weights to {cache_path}; ONNX graph export requires CTD repo module.")
-        return cache_path
+        print(
+            f"[WARN] Downloaded CTD PyTorch weights only to {cache_path}; "
+            "ctd.onnx was NOT exported (ONNX graph export requires CTD repo module)."
+        )
+        return None
     except Exception as exc:
         print(f"[WARN] Optional export --ctd skipped/failed: {exc}")
         return None

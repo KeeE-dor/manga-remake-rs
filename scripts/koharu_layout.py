@@ -785,13 +785,21 @@ def _resolve_model_path(root, env_key, filename):
 
 _ROMA=None
 _ROMA_DEVICE='cpu'
+
+def _set_roma_device(target_device):
+    dev = torch.device(target_device)
+    for name, mod in list(sys.modules.items()):
+        if (name == 'romav2' or name.startswith('romav2.')) and isinstance(getattr(mod, 'device', None), torch.device):
+            mod.device = dev
+
 def load_roma(root):
-    global _ROMA
+    global _ROMA, _ROMA_DEVICE
     if _ROMA is None:
         from unittest.mock import patch
         lib=root/'scripts/vision'
         sys.path.insert(0,str(lib/'roma/src'))
         from romav2 import RoMaV2
+        _set_roma_device(_resolve_device())
         path=_resolve_model_path(root, 'MANGA_ROMA_WEIGHTS', 'roma.pt')
         verify_file_integrity(path, ROMA_WEIGHT_SIZE, ROMA_WEIGHT_SHA)
         hub_load=torch.hub.load
@@ -800,6 +808,8 @@ def load_roma(root):
         with patch.object(torch.hub,'load',local_backbone),patch.object(torch.hub,'load_state_dict_from_url',
                 lambda *a,**kw:torch.load(path,map_location='cpu',weights_only=True)):
             _ROMA=RoMaV2(RoMaV2.Cfg(setting="base")).eval()
+        param = next(_ROMA.parameters(), None)
+        _ROMA_DEVICE = param.device.type if param is not None else _resolve_device()
     return _ROMA
 
 def _build_atomic_text_regions(raw, h, w):
@@ -907,12 +917,14 @@ def _apply_roma_warp(base, top, raw, warp, confidence):
     dy = ((warp[:, :, 1] + 1.0) * 0.5 - (y + 0.5) / ph) * h
     valid = (confidence > 0.65) & (np.hypot(dx, dy) < min(w, h) * 0.04)
     for glyph in raw[TEXT] + raw[EFFECT]:
-        valid &= ~cv2.resize(glyph.astype(np.uint8), (pw, ph)).astype(bool)
+        valid &= ~(cv2.resize(glyph.astype(np.uint8) * 255, (pw, ph), interpolation=cv2.INTER_AREA) > 0)
     if int(valid.sum()) < 128:
         return top.copy()
     a_gray = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
     b_gray = cv2.cvtColor(top, cv2.COLOR_RGB2GRAY)
-    valid_full = cv2.resize(valid.astype(np.uint8), (w, h)) > 0
+    valid_full = cv2.resize(valid.astype(np.uint8) * 255, (w, h), interpolation=cv2.INTER_NEAREST) > 0
+    if not valid_full.any():
+        return top.copy()
     result = top.copy()
     # Tier 1: global RANSAC homography to remove residual page-wide scale/rotation and cover border bubbles.
     p_base, p_top = _sample_roma_correspondences(valid, warp, h, w, 8000)
@@ -964,6 +976,7 @@ def refine(base,top,raw,root,detector=None):
             if _ROMA_DEVICE != target_device:
                 model.to(target_device)
                 _ROMA_DEVICE = target_device
+            _set_roma_device(target_device)
             with (torch.autocast('cuda', dtype=torch.bfloat16, enabled=torch.cuda.is_bf16_supported()) if target_device == 'cuda' else contextlib.nullcontext()):
                 return model.match(base.copy(),top.copy())
         try:
@@ -983,6 +996,7 @@ def refine(base,top,raw,root,detector=None):
             if detector is not None and detector.device == 'mps':
                 detector.move_to('cpu')
             model.to('cpu')
+            _set_roma_device('cpu')
             _ROMA_DEVICE = 'cpu'
             _release_cuda()
             target_device = 'cpu'
@@ -993,6 +1007,7 @@ def refine(base,top,raw,root,detector=None):
     finally:
         if use_gpu and not keep_both:
             model.to('cpu')
+            _set_roma_device('cpu')
             _ROMA_DEVICE = 'cpu'
             _release_cuda()
     if warp.ndim!=3 or warp.shape[-1]!=2 or confidence.shape!=warp.shape[:2]:
@@ -1020,7 +1035,7 @@ def serve(root,reader,writer):
             top=refine(base,top,raw,root,detector=detector)
         translated=detector.detect(top)
         mask,text=compose(base,top,raw,translated,prior)
-        writer.write(struct.pack('<4sIII',b'KHL1',int(detector.device=='cuda'),sum(map(len,raw)),sum(map(len,translated))))
+        writer.write(struct.pack('<4sIII',b'KHL1',int(detector.device in ('cuda', 'mps')),sum(map(len,raw)),sum(map(len,translated))))
         for a in (top,mask,text): writer.write(a.tobytes())
         writer.flush()
         del base,top,prior,raw,translated,mask,text

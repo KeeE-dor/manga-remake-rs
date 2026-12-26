@@ -301,10 +301,6 @@ fn format_dependency_preflight_error(
     )
 }
 
-fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()> {
-    preflight_python_dependencies_with_timeout(python, script, PREFLIGHT_TIMEOUT)
-}
-
 fn preflight_python_dependencies_with_timeout(
     python: &Path,
     script: &Path,
@@ -399,6 +395,29 @@ pub fn check_environment_health() -> Result<PathBuf, String> {
     check_environment_health_with_dir(None)
 }
 
+fn select_python_interpreter(candidates: Vec<PathBuf>, script: &Path) -> io::Result<PathBuf> {
+    let start = Instant::now();
+    let mut last_err = None;
+    for candidate in candidates {
+        let remaining = HEALTH_CHECK_TIMEOUT.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "Python 环境体检超时（>{}s）",
+                    HEALTH_CHECK_TIMEOUT.as_secs()
+                ),
+            ));
+        }
+        let budget = remaining.min(PREFLIGHT_TIMEOUT);
+        match preflight_python_dependencies_with_timeout(&candidate, script, budget) {
+            Ok(()) => return Ok(candidate),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("未找到通过依赖预检的 Python 解释器")))
+}
+
 /// Runs a non-invasive startup self-check using an optional explicit models directory.
 pub fn check_environment_health_with_dir(user_models_dir: Option<&Path>) -> Result<PathBuf, String> {
     if crate::adapters::resolve_model_path("koharu.safetensors", user_models_dir).is_none() {
@@ -409,23 +428,20 @@ pub fn check_environment_health_with_dir(user_models_dir: Option<&Path>) -> Resu
     }
     let script = resolve_layout_script()?;
     let candidates = resolve_python_candidates().map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    let mut last_err = None;
-    for candidate in candidates {
-        let remaining = HEALTH_CHECK_TIMEOUT.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            return Err(format!(
-                "Python 环境体检超时（>{}s）",
-                HEALTH_CHECK_TIMEOUT.as_secs()
-            ));
-        }
-        let budget = remaining.min(PREFLIGHT_TIMEOUT);
-        match preflight_python_dependencies_with_timeout(&candidate, &script, budget) {
-            Ok(()) => return Ok(candidate),
-            Err(err) => last_err = Some(err.to_string()),
-        }
+    select_python_interpreter(candidates, &script).map_err(|e| e.to_string())
+}
+
+fn validate_input_dimensions(base: &RgbImage, top: &RgbImage, prior: &GrayImage) -> io::Result<()> {
+    let (w, h) = base.dimensions();
+    if w == 0
+        || h == 0
+        || (w, h) != top.dimensions()
+        || (w, h) != prior.dimensions()
+        || w as u64 * h as u64 > 100_000_000
+    {
+        return Err(io::Error::other("输入尺寸不兼容"));
     }
-    Err(last_err.unwrap_or_else(|| "未找到通过依赖预检的 Python 解释器".to_string()))
+    Ok(())
 }
 
 impl Worker {
@@ -443,27 +459,7 @@ impl Worker {
         let roma_weights = crate::adapters::resolve_model_path("roma.pt", user_models_dir);
         let script = resolve_layout_script().map_err(io::Error::other)?;
         let candidates = resolve_python_candidates()?;
-        let mut selected_python = None;
-        let mut last_err = None;
-        for candidate in candidates {
-            match preflight_python_dependencies(&candidate, &script) {
-                Ok(()) => {
-                    selected_python = Some(candidate);
-                    break;
-                }
-                Err(err) => {
-                    last_err = Some(err);
-                }
-            }
-        }
-        let python = match selected_python {
-            Some(p) => p,
-            None => {
-                return Err(last_err.unwrap_or_else(|| {
-                    io::Error::other("未找到通过依赖预检的 Python 解释器")
-                }))
-            }
-        };
+        let python = select_python_interpreter(candidates, &script)?;
         let mut cmd = Command::new(&python);
         cmd.env("MANGA_KOHARU_WEIGHTS", &weights);
         if let Some(roma_path) = &roma_weights {
@@ -592,13 +588,7 @@ impl Worker {
         roma: bool,
         cancel: Option<&AtomicBool>,
     ) -> io::Result<Detection> {
-        let (w, h) = base.dimensions();
-        if (w, h) != top.dimensions()
-            || (w, h) != prior.dimensions()
-            || w as u64 * h as u64 > 100_000_000
-        {
-            return Err(io::Error::other("输入尺寸不兼容"));
-        }
+        validate_input_dimensions(base, top, prior)?;
         let Some(req_tx) = self.req_tx.as_ref() else {
             return Err(with_stderr_context(
                 io::Error::other("模型进程已关闭"),
@@ -759,5 +749,31 @@ mod tests {
         assert_eq!(resolved, expected);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_zero_and_mismatched_dimensions() {
+        use image::{GrayImage, RgbImage};
+        for (w, h) in [(0, 0), (0, 8), (8, 0)] {
+            let err = super::validate_input_dimensions(
+                &RgbImage::new(w, h),
+                &RgbImage::new(w, h),
+                &GrayImage::new(w, h),
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("输入尺寸不兼容"));
+        }
+        assert!(super::validate_input_dimensions(
+            &RgbImage::new(4, 4),
+            &RgbImage::new(4, 5),
+            &GrayImage::new(4, 4),
+        )
+        .is_err());
+        assert!(super::validate_input_dimensions(
+            &RgbImage::new(4, 4),
+            &RgbImage::new(4, 4),
+            &GrayImage::new(4, 4),
+        )
+        .is_ok());
     }
 }

@@ -73,11 +73,15 @@ def verify_matcher_resnet50(
     onnx_path: Path,
     image_path: Optional[Path] = None,
     seed: int = 42,
-) -> Tuple[bool, float]:
+) -> Tuple[bool, Optional[float]]:
     """Compare matcher_resnet50.onnx embeddings via cosine similarity against PyTorch ResNet50."""
     ckpt_path = project_root / "pth" / "resnet50-11ad3fa6.pth"
-    if not onnx_path.exists() or not ckpt_path.exists():
-        return True, 1.0
+    if not onnx_path.exists():
+        print(f"[WARN] Missing ONNX model {onnx_path}; skipping matcher_resnet50 verification.")
+        return True, None
+    if not ckpt_path.exists():
+        print(f"[WARN] Missing ResNet50 checkpoint {ckpt_path}; skipping matcher_resnet50 verification.")
+        return True, None
 
     backbone = models.resnet50(weights=None)
     raw = torch.load(os.fspath(ckpt_path), map_location="cpu")
@@ -112,6 +116,75 @@ def verify_matcher_resnet50(
     return passed, cosine_sim
 
 
+_ONNX_CONTRACTS = (
+    {
+        "filename": "dinov2_vits14.onnx",
+        "input_name": "pixel_values",
+        "input_shape": (1, 3, 224, 224),
+        "output_name": "last_hidden_state",
+        "output_rank": 3,
+        "output_dim1": 257,
+        "output_dim2": 384,
+    },
+    {
+        "filename": "xfeat_backbone.onnx",
+        "input_name": "image",
+        "input_shape": (1, 3, 480, 640),
+        "output_name": "descriptors",
+        "output_rank": 4,
+        "output_dim1": 64,
+        "extra_outputs": ("heatmap", "reliability"),
+    },
+    {
+        "filename": "ctd.onnx",
+        "input_name": "images",
+        "input_shape": (1, 3, 1024, 1024),
+        "output_name": "seg",
+        "output_rank": 4,
+        "output_dim1": 1,
+    },
+)
+
+
+def verify_onnx_contract(models_dir: Path, spec: dict, seed: int = 42) -> bool:
+    """Verify ONNX Runtime input/output names, ranks, shapes, and finiteness for a model."""
+    filename = spec["filename"]
+    onnx_path = models_dir / filename
+    if not onnx_path.exists():
+        print(f"[INFO] Optional {onnx_path} not found; skipping {filename} contract check.")
+        return True
+
+    sess = ort.InferenceSession(os.fspath(onnx_path), providers=["CPUExecutionProvider"])
+    inputs = {i.name: i for i in sess.get_inputs()}
+    outputs = {o.name: o for o in sess.get_outputs()}
+    in_name = spec["input_name"]
+    out_name = spec["output_name"]
+    if in_name not in inputs or len(inputs[in_name].shape) != 4:
+        print(f"[ERROR] [{filename}] invalid input contract: expected rank-4 '{in_name}', got {list(inputs)}")
+        return False
+    required_outs = (out_name, *spec.get("extra_outputs", ()))
+    missing_outs = [name for name in required_outs if name not in outputs]
+    if missing_outs:
+        print(f"[ERROR] [{filename}] missing output tensors {missing_outs}; got {list(outputs)}")
+        return False
+
+    x_np = np.random.default_rng(seed).random(spec["input_shape"], dtype=np.float32)
+    run_outs = sess.run(list(required_outs), {in_name: x_np})
+    primary = run_outs[0]
+    if primary.ndim != spec["output_rank"] or not np.isfinite(primary).all():
+        print(f"[ERROR] [{filename}] invalid output '{out_name}': shape={primary.shape}, finite={bool(np.isfinite(primary).all())}")
+        return False
+    if spec.get("output_dim1") is not None and primary.shape[1] != spec["output_dim1"]:
+        print(f"[ERROR] [{filename}] '{out_name}' dim[1]={primary.shape[1]} != {spec['output_dim1']}")
+        return False
+    if spec.get("output_dim2") is not None and primary.shape[2] != spec["output_dim2"]:
+        print(f"[ERROR] [{filename}] '{out_name}' dim[2]={primary.shape[2]} != {spec['output_dim2']}")
+        return False
+
+    print(f"[OK] [{filename}] contract passed: {in_name}{list(spec['input_shape'])} -> {out_name}{list(primary.shape)}")
+    return True
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Verify exported ONNX models against PyTorch.")
     parser.add_argument("--image", type=Path, default=None, help="Optional real image path (supports Unicode).")
@@ -125,19 +198,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     resnet_onnx = models_dir / "matcher_resnet50.onnx"
 
-    resnet_ok = True
+    all_ok = True
     if resnet_onnx.exists():
         try:
-            resnet_ok, _ = verify_matcher_resnet50(
+            all_ok &= verify_matcher_resnet50(
                 project_root, resnet_onnx, image_path=args.image, seed=args.seed
-            )
+            )[0]
         except Exception as exc:
             print(f"[ERROR] matcher_resnet50 verification failed: {exc}")
-            resnet_ok = False
+            all_ok = False
     else:
         print(f"[INFO] Optional {resnet_onnx} not found; skipping ResNet50 verification.")
 
-    return 0 if resnet_ok else 1
+    for spec in _ONNX_CONTRACTS:
+        try:
+            all_ok &= verify_onnx_contract(models_dir, spec, seed=args.seed)
+        except Exception as exc:
+            print(f"[ERROR] [{spec['filename']}] contract verification failed: {exc}")
+            all_ok = False
+
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":
