@@ -282,27 +282,29 @@ impl CapabilityRegistry {
                 ids::ALIGN_DIRECT_RESIZE => Box::new(DirectResizeAligner),
                 ids::ALIGN_XFEAT_HOMOGRAPHY | ids::ALIGN_XFEAT_TPS => {
                     use crate::align::*;
-                    let id=config.align.algorithm_id.as_str();
-                    self.ensure_available(id,PipelineStage::Align)?;
-                    let path=resolve_model_path("xfeat_backbone.onnx",user_models_dir).ok_or_else(||EngineError::new(PipelineStage::Align,ErrorCode::MissingModel,"XFeat 文件缺失"))?;
+                    let id = config.align.algorithm_id.as_str();
+                    self.ensure_available(id, PipelineStage::Align)?;
+                    let path = resolve_model_path("xfeat_backbone.onnx", user_models_dir)
+                        .ok_or_else(|| {
+                            EngineError::new(
+                                PipelineStage::Align,
+                                ErrorCode::MissingModel,
+                                "XFeat 文件缺失",
+                            )
+                        })?;
                     let desc = xfeat_descriptor();
-
-
-
-
-
-
-
-
-
-                    let managed=manager.get_or_load(&desc,&path,config.resource.use_gpu_directml,false)?;
-                    let extractor=XFeatOnnxExtractor::new(managed);
-                    let device=extractor.actual_device_name();
-                    let provider=Box::new(ExtractorCorrespondenceProvider::new(Box::new(extractor),0.85).with_device(device));
-                    if id==ids::ALIGN_XFEAT_TPS {
-                        Box::new(TpsAligner::new(provider,Default::default(),true))
-                    }else{
-                        Box::new(HomographyAligner::new(provider,Default::default(),true))
+                    let managed =
+                        manager.get_or_load(&desc, &path, config.resource.use_gpu_directml, false)?;
+                    let extractor = XFeatOnnxExtractor::new(managed);
+                    let device = extractor.actual_device_name();
+                    let provider = Box::new(
+                        ExtractorCorrespondenceProvider::new(Box::new(extractor), 0.85)
+                            .with_device(device),
+                    );
+                    if id == ids::ALIGN_XFEAT_TPS {
+                        Box::new(TpsAligner::new(provider, Default::default(), true))
+                    } else {
+                        Box::new(HomographyAligner::new(provider, Default::default(), true))
                     }
                 }
                 other => {
@@ -314,26 +316,31 @@ impl CapabilityRegistry {
                 }
             };
 
-        let (mask_model, ctd_model, hybrid_warnings) = if config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE && !no_mask {
-            self.ensure_available(ids::MASK_HYBRID_TEXT_BUBBLE,PipelineStage::Segment)?;
-            self.load_hybrid_models(manager, user_models_dir, config.resource.use_gpu_directml)?
-        } else {
-            let mask_model = if no_mask
-            || config.mask.model_id == ids::MASK_BLANK_PROJECT
-            || config.mask.model_id == ids::MASK_FULL_TOP
-        {
-            None
-        } else {
-            Some(self.load_bubble_mask_model(
-                manager,
-                &config.mask.model_id,
-                user_models_dir,
-                config.resource.use_gpu_directml,
-            )?)
-        };
+        let (mask_model, ctd_model, hybrid_warnings) =
+            if config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE && !no_mask {
+                self.ensure_available(ids::MASK_HYBRID_TEXT_BUBBLE, PipelineStage::Segment)?;
+                self.load_hybrid_models(
+                    manager,
+                    user_models_dir,
+                    config.resource.use_gpu_directml,
+                )?
+            } else {
+                let mask_model = if no_mask
+                    || config.mask.model_id == ids::MASK_BLANK_PROJECT
+                    || config.mask.model_id == ids::MASK_FULL_TOP
+                {
+                    None
+                } else {
+                    Some(self.load_bubble_mask_model(
+                        manager,
+                        &config.mask.model_id,
+                        user_models_dir,
+                        config.resource.use_gpu_directml,
+                    )?)
+                };
 
-            (mask_model, None, Vec::new())
-        };
+                (mask_model, None, Vec::new())
+            };
 
         let mut engine = RenderEngine::new(aligner, mask_model)
             .with_user_models_dir(user_models_dir.map(Path::to_path_buf))
@@ -367,16 +374,20 @@ impl CapabilityRegistry {
             other => other,
         };
         self.ensure_available(exporter_id, PipelineStage::Export)?;
-        match exporter_id {
-            ids::EXPORT_IMAGE => Ok(Box::new(ImageExporter::new())),
-            ids::EXPORT_LAYERED_DIR => Ok(Box::new(LayeredDirExporter::new())),
-            ids::EXPORT_NATIVE_PSD => Ok(Box::new(NativePsdExporter::new())),
-            other => Err(EngineError::new(
-                PipelineStage::Export,
-                ErrorCode::InvalidConfig,
-                format!("未知导出器 ID: {other}"),
-            )),
-        }
+        make_exporter(exporter_id)
+    }
+}
+
+fn make_exporter(exporter_id: &str) -> Result<Box<dyn Exporter>, EngineError> {
+    match exporter_id {
+        ids::EXPORT_IMAGE => Ok(Box::new(ImageExporter::new())),
+        ids::EXPORT_LAYERED_DIR => Ok(Box::new(LayeredDirExporter::new())),
+        ids::EXPORT_NATIVE_PSD => Ok(Box::new(NativePsdExporter::new())),
+        other => Err(EngineError::new(
+            PipelineStage::Export,
+            ErrorCode::InvalidConfig,
+            format!("未知导出器 ID: {other}"),
+        )),
     }
 }
 
@@ -614,13 +625,13 @@ pub fn probe_capabilities(
 }
 
 pub fn output_exporter(cfg: &crate::config::RemakeConfig) -> Box<dyn crate::ports::Exporter> {
-    use crate::adapters::{ImageExporter, LayeredDirExporter, NativePsdExporter};
     use crate::config::OutputMode;
-    match cfg.output_mode {
-        OutputMode::DirectImage => Box::new(ImageExporter::new()),
-        OutputMode::LayeredFolder => Box::new(LayeredDirExporter::new()),
-        OutputMode::NativePsd => Box::new(NativePsdExporter::new()),
-    }
+    let exporter_id = match cfg.output_mode {
+        OutputMode::DirectImage => ids::EXPORT_IMAGE,
+        OutputMode::LayeredFolder => ids::EXPORT_LAYERED_DIR,
+        OutputMode::NativePsd => ids::EXPORT_NATIVE_PSD,
+    };
+    make_exporter(exporter_id).expect("built-in exporter ID must be valid")
 }
 
 #[cfg(test)]

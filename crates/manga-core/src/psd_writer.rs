@@ -1,5 +1,7 @@
 use crate::ort_session::CoreError;
-use image::{GrayImage, Rgb, RgbImage};
+use image::{GrayImage, RgbImage};
+#[cfg(test)]
+use image::Rgb;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -87,39 +89,6 @@ fn build_luni_block(unicode_name: &str) -> Result<Vec<u8>, CoreError> {
     write_u32_be(&mut block, data.len() as u32)?;
     block.extend_from_slice(&data);
     Ok(block)
-}
-
-fn compose_composite_preview(bg: &RgbImage, top: &RgbImage, mask: Option<&GrayImage>) -> RgbImage {
-    let (w, h) = bg.dimensions();
-    let mut out = bg.clone();
-    for y in 0..h {
-        for x in 0..w {
-            if x >= top.width() || y >= top.height() {
-                continue;
-            }
-            let m = match mask {
-                Some(m) if x < m.width() && y < m.height() => m.get_pixel(x, y)[0],
-                Some(_) => 0,
-                None => 255,
-            };
-            if m == 0 {
-                continue;
-            }
-            let t = top.get_pixel(x, y);
-            if m == 255 {
-                out.put_pixel(x, y, *t);
-                continue;
-            }
-            let b = bg.get_pixel(x, y);
-            let mu = u32::from(m);
-            let inv = 255u32 - mu;
-            let mix = |bv: u8, tv: u8| -> u8 {
-                ((u32::from(bv) * inv + u32::from(tv) * mu + 127) / 255) as u8
-            };
-            out.put_pixel(x, y, Rgb([mix(b[0], t[0]), mix(b[1], t[1]), mix(b[2], t[2])]));
-        }
-    }
-    out
 }
 
 fn build_layer_record(
@@ -377,7 +346,7 @@ pub fn write_layered_psd_with_preview(
 
     let composite = match preview_flattened {
         Some(prev) => resize_rgb_if_needed(prev, w, h),
-        None => compose_composite_preview(bg, &top_resized, mask_resized.as_ref()),
+        None => crate::blend::blend_soft_alpha_opt(bg, &top_resized, mask_resized.as_ref()),
     };
     let comp_planes = extract_rgb_planes(&composite);
 
@@ -1168,7 +1137,7 @@ mod tests {
         assert_eq!(edited_mask.get_pixel(4, 4)[0], 255);
         edited_mask.put_pixel(0, 0, image::Luma([255]));
         edited_mask.put_pixel(4, 4, image::Luma([0]));
-        let edited_comp = compose_composite_preview(&info.layers[0].rgb_image, &info.layers[2].rgb_image, Some(&edited_mask));
+        let edited_comp = crate::blend::blend_soft_alpha_opt(&info.layers[0].rgb_image, &info.layers[2].rgb_image, Some(&edited_mask));
         assert_eq!(edited_comp.get_pixel(0, 0), info.layers[2].rgb_image.get_pixel(0, 0));
         assert_eq!(edited_comp.get_pixel(4, 4), info.layers[0].rgb_image.get_pixel(4, 4));
 

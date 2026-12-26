@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod align;
 pub mod application;
+pub mod blend;
 pub mod bootstrap;
 pub mod color;
 pub mod config;

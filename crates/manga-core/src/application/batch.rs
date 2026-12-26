@@ -1,4 +1,4 @@
-use crate::adapters::json_escape;
+
 use crate::domain::{
     ConfigV2, EngineError, ErrorCode, JobPlan, PageId, PageOutcome, PageOutcomeStatus, PagePlan,
     PipelineStage, StageReport,
@@ -550,87 +550,81 @@ where
 }
 
 /// Pure-std JSON serialization for `PersistedJobRecord`.
+#[derive(Serialize, Deserialize)]
+struct PageIdWire {
+    source_root_id: String,
+    relative_path: PathBuf,
+    region: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PageOutcomeWire {
+    status: String,
+    #[serde(default)]
+    output_paths: Vec<PathBuf>,
+    error_code: Option<String>,
+    message: Option<String>,
+    #[serde(default)]
+    retryable: bool,
+    #[serde(default)]
+    elapsed_ms: u128,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedPageEntryWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reports_json: Option<String>,
+    page_id: PageIdWire,
+    input_fingerprint: Option<String>,
+    #[serde(default)]
+    output_paths: Vec<PathBuf>,
+    outcome: PageOutcomeWire,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedJobRecordWire {
+    job_id: String,
+    config_fingerprint: String,
+    algorithm_signature: String,
+    pages: Vec<PersistedPageEntryWire>,
+}
+
+/// JSON serialization for `PersistedJobRecord` keeping `snake_case` enums and omitting `outcome.page_id`.
 pub fn serialize_persisted_job_record(record: &PersistedJobRecord) -> String {
-    let mut out = String::from("{\n");
-    out.push_str(&format!(
-        "  \"job_id\": \"{}\",\n",
-        json_escape(&record.job_id)
-    ));
-    out.push_str(&format!(
-        "  \"config_fingerprint\": \"{}\",\n",
-        json_escape(&record.config_fingerprint)
-    ));
-    out.push_str(&format!(
-        "  \"algorithm_signature\": \"{}\",\n",
-        json_escape(&record.algorithm_signature)
-    ));
-    out.push_str("  \"pages\": [");
-    if !record.pages.is_empty() {
-        out.push('\n');
-    }
-    for (idx, p) in record.pages.iter().enumerate() {
-        let fp = match &p.input_fingerprint {
-            Some(s) => format!("\"{}\"", json_escape(s)),
-            None => "null".to_string(),
-        };
-        let err_code = match p.outcome.error_code {
-            Some(c) => format!("\"{}\"", error_code_key(c)),
-            None => "null".to_string(),
-        };
-        let msg = match &p.outcome.message {
-            Some(m) => format!("\"{}\"", json_escape(m)),
-            None => "null".to_string(),
-        };
-        let out_paths = p
-            .output_paths
+    let wire = PersistedJobRecordWire {
+        job_id: record.job_id.clone(),
+        config_fingerprint: record.config_fingerprint.clone(),
+        algorithm_signature: record.algorithm_signature.clone(),
+        pages: record
+            .pages
             .iter()
-            .map(|path| format!("\"{}\"", json_escape(&path.to_string_lossy())))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let outcome_paths = p
-            .outcome
-            .output_paths
-            .iter()
-            .map(|path| format!("\"{}\"", json_escape(&path.to_string_lossy())))
-            .collect::<Vec<_>>()
-            .join(", ");
-        out.push_str("    {\n");
-        out.push_str(&format!(
-            "      \"page_id\": {{\"source_root_id\": \"{}\", \"relative_path\": \"{}\", \"region\": \"{}\"}},\n",
-            json_escape(&p.page_id.source_root_id),
-            json_escape(&p.page_id.relative_path.to_string_lossy()),
-            region_key(p.page_id.region)
-        ));
-        if let Some(reports) = &p.reports_json {
-            out.push_str(&format!("      \"reports_json\": \"{}\",\n",json_escape(reports)));
-        }
-        out.push_str(&format!("      \"input_fingerprint\": {fp},\n"));
-        out.push_str(&format!("      \"output_paths\": [{out_paths}],\n"));
-        out.push_str("      \"outcome\": {\n");
-        out.push_str(&format!(
-            "        \"status\": \"{}\",\n",
-            outcome_status_key(p.outcome.status)
-        ));
-        out.push_str(&format!("        \"output_paths\": [{outcome_paths}],\n"));
-        out.push_str(&format!("        \"error_code\": {err_code},\n"));
-        out.push_str(&format!("        \"message\": {msg},\n"));
-        out.push_str(&format!(
-            "        \"retryable\": {},\n",
-            p.outcome.retryable
-        ));
-        out.push_str(&format!("        \"elapsed_ms\": {}\n", p.outcome.elapsed_ms));
-        out.push_str("      }\n");
-        out.push_str("    }");
-        if idx + 1 < record.pages.len() {
-            out.push(',');
-        }
-        out.push('\n');
-    }
-    if !record.pages.is_empty() {
-        out.push_str("  ");
-    }
-    out.push_str("]\n}\n");
-    out
+            .map(|p| PersistedPageEntryWire {
+                reports_json: p.reports_json.clone(),
+                page_id: PageIdWire {
+                    source_root_id: p.page_id.source_root_id.clone(),
+                    relative_path: p.page_id.relative_path.clone(),
+                    region: region_key(p.page_id.region).to_string(),
+                },
+                input_fingerprint: p.input_fingerprint.clone(),
+                output_paths: p.output_paths.clone(),
+                outcome: PageOutcomeWire {
+                    status: outcome_status_key(p.outcome.status).to_string(),
+                    output_paths: p.outcome.output_paths.clone(),
+                    error_code: p
+                        .outcome
+                        .error_code
+                        .map(|c| error_code_key(c).to_string()),
+                    message: p.outcome.message.clone(),
+                    retryable: p.outcome.retryable,
+                    elapsed_ms: p.outcome.elapsed_ms,
+                },
+            })
+            .collect(),
+    };
+    let mut json =
+        serde_json::to_string_pretty(&wire).expect("serialize PersistedJobRecordWire");
+    json.push('\n');
+    json
 }
 
 /// Atomically writes `record` to a same-volume temporary file and renames it into `path`.
@@ -697,360 +691,54 @@ pub fn load_persisted_job_record(path: &Path) -> Result<Option<PersistedJobRecor
 }
 
 /// Minimal pure-std JSON parser supporting the exact schema emitted by `serialize_persisted_job_record`.
+/// Deserializes a `PersistedJobRecord` using `serde_json` Wire DTOs.
+/// Backfills outer `page_id` into `outcome.page_id` and accepts both `snake_case` and `PascalCase` enums.
 pub fn deserialize_persisted_job_record(input: &str) -> Result<PersistedJobRecord, EngineError> {
-    let mut parser = MiniJsonParser::new(input);
-    let val = parser.parse_value()?;
-    let obj = val.as_object().ok_or_else(|| {
+    let wire: PersistedJobRecordWire = serde_json::from_str(input).map_err(|e| {
         EngineError::new(
             PipelineStage::Config,
             ErrorCode::InvalidConfig,
-            "断点记录根节点必须是对象",
+            format!("JSON 解析错误：{e}"),
         )
     })?;
 
-    let job_id = req_str(obj, "job_id")?;
-    let config_fingerprint = req_str(obj, "config_fingerprint")?;
-    let algorithm_signature = req_str(obj, "algorithm_signature")?;
-    let pages_val = obj
-        .get("pages")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| {
-            EngineError::new(
-                PipelineStage::Config,
-                ErrorCode::InvalidConfig,
-                "断点记录缺少 pages 数组",
-            )
-        })?;
-
-    let mut pages = Vec::with_capacity(pages_val.len());
-    for item in pages_val {
-        let p_obj = item.as_object().ok_or_else(|| {
-            EngineError::new(
-                PipelineStage::Config,
-                ErrorCode::InvalidConfig,
-                "pages 元素必须是对象",
-            )
-        })?;
-        let pid_obj = p_obj
-            .get("page_id")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| {
-                EngineError::new(
-                    PipelineStage::Config,
-                    ErrorCode::InvalidConfig,
-                    "page 缺少 page_id 对象",
-                )
-            })?;
+    let mut pages = Vec::with_capacity(wire.pages.len());
+    for entry in wire.pages {
         let page_id = PageId {
-            source_root_id: req_str(pid_obj, "source_root_id")?,
-            relative_path: PathBuf::from(req_str(pid_obj, "relative_path")?),
-            region: parse_region(&req_str(pid_obj, "region")?)?,
+            source_root_id: entry.page_id.source_root_id,
+            relative_path: entry.page_id.relative_path,
+            region: parse_region(&entry.page_id.region)?,
         };
-        let input_fingerprint = opt_str(p_obj, "input_fingerprint");
-        let output_paths = opt_path_array(p_obj, "output_paths");
-        let o_obj = p_obj
-            .get("outcome")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| {
-                EngineError::new(
-                    PipelineStage::Config,
-                    ErrorCode::InvalidConfig,
-                    "page 缺少 outcome 对象",
-                )
-            })?;
-        let status = parse_outcome_status(&req_str(o_obj, "status")?)?;
-        let outcome_paths = opt_path_array(o_obj, "output_paths");
-        let error_code = opt_str(o_obj, "error_code").map(|s| parse_error_code(&s));
-        let message = opt_str(o_obj, "message");
-        let retryable = o_obj
-            .get("retryable")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let elapsed_ms = o_obj
-            .get("elapsed_ms")
-            .and_then(|v| v.as_u128())
-            .unwrap_or(0);
+        let status = parse_outcome_status(&entry.outcome.status)?;
+        let error_code = entry
+            .outcome
+            .error_code
+            .as_deref()
+            .map(parse_error_code);
 
         pages.push(PersistedPageEntry {
-            reports_json: opt_str(p_obj, "reports_json"),
+            reports_json: entry.reports_json,
             page_id: page_id.clone(),
-            input_fingerprint,
+            input_fingerprint: entry.input_fingerprint,
             outcome: PageOutcome {
                 page_id,
                 status,
-                output_paths: outcome_paths,
+                output_paths: entry.outcome.output_paths,
                 error_code,
-                message,
-                retryable,
-                elapsed_ms,
+                message: entry.outcome.message,
+                retryable: entry.outcome.retryable,
+                elapsed_ms: entry.outcome.elapsed_ms,
             },
-            output_paths,
+            output_paths: entry.output_paths,
         });
     }
 
     Ok(PersistedJobRecord {
-        job_id,
-        config_fingerprint,
-        algorithm_signature,
+        job_id: wire.job_id,
+        config_fingerprint: wire.config_fingerprint,
+        algorithm_signature: wire.algorithm_signature,
         pages,
     })
-}
-
-fn req_str(obj: &BTreeMap<String, MiniJson>, key: &str) -> Result<String, EngineError> {
-    obj.get(key)
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .ok_or_else(|| {
-            EngineError::new(
-                PipelineStage::Config,
-                ErrorCode::InvalidConfig,
-                format!("断点记录缺少字符串字段 `{key}`"),
-            )
-        })
-}
-
-fn opt_str(obj: &BTreeMap<String, MiniJson>, key: &str) -> Option<String> {
-    obj.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
-}
-
-fn opt_path_array(obj: &BTreeMap<String, MiniJson>, key: &str) -> Vec<PathBuf> {
-    obj.get(key)
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(PathBuf::from))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-#[derive(Debug, Clone)]
-enum MiniJson {
-    Null,
-    Bool(bool),
-    Number(u128),
-    Str(String),
-    Array(Vec<MiniJson>),
-    Object(BTreeMap<String, MiniJson>),
-}
-
-impl MiniJson {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-    fn as_u128(&self) -> Option<u128> {
-        match self {
-            Self::Number(n) => Some(*n),
-            _ => None,
-        }
-    }
-    fn as_array(&self) -> Option<&[MiniJson]> {
-        match self {
-            Self::Array(a) => Some(a.as_slice()),
-            _ => None,
-        }
-    }
-    fn as_object(&self) -> Option<&BTreeMap<String, MiniJson>> {
-        match self {
-            Self::Object(o) => Some(o),
-            _ => None,
-        }
-    }
-}
-
-struct MiniJsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> MiniJsonParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            bytes: input.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn err(msg: impl Into<String>) -> EngineError {
-        EngineError::new(PipelineStage::Config, ErrorCode::InvalidConfig, msg)
-    }
-
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn expect_byte(&mut self, expected: u8) -> Result<(), EngineError> {
-        self.skip_ws();
-        match self.peek() {
-            Some(b) if b == expected => {
-                self.pos += 1;
-                Ok(())
-            }
-            other => Err(Self::err(format!(
-                "JSON 解析错误：预期 '{}' 实际 {:?} (pos={})",
-                expected as char, other, self.pos
-            ))),
-        }
-    }
-
-    fn parse_value(&mut self) -> Result<MiniJson, EngineError> {
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
-            Some(b'"') => self.parse_string().map(MiniJson::Str),
-            Some(b't') => self.parse_literal(b"true", MiniJson::Bool(true)),
-            Some(b'f') => self.parse_literal(b"false", MiniJson::Bool(false)),
-            Some(b'n') => self.parse_literal(b"null", MiniJson::Null),
-            Some(b) if b.is_ascii_digit() => self.parse_number().map(MiniJson::Number),
-            other => Err(Self::err(format!(
-                "JSON 解析错误：未知起始字节 {:?} (pos={})",
-                other, self.pos
-            ))),
-        }
-    }
-
-    fn parse_literal(&mut self, lit: &[u8], val: MiniJson) -> Result<MiniJson, EngineError> {
-        if self.bytes[self.pos..].starts_with(lit) {
-            self.pos += lit.len();
-            Ok(val)
-        } else {
-            Err(Self::err(format!(
-                "JSON 解析错误：无效字面量 (pos={})",
-                self.pos
-            )))
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<u128, EngineError> {
-        let start = self.pos;
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
-            self.pos += 1;
-        }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|e| Self::err(e.to_string()))?;
-        s.parse::<u128>().map_err(|e| Self::err(e.to_string()))
-    }
-
-    fn parse_string(&mut self) -> Result<String, EngineError> {
-        self.expect_byte(b'"')?;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            self.pos += 1;
-            if b == b'"' {
-                return Ok(out);
-            }
-            if b == b'\\' {
-                if self.pos >= self.bytes.len() {
-                    return Err(Self::err("JSON 字符串转义截断"));
-                }
-                let esc = self.bytes[self.pos];
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err(Self::err("JSON \\u 转义截断"));
-                        }
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-                            .map_err(|e| Self::err(e.to_string()))?;
-                        let code = u16::from_str_radix(hex, 16)
-                            .map_err(|e| Self::err(e.to_string()))?;
-                        self.pos += 4;
-                        if let Some(ch) = char::from_u32(u32::from(code)) {
-                            out.push(ch);
-                        }
-                    }
-                    other => {
-                        return Err(Self::err(format!("JSON 未知转义: \\{}", other as char)));
-                    }
-                }
-            } else {
-                // Handle multi-byte UTF-8 sequence directly from slice.
-                self.pos -= 1;
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|e| Self::err(e.to_string()))?;
-                let ch = rest
-                    .chars()
-                    .next()
-                    .ok_or_else(|| Self::err("JSON UTF-8 解析失败"))?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        Err(Self::err("JSON 字符串未闭合"))
-    }
-
-    fn parse_array(&mut self) -> Result<MiniJson, EngineError> {
-        self.expect_byte(b'[')?;
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(MiniJson::Array(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(MiniJson::Array(items));
-                }
-                _ => return Err(Self::err("JSON 数组缺少 ',' 或 ']'")),
-            }
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<MiniJson, EngineError> {
-        self.expect_byte(b'{')?;
-        let mut map = BTreeMap::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(MiniJson::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.expect_byte(b':')?;
-            let val = self.parse_value()?;
-            map.insert(key, val);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(MiniJson::Object(map));
-                }
-                _ => return Err(Self::err("JSON 对象缺少 ',' 或 '}'")),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1265,6 +953,71 @@ mod tests {
         assert_eq!(split_changed.skipped_verified.len(), 1);
         assert_eq!(split_changed.to_run.len(), 3);
         assert_eq!(split_changed.to_run[0].raw.display_name, "page_01.png");
+    }
+
+    #[test]
+    fn test_deserialize_legacy_json_without_outcome_page_id_and_mixed_enum_casing() {
+        let legacy_json = r#"{
+  "job_id": "job_legacy",
+  "config_fingerprint": "0123456789abcdef",
+  "algorithm_signature": "align=direct;mask=unet",
+  "pages": [
+    {
+      "page_id": {"source_root_id": "raw", "relative_path": "ch1/p01.png", "region": "RightHalf"},
+      "input_fingerprint": "fp_01",
+      "output_paths": ["out/p01.png"],
+      "outcome": {
+        "status": "Succeeded",
+        "output_paths": ["out/p01.png"],
+        "error_code": null,
+        "message": null,
+        "retryable": false,
+        "elapsed_ms": 42
+      }
+    },
+    {
+      "page_id": {"source_root_id": "raw", "relative_path": "ch1/p02.png", "region": "left_half"},
+      "input_fingerprint": null,
+      "output_paths": [],
+      "outcome": {
+        "status": "failed",
+        "output_paths": [],
+        "error_code": "SomeFutureUnknownError",
+        "message": "unexpected failure",
+        "retryable": true,
+        "elapsed_ms": 7
+      }
+    }
+  ]
+}"#;
+
+        let record = deserialize_persisted_job_record(legacy_json)
+            .expect("legacy json must deserialize cleanly");
+        assert_eq!(record.job_id, "job_legacy");
+        assert_eq!(record.pages.len(), 2);
+
+        let p0 = &record.pages[0];
+        assert_eq!(p0.page_id.region, CropRegion::RightHalf);
+        assert_eq!(p0.outcome.page_id, p0.page_id);
+        assert_eq!(p0.outcome.status, PageOutcomeStatus::Succeeded);
+        assert_eq!(p0.outcome.error_code, None);
+        assert_eq!(p0.outcome.elapsed_ms, 42);
+
+        let p1 = &record.pages[1];
+        assert_eq!(p1.page_id.region, CropRegion::LeftHalf);
+        assert_eq!(p1.outcome.page_id, p1.page_id);
+        assert_eq!(p1.outcome.status, PageOutcomeStatus::Failed);
+        assert_eq!(p1.outcome.error_code, Some(ErrorCode::Other));
+        assert!(p1.outcome.retryable);
+        assert_eq!(p1.outcome.message.as_deref(), Some("unexpected failure"));
+
+        // Re-serialization keeps snake_case and omits outcome.page_id.
+        let reserialized = serialize_persisted_job_record(&record);
+        assert!(reserialized.contains("\"right_half\""));
+        assert!(reserialized.contains("\"succeeded\""));
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&reserialized).expect("valid json");
+        assert!(reparsed["pages"][0]["outcome"].get("page_id").is_none());
     }
 
     #[test]

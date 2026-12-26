@@ -46,6 +46,7 @@ def check_dependencies():
 if __name__=='__main__' and '--check-deps' in sys.argv[1:]:
     sys.exit(check_dependencies())
 
+import json
 import hashlib
 import struct
 import contextlib
@@ -57,10 +58,31 @@ from safetensors.torch import load_file
 from rfdetr.config import RFDETRSeg2XLargeConfig
 from rfdetr.models.lwdetr import build_model_from_config
 
-WEIGHT_SHA = '03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255'
-WEIGHT_SIZE = 186458372
-ROMA_WEIGHT_SHA = '1557dec0d21b62366465f7ff4d5fdf228cc695d0582e196ad2b80e05230828b7'
-ROMA_WEIGHT_SIZE = 1095883548
+_DEFAULT_MODEL_SPECS = {
+    'koharu.safetensors': (
+        186458372,
+        '03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255',
+    ),
+    'roma.pt': (
+        1095883548,
+        '1557dec0d21b62366465f7ff4d5fdf228cc695d0582e196ad2b80e05230828b7',
+    ),
+}
+
+def _load_model_spec(name):
+    default_size, default_sha = _DEFAULT_MODEL_SPECS[name]
+    manifest_path = Path(__file__).with_name('models_manifest.json')
+    try:
+        data = json.loads(manifest_path.read_text(encoding='utf-8'))
+        entry = data.get('models', {}).get(name, {})
+        return int(entry['size']), str(entry['sha256']).strip().lower()
+    except Exception:
+        return default_size, default_sha
+
+WEIGHT_SIZE, WEIGHT_SHA = _load_model_spec('koharu.safetensors')
+ROMA_WEIGHT_SIZE, ROMA_WEIGHT_SHA = _load_model_spec('roma.pt')
+# loaded from models_manifest.json with built-in fallback
+
 SIDE = 1920
 TEXT, EFFECT, BUBBLE, PANEL = range(4)
 

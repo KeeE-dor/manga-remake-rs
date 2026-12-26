@@ -1,0 +1,45 @@
+{
+  "models": {
+    "bubble_unet.onnx": {
+      "size": 98046991,
+      "sha256": "5ba4f1b6856e73e04ae40256f6a1d53f66f8ea7c80441e810c6b54f6f941d13a"
+    },
+    "ctd.onnx": {
+      "size": 94669756,
+      "sha256": "1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f"
+    },
+    "dinov2_vits14.onnx": {
+      "size": 88513997,
+      "sha256": "6266c3cd72db6953cecdcbfeab9422a9f783d96f1a4e296ba70ffbac43b54a18"
+    },
+    "koharu.safetensors": {
+      "size": 186458372,
+      "sha256": "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255"
+    },
+    "lama.onnx": {
+      "size": 207482655,
+      "sha256": "107c8306ac1d27c83638d6535846986542dfe2707f1498b1ac9be25b4a963864",
+      "optional": true
+    },
+    "mangajanai_x2.onnx": {
+      "size": 67191396,
+      "sha256": "1d4becf9357b7f80568f48cd96d63aa120e5ca43964d8132820ae198ba725656"
+    },
+    "matcher_resnet50.onnx": {
+      "size": 93950654,
+      "sha256": "5a3b21b18feffe13ab2e939c16eae694236e9699e64046f3ea606ee017214bdb"
+    },
+    "roma.pt": {
+      "size": 1095883548,
+      "sha256": "1557dec0d21b62366465f7ff4d5fdf228cc695d0582e196ad2b80e05230828b7"
+    },
+    "xfeat_backbone.onnx": {
+      "size": 187433,
+      "sha256": "86d7d549b380405f208933efb5202e1584d9762f3a72e06e7ed81ca1436972e0"
+    },
+    "xfeat_backbone.onnx.data": {
+      "size": 2632324,
+      "sha256": "d4498528d37bf7c737cce9c135f9b0340d828bab7dc808339e50553ac8c1b7d9"
+    }
+  }
+}

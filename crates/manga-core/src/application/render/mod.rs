@@ -106,35 +106,7 @@ impl Aligner for DirectResizeAligner {
 /// `round((base * (255 - mask) + top * mask) / 255)` computed independently per channel.
 /// For base=0, top=255, mask=128, output is exactly 128.
 pub fn blend_soft_alpha_exact(base: &RgbImage, top: &RgbImage, mask: &GrayImage) -> RgbImage {
-    let (w, h) = base.dimensions();
-    let mut out = base.clone();
-    for y in 0..h {
-        for x in 0..w {
-            if x >= top.width() || y >= top.height() || x >= mask.width() || y >= mask.height() {
-                continue;
-            }
-            let m = u16::from(mask.get_pixel(x, y)[0]);
-            if m == 0 {
-                continue;
-            }
-            let b = base.get_pixel(x, y);
-            let t = top.get_pixel(x, y);
-            if m == 255 {
-                out.put_pixel(x, y, *t);
-                continue;
-            }
-            let inv = 255 - m;
-            let mix = |bv: u8, tv: u8| -> u8 {
-                ((u16::from(bv) * inv + u16::from(tv) * m + 127) / 255) as u8
-            };
-            out.put_pixel(
-                x,
-                y,
-                Rgb([mix(b[0], t[0]), mix(b[1], t[1]), mix(b[2], t[2])]),
-            );
-        }
-    }
-    out
+    crate::blend::blend_soft_alpha_opt(base, top, Some(mask))
 }
 
 fn alpha_vec_to_gray(alpha: &[f32], w: u32, h: u32) -> GrayImage {

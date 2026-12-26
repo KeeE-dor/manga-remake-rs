@@ -1,8 +1,8 @@
 use crate::domain::{ids, EngineError, ErrorCode, PipelineStage};
-use crate::ort_session::shared_env;
+use crate::ort_session::{build_session_with_device, CoreError, DeviceKind};
 use crate::split::compute_file_fingerprint;
 use ndarray::Array4;
-use ort::session::builder::GraphOptimizationLevel;
+
 use ort::session::Session;
 use ort::value::{Outlet, Tensor, ValueType};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ActualDevice {
@@ -168,28 +168,39 @@ pub fn descriptor_for_id(id: &str) -> Option<ModelDescriptor> {
 }
 
 /// Known exact byte sizes for pinned model weights (measured from workspace `models/`).
+#[derive(Debug, Deserialize)]
+struct ModelManifestFile {
+    models: HashMap<String, ModelManifestEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelManifestEntry {
+    size: u64,
+    sha256: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    optional: bool,
+}
+
+fn load_models_manifest() -> &'static HashMap<String, ModelManifestEntry> {
+    static MANIFEST: OnceLock<HashMap<String, ModelManifestEntry>> = OnceLock::new();
+    MANIFEST.get_or_init(|| {
+        let raw = include_str!("../../../../scripts/models_manifest.json");
+        let parsed: ModelManifestFile =
+            serde_json::from_str(raw).expect("invalid scripts/models_manifest.json");
+        parsed.models
+    })
+}
+
+/// Known exact byte sizes for pinned model weights loaded from `scripts/models_manifest.json`.
 pub fn expected_model_size(name: &str) -> Option<u64> {
-    match name {
-        "bubble_unet.onnx" => Some(98_046_991),
-        "ctd.onnx" => Some(94_669_756),
-        "dinov2_vits14.onnx" => Some(88_513_997),
-        "koharu.safetensors" => Some(186_458_372),
-        "mangajanai_x2.onnx" => Some(67_191_396),
-        "matcher_resnet50.onnx" => Some(93_950_654),
-        "roma.pt" => Some(1_095_883_548),
-        "xfeat_backbone.onnx" => Some(187_433),
-        "xfeat_backbone.onnx.data" => Some(2_632_324),
-        _ => None,
-    }
+    load_models_manifest().get(name).map(|entry| entry.size)
 }
 
 pub(crate) fn expected_model_sha256(name: &str) -> Option<String> {
-    let hashes = include_str!("../../../../scripts/models.sha256");
-    hashes
-        .lines()
-        .filter_map(|l| l.split_once("  "))
-        .find(|(_, f)| f.trim() == name)
-        .map(|(h, _)| h.trim().to_ascii_lowercase())
+    load_models_manifest()
+        .get(name)
+        .map(|entry| entry.sha256.trim().to_ascii_lowercase())
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -429,111 +440,26 @@ pub(crate) fn build_ort_session_with_device(
     stage: PipelineStage,
     prefer_gpu: bool,
 ) -> Result<(Session, ActualDevice, Option<String>), EngineError> {
-    if !model_path.is_file() {
-        return Err(EngineError::new(
-            stage,
-            ErrorCode::MissingModel,
-            format!("ONNX 模型不存在: {}", model_path.display()),
-        ));
-    }
-
-    let env = shared_env().map_err(|e| {
-        EngineError::new(stage, ErrorCode::Other, format!("ONNX 环境初始化失败: {e}"))
-    })?;
-
-    #[cfg(not(windows))]
-    {
-        #[cfg(target_os = "macos")]
-        if prefer_gpu {
-            let coreml = ort::ep::CoreML::default().build().error_on_failure();
-            let coreml_attempt = Session::builder(&env)
-                .map_err(|e| e.to_string())
-                .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
-                .and_then(|b| b.with_execution_providers([coreml]).map_err(|e| e.to_string()))
-                .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()));
-
-            match coreml_attempt {
-                Ok(session) => return Ok((session, ActualDevice::CoreMl, None)),
-                Err(coreml_err) => {
-                    let cpu_session = Session::builder(&env)
-                        .map_err(|e| e.to_string())
-                        .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
-                        .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()))
-                        .map_err(|cpu_err| {
-                            EngineError::new(
-                                stage,
-                                ErrorCode::InvalidShape,
-                                format!(
-                                    "加载模型失败 ({}): {}",
-                                    model_path.display(),
-                                    cpu_err
-                                ),
-                            )
-                            .with_source(coreml_err.clone())
-                            .with_source(cpu_err)
-                        })?;
-                    let warn = format!(
-                        "请求 CoreML GPU，但初始化失败 ({coreml_err})，已如实回退至 CPU"
-                    );
-                    return Ok((cpu_session, ActualDevice::Cpu, Some(warn)));
-                }
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = prefer_gpu;
-    }
-
-    #[cfg(windows)]
-    if prefer_gpu {
-        let dml = ort::ep::DirectML::default().build().error_on_failure();
-        let dml_attempt = Session::builder(&env)
-            .map_err(|e| e.to_string())
-            .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
-            .and_then(|b| b.with_execution_providers([dml]).map_err(|e| e.to_string()))
-            .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()));
-
-        match dml_attempt {
-            Ok(session) => return Ok((session, ActualDevice::DirectMl, None)),
-            Err(dml_err) => {
-                let cpu_session = Session::builder(&env)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
-                    .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()))
-                    .map_err(|cpu_err| {
-                        EngineError::new(
-                            stage,
-                            ErrorCode::InvalidShape,
-                            format!(
-                                "加载模型失败 ({}): {}",
-                                model_path.display(),
-                                cpu_err
-                            ),
-                        )
-                        .with_source(dml_err.clone())
-                        .with_source(cpu_err)
-                    })?;
-                let warn = format!(
-                    "请求 DirectML GPU，但初始化失败 ({dml_err})，已如实回退至 CPU"
-                );
-                return Ok((cpu_session, ActualDevice::Cpu, Some(warn)));
-            }
-        }
-    }
-
-    let session = Session::builder(&env)
-        .map_err(|e| e.to_string())
-        .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
-        .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()))
-        .map_err(|e| {
-            EngineError::new(
+    let (session, device_kind, warning) =
+        build_session_with_device(model_path, prefer_gpu, true).map_err(|err| match err {
+            CoreError::InvalidInput(msg) => EngineError::new(stage, ErrorCode::MissingModel, msg),
+            CoreError::Ort(msg) => EngineError::new(
                 stage,
                 ErrorCode::InvalidShape,
-                format!("加载模型失败 ({}): {e}", model_path.display()),
+                format!("加载模型失败 ({}): {msg}", model_path.display()),
             )
-            .with_source(e)
+            .with_source(msg),
+            other => {
+                let msg = other.to_string();
+                EngineError::new(stage, ErrorCode::Other, msg.clone()).with_source(msg)
+            }
         })?;
-
-    Ok((session, ActualDevice::Cpu, None))
+    let actual_device = match device_kind {
+        DeviceKind::DirectMl => ActualDevice::DirectMl,
+        DeviceKind::CoreMl => ActualDevice::CoreMl,
+        DeviceKind::Cpu => ActualDevice::Cpu,
+    };
+    Ok((session, actual_device, warning))
 }
 
 fn tensor_dims(value_type: &ValueType) -> Option<Vec<i64>> {
@@ -1078,6 +1004,38 @@ mod tests {
         } else {
             eprintln!("[T04] bubble_unet.onnx not present; skipped live CPU check");
         }
+    }
+
+    #[test]
+    fn test_models_manifest_matches_models_sha256() {
+        let sha_text = include_str!("../../../../scripts/models.sha256");
+        let manifest = load_models_manifest();
+        let mut seen = std::collections::HashSet::new();
+
+        for line in sha_text.lines().filter(|l| !l.trim().is_empty()) {
+            let (hash, name) = line
+                .split_once("  ")
+                .expect("models.sha256 line format '<hash>  <name>'");
+            let name = name.trim();
+            let expected_hash = hash.trim().to_ascii_lowercase();
+            seen.insert(name);
+            let actual_hash = expected_model_sha256(name)
+                .unwrap_or_else(|| panic!("models_manifest.json missing {name}"));
+            assert_eq!(
+                actual_hash, expected_hash,
+                "SHA-256 mismatch between models_manifest.json and models.sha256 for {name}"
+            );
+            assert!(
+                expected_model_size(name).is_some(),
+                "models_manifest.json missing size for {name}"
+            );
+        }
+
+        assert_eq!(
+            seen.len(),
+            manifest.len(),
+            "models_manifest.json and models.sha256 must list the exact same set of models"
+        );
     }
 
     #[test]
