@@ -702,8 +702,10 @@ def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_g
         else:
             sl = _bbox_slices(p_bbox, r, h, w)
             rc_s = core[sl] & ((diff[sl] > 18) | ((base_gray[sl] < 225) & (top_gray[sl] > 200)) | ((top_gray[sl] < 225) & (base_gray[sl] > 200)))
-            non_plain_cover[sl] |= grow(rc_s, max(2, r // 2 + 1)) & core[sl]
-            text[sl] |= core[sl]
+            rim_s = grow(parent[sl], r) & (~core[sl]) & (prior[sl] >= 128) & ((diff[sl] > 35) | strong[sl])
+            rim_grow = grow(rim_s, r) if rim_s.any() else rim_s
+            non_plain_cover[sl] |= (grow(rc_s, max(2, r // 2 + 1)) & core[sl]) | rim_grow
+            text[sl] |= core[sl] | rim_grow
     # Close small gaps only on non-plain glyph patches so adjacent plain bubbles never bridge across borders.
     if non_plain_cover.any():
         close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))

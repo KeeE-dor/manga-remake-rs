@@ -581,6 +581,42 @@ class ComposeGeometryTests(unittest.TestCase):
         # Clean right border untouched
         self.assertEqual(int(mask[100, 150]), 0)
 
+    def test_non_plain_room_does_not_suppress_prior_in_eroded_rim(self):
+        # Screentone background where RF-DETR falsely tags white-outlined text as a narrow non-plain bubble.
+        h, w = 220, 220
+        base = np.full((h, w, 3), 150, dtype=np.uint8)
+        base[::2, ::2] = 195
+        top = base.copy()
+        # Original JP text with white halo sits slightly left of CN text inside narrow non-plain bubble waist
+        kl.cv2.rectangle(base, (72, 60), (96, 150), (255, 255, 255), -1)
+        kl.cv2.rectangle(base, (75, 102), (82, 118), (15, 15, 15), -1)  # JP leftover in parent\core rim
+        # CN text slightly to the right
+        kl.cv2.rectangle(top, (82, 60), (104, 150), (255, 255, 255), -1)
+        kl.cv2.rectangle(top, (86, 70), (98, 140), (15, 15, 15), -1)
+
+        # Narrow non-plain bubble mask covering the text region (pinches thin at y=98..122 so core shrinks away)
+        bmask = np.zeros((h, w), dtype=bool)
+        bmask[60:150, 74:102] = True
+        bmask[98:122, 83:102] = False  # narrow 9px waist (x=74..83) -> eroded away in core!
+        cn_glyph = np.zeros((h, w), dtype=bool)
+        cn_glyph[68:142, 84:100] = True
+        prior = np.zeros((h, w), dtype=np.uint8)
+        prior[60:150, 72:102] = 255  # CTD catches both JP leftover and CN text
+
+        mask, _ = kl.compose(base, top, [[], [], [bmask], []], [[cn_glyph], [], [bmask], []], prior)
+        # JP leftover ink & white halo in parent\core waist (y=102..118, x=75..82) must NOT be suppressed
+        self.assertTrue((mask[102:118, 75:82] == 255).all())
+        # Unchanged screentone inside a large non-plain room must NOT be blindly filled by CTD prior
+        b_big = np.zeros((h, w), dtype=bool)
+        b_big[30:190, 120:200] = True
+        kl.cv2.rectangle(base, (150, 50), (170, 70), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (150, 50), (170, 70), (255, 255, 255), -1)
+        prior2 = np.zeros((h, w), dtype=np.uint8)
+        prior2[35:185, 125:195] = 255
+        mask2, _ = kl.compose(base, top, [[], [], [b_big], []], [[], [], [b_big], []], prior2)
+        self.assertTrue((mask2[52:68, 152:168] == 255).all())
+        self.assertEqual(int(np.count_nonzero(mask2[120:175, 130:190] >= 128)), 0)
+
 
 if __name__ == '__main__':
     unittest.main()
