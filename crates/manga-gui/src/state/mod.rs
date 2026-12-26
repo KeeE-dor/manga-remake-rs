@@ -102,6 +102,8 @@ pub struct PreviewData {
 
 pub(crate) struct EditorRenderRequest {
     seq: u64,
+    match_epoch: u64,
+    prefetch_gen: u64,
     row_idx: usize,
     raw_page: PageRef,
     top_page: Option<PageRef>,
@@ -138,6 +140,7 @@ pub(super) struct PendingSaveSnapshot {
 
 pub(super) struct EditorSaveRequest {
     pub(super) save_seq: u64,
+    pub(super) match_epoch: u64,
     pub(super) row_idx: usize,
     pub(super) recompute_issue_pixels: bool,
     pub(super) png_path: PathBuf,
@@ -222,10 +225,13 @@ pub enum WorkerEvent {
         data: PreviewData,
     },
     PreviewPrefetched {
+        match_epoch: u64,
+        prefetch_gen: u64,
         row_idx: usize,
         data: PreviewData,
     },
     EditorPageSaved {
+        match_epoch: u64,
         row_idx: usize,
         png_path: PathBuf,
         issue_pixel_count: usize,
@@ -390,6 +396,8 @@ pub struct AppState {
     editor_queue_load_seq: u64,
     pub editor_save_in_flight: usize,
     editor_save_seq: u64,
+    pub match_epoch: u64,
+    pub editor_prefetch_gen: u64,
     pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
     pub last_results: Vec<PageResult>,
     pub last_rename_report: Option<RenameReport>,
@@ -484,6 +492,8 @@ impl AppState {
             editor_queue_load_seq: 0,
             editor_save_in_flight: 0,
             editor_save_seq: 0,
+            match_epoch: 0,
+            editor_prefetch_gen: 0,
             editor_prefetch_cache: std::collections::VecDeque::new(),
             last_results: Vec::new(),
             last_rename_report: None,

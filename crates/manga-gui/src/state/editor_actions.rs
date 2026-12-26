@@ -74,6 +74,64 @@ impl AppState {
         self.runtime.editor_remake_cfg_key = None;
     }
 
+    pub(crate) fn clear_preview_loading_state(&mut self) {
+        if self.preview_loading {
+            self.preview_loading = false;
+            if !self.batch_lifecycle.is_active() {
+                self.run_state.is_running = false;
+            }
+        }
+    }
+
+    pub(crate) fn bump_prefetch_gen(&mut self) {
+        self.editor_prefetch_gen = self.editor_prefetch_gen.wrapping_add(1);
+    }
+
+    pub(crate) fn invalidate_editor_preview_all(&mut self) {
+        self.match_epoch = self.match_epoch.wrapping_add(1);
+        self.bump_prefetch_gen();
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        self.latest_preview_seq
+            .store(self.preview_seq, Ordering::Relaxed);
+        self.clear_preview_loading_state();
+        if let Some(old) = self.preview.take() {
+            self.queue_drop_preview(old);
+        }
+        self.preview_open = false;
+        self.clear_prefetch_cache();
+    }
+
+    pub(crate) fn invalidate_editor_preview_row(&mut self, row_idx: usize) {
+        self.bump_prefetch_gen();
+        self.evict_editor_prefetch_row(row_idx);
+        let is_current = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.editor.as_ref())
+            .is_some_and(|e| e.row_idx == row_idx);
+        if is_current {
+            if let Some(old) = self.preview.take() {
+                self.queue_drop_preview(old);
+            }
+            self.preview_open = false;
+            self.preview_seq = self.preview_seq.wrapping_add(1);
+            self.latest_preview_seq
+                .store(self.preview_seq, Ordering::Relaxed);
+            self.clear_preview_loading_state();
+        }
+    }
+
+    fn has_saveable_dirty_editor(&self) -> bool {
+        self.preview
+            .as_ref()
+            .and_then(|p| p.editor.as_ref())
+            .is_some_and(|e| {
+                e.dirty
+                    && !self.is_editor_row_remaking(e.row_idx)
+                    && !self.is_editor_row_queued_for_remake(e.row_idx)
+            })
+    }
+
     pub fn remake_current_editor_page(&mut self) {
         if !self.can_remake_current_editor_page() {
             return;
@@ -81,6 +139,21 @@ impl AppState {
         let Some(row_idx) = self.editor_active_row() else {
             return;
         };
+        let Some(item) = self.match_items.get(row_idx) else {
+            return;
+        };
+        let mrp_path = resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page);
+        if self
+            .runtime
+            .editor_pending_saves
+            .lock()
+            .is_ok_and(|pending| pending.contains_key(&mrp_path))
+        {
+            let msg = "当前页后台保存进行中，请稍候再点重嵌".to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = msg;
+            return;
+        }
         let no_mask = self.blank_patch();
         let blockers = unavailable_render_capability_warnings_for_mode(
             &self.config,
@@ -93,6 +166,7 @@ impl AppState {
             self.status_message = format!("错误：{msg}");
             return;
         }
+        self.bump_prefetch_gen();
         self.evict_editor_prefetch_row(row_idx);
         let title = self
             .match_items
@@ -396,7 +470,7 @@ impl AppState {
             if let Some(old) = self.preview.take() {
                 self.queue_drop_preview(old);
             }
-            self.preview_loading = false;
+            self.clear_preview_loading_state();
             return;
         }
         self.run_preview_job_inner(row_idx, self.blank_patch(), true, true);
@@ -549,6 +623,8 @@ impl AppState {
                             };
                             if req.is_prefetch {
                                 let _ = worker_tx.send(WorkerEvent::PreviewPrefetched {
+                                    match_epoch: req.match_epoch,
+                                    prefetch_gen: req.prefetch_gen,
                                     row_idx: req.row_idx,
                                     data,
                                 });
@@ -603,6 +679,8 @@ impl AppState {
                                 };
                                 if req.is_prefetch {
                                     let _ = worker_tx.send(WorkerEvent::PreviewPrefetched {
+                                        match_epoch: req.match_epoch,
+                                        prefetch_gen: req.prefetch_gen,
                                         row_idx: req.row_idx,
                                         data,
                                     });
@@ -723,6 +801,8 @@ impl AppState {
         if let Some(worker) = &self.runtime.editor_worker_tx {
             let _ = worker.send(EditorRenderRequest {
                 seq,
+                match_epoch: self.match_epoch,
+                prefetch_gen: self.editor_prefetch_gen,
                 row_idx,
                 raw_page: item.raw_page,
                 top_page: Some(matched),
@@ -776,6 +856,8 @@ impl AppState {
         };
         let _ = worker.send(EditorRenderRequest {
             seq: self.preview_seq,
+            match_epoch: self.match_epoch,
+            prefetch_gen: self.editor_prefetch_gen,
             row_idx: next_row,
             raw_page: item.raw_page,
             top_page: Some(matched),
@@ -971,6 +1053,10 @@ impl AppState {
     pub fn editor_cycle_stage_layer(&mut self) {
         self.editor_stage_layer = self.editor_stage_layer.next();
         self.opacity_slider_dragging = false;
+        if !self.editor_stage_layer.is_output() {
+            let dropped = self.editor_end_stroke();
+            self.runtime.pending_drop_images.extend(dropped);
+        }
         if self.editor_stage_layer == crate::editor::EditorStageLayer::Top {
             if let Some(ed) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
                 ed.ensure_top_image();
@@ -1025,6 +1111,9 @@ impl AppState {
     }
 
     pub fn editor_continue_stroke(&mut self, x: f32, y: f32) -> (bool, Vec<Arc<gpui::RenderImage>>) {
+        if !self.editor_stage_layer.is_output() {
+            return (false, Vec::new());
+        }
         let radius = self.editor_brush_radius;
         let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
@@ -1110,16 +1199,8 @@ impl AppState {
 
         editor.mark_saved();
         editor.saved_output_path = Some(png_path.clone());
-        let mut idx = 0;
-        while idx < self.editor_prefetch_cache.len() {
-            if self.editor_prefetch_cache[idx].0 == row_idx {
-                if let Some((_, old)) = self.editor_prefetch_cache.remove(idx) {
-                    self.queue_drop_preview(old);
-                }
-            } else {
-                idx += 1;
-            }
-        }
+        self.bump_prefetch_gen();
+        self.evict_editor_prefetch_row(row_idx);
         if !recompute_issue_pixels {
             self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
         }
@@ -1128,6 +1209,7 @@ impl AppState {
 
         self.editor_save_seq = self.editor_save_seq.wrapping_add(1);
         let save_seq = self.editor_save_seq;
+        let match_epoch = self.match_epoch;
         if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
             pending.insert(
                 mrp_path.clone(),
@@ -1198,6 +1280,7 @@ impl AppState {
                             }
                         }
                         let _ = worker_tx.send(WorkerEvent::EditorPageSaved {
+                            match_epoch: req.match_epoch,
                             row_idx: req.row_idx,
                             png_path: req.png_path,
                             issue_pixel_count,
@@ -1211,6 +1294,7 @@ impl AppState {
 
         let req = EditorSaveRequest {
             save_seq,
+            match_epoch,
             row_idx,
             recompute_issue_pixels,
             png_path: png_path.clone(),
@@ -1233,13 +1317,7 @@ impl AppState {
         if self.run_state.is_running && !self.preview_loading && !self.batch_lifecycle.is_active() {
             return;
         }
-        if auto_save
-            && self
-                .preview
-                .as_ref()
-                .and_then(|p| p.editor.as_ref())
-                .is_some_and(|e| e.dirty)
-        {
+        if auto_save && self.has_saveable_dirty_editor() {
             if let Err(err) = self.save_current_editor_page_async() {
                 self.error_message = Some(err.clone());
                 self.status_message = format!("自动保存失败：{err}");
@@ -1255,6 +1333,7 @@ impl AppState {
         {
             if let Some((_, mut data)) = self.editor_prefetch_cache.remove(pos) {
                 let title = data.title.clone();
+                let mut dropped_issue = None;
                 if let Some(ed) = data.editor.as_mut() {
                     if self.editor_left_show_top {
                         ed.ensure_top_image();
@@ -1262,16 +1341,19 @@ impl AppState {
                     if self.show_mask_overlay {
                         let _ = ed.sync_dirty_mask_tiles();
                     }
+                    if self.show_issue_overlay {
+                        dropped_issue = ed.sync_issue_overlay();
+                    }
                     self.editor_issue_pixels
                         .insert(ed.row_idx, ed.issue_pixel_count);
+                }
+                if let Some(old) = dropped_issue {
+                    self.runtime.pending_drop_images.push(old);
                 }
                 self.preview_seq = self.preview_seq.wrapping_add(1);
                 self.latest_preview_seq
                     .store(self.preview_seq, Ordering::Relaxed);
-                self.preview_loading = false;
-                if !self.batch_lifecycle.is_active() {
-                    self.run_state.is_running = false;
-                }
+                self.clear_preview_loading_state();
                 if let Some(old) = self.preview.replace(data) {
                     self.queue_drop_preview(old);
                 }
@@ -1521,12 +1603,7 @@ impl AppState {
 
     pub fn switch_tab(&mut self, tab: ActiveTab) {
         if self.active_tab == ActiveTab::Editor && tab != ActiveTab::Editor {
-            let is_dirty = self
-                .preview
-                .as_ref()
-                .and_then(|p| p.editor.as_ref())
-                .is_some_and(|e| e.dirty);
-            if is_dirty {
+            if self.has_saveable_dirty_editor() {
                 if let Err(err) = self.save_current_editor_page_async() {
                     self.error_message = Some(err.clone());
                     self.status_message = format!("自动保存失败：{err}");
@@ -1574,12 +1651,7 @@ impl AppState {
     }
 
     pub fn close_editor(&mut self) {
-        let is_dirty = self
-            .preview
-            .as_ref()
-            .and_then(|p| p.editor.as_ref())
-            .is_some_and(|e| e.dirty);
-        if is_dirty {
+        if self.has_saveable_dirty_editor() {
             if let Err(err) = self.save_current_editor_page_async() {
                 self.error_message = Some(err.clone());
                 self.status_message = format!("自动保存失败：{err}");
@@ -1599,6 +1671,7 @@ impl AppState {
         self.preview_seq = self.preview_seq.wrapping_add(1);
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);
+        self.clear_preview_loading_state();
         self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
         self.release_idle_editor_workers();
         self.clear_prefetch_cache();

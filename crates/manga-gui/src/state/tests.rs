@@ -685,6 +685,8 @@
             editor_queue_load_seq: 0,
             editor_save_in_flight: 0,
             editor_save_seq: 0,
+            match_epoch: 0,
+            editor_prefetch_gen: 0,
             editor_prefetch_cache: std::collections::VecDeque::new(),
             last_results: Vec::new(),
             last_rename_report: None,
@@ -1377,6 +1379,8 @@
         // Prefetch 3 items -> 3rd evicts 1st (2 images: raw + editor.out_image)
         for row_idx in 0..3 {
             let _ = st.runtime.event_tx.send(WorkerEvent::PreviewPrefetched {
+                match_epoch: st.match_epoch,
+                prefetch_gen: st.editor_prefetch_gen,
                 row_idx,
                 data: mk_preview(&format!("pre{row_idx}")),
             });
@@ -2575,4 +2579,548 @@
             st.status_message,
             "错误：编辑页单页重嵌队列进行中，请等待完成后再启动批量重嵌"
         );
+    }
+
+    #[test]
+    fn test_clear_preview_loading_state_across_editor_transitions() {
+        let mut st = make_test_state();
+        let mk_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("nonexistent/{root}_{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let raw_page = mk_page("raw", "01");
+        st.match_items.push(MatchItem {
+            raw_page: raw_page.clone(),
+            match_page: Some(mk_page("cand", "01")),
+            similarity: Some(0.95),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+
+        // 1. open_editor_row_if_remade (!has_mrp) clears preview_loading & run_state.is_running.
+        st.preview_loading = true;
+        st.run_state.is_running = true;
+        st.open_editor_row_if_remade(0);
+        assert!(!st.preview_loading);
+        assert!(!st.run_state.is_running);
+
+        // 2. close_editor clears preview_loading & run_state.is_running.
+        st.preview_loading = true;
+        st.run_state.is_running = true;
+        st.close_editor();
+        assert!(!st.preview_loading);
+        assert!(!st.run_state.is_running);
+
+        // 3. EditorRemakePageFinished hot-swap clears preview_loading & run_state.is_running.
+        st.selected_row = Some(0);
+        st.preview_loading = true;
+        st.run_state.is_running = true;
+        let session = EditorSession::new(
+            0,
+            raw_page,
+            None,
+            RgbImage::new(4, 4),
+            RgbImage::new(4, 4),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorRemakePageFinished {
+            gen: st.editor_remake_gen,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            issue_pixel_count: 0,
+            data: Some(PreviewData {
+                title: "01".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 4,
+                height: 4,
+                warning: None,
+                elapsed_ms: 1,
+                page_reports: Vec::new(),
+                editor: Some(session),
+            }),
+            result: Ok(()),
+        });
+        assert!(st.poll_channels());
+        assert!(!st.preview_loading);
+        assert!(!st.run_state.is_running);
+
+        // 4. Match job running (preview_loading == false) must NOT be cleared by close_editor or !has_mrp.
+        st.preview_loading = false;
+        st.run_state.is_running = true;
+        st.open_editor_row_if_remade(0);
+        assert!(st.run_state.is_running);
+        st.close_editor();
+        assert!(st.run_state.is_running);
+    }
+
+    #[test]
+    fn test_handle_reused_page_ignores_failed_entry_with_empty_output_paths() {
+        let mut st = make_test_state();
+        let tmp = std::env::temp_dir().join(format!(
+            "reused-failed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        st.config.match_to_dir = tmp.clone();
+
+        let raw_page = PageRef {
+            path: tmp.join("01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        let page_plan = PagePlan {
+            raw: PageRecord::from_page_ref(&raw_page, "raw", raw_page.relative_path.clone(), None),
+            matched: None,
+            decision: None,
+            no_mask: false,
+        };
+        let page_id = page_plan.raw.page_id();
+        let plan = st.freeze_job_plan("batch", vec![page_plan.clone()]).unwrap();
+        let mut persisted = PersistedJobRecord::from_plan(&plan);
+        persisted.upsert_page(PersistedPageEntry {
+            page_id: page_id.clone(),
+            input_fingerprint: Some("fp".to_string()),
+            outcome: PageOutcome {
+                page_id: page_id.clone(),
+                status: PageOutcomeStatus::Failed,
+                output_paths: Vec::new(),
+                error_code: Some(ErrorCode::Io),
+                message: Some("prior failure".to_string()),
+                retryable: true,
+                elapsed_ms: 1,
+            },
+            output_paths: Vec::new(),
+            reports_json: None,
+        });
+        let ctx = super::batch_jobs::WriterContext {
+            job_id: 1,
+            total: 1,
+            start: Instant::now(),
+            ext: "png",
+            cfg: st.config.clone(),
+            plan,
+            persisted_path: tmp.join(".manga_batch_state.json"),
+            persisted,
+            cancel: Arc::new(AtomicBool::new(false)),
+            event_tx: st.runtime.event_tx.clone(),
+        };
+        let mut outcomes = Vec::new();
+        let mut results = Vec::new();
+
+        super::batch_jobs::handle_reused_page(
+            &ctx,
+            0,
+            0,
+            page_plan,
+            page_id,
+            &mut outcomes,
+            &mut results,
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].status, PageOutcomeStatus::Succeeded);
+        assert_eq!(outcomes[0].output_paths.len(), 1);
+        assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn test_override_match_row_and_rematch_invalidate_preview_and_drop_stale_prefetch() {
+        let mut st = make_test_state();
+        let mk_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let raw0 = mk_page("raw", "01");
+        let raw1 = mk_page("raw", "02");
+        let cand0 = mk_page("cand", "01");
+        let cand1 = mk_page("cand", "02");
+        st.raw_pages = vec![raw0.clone(), raw1.clone()];
+        st.candidate_pages = vec![cand0.clone(), cand1.clone()];
+        st.match_items = vec![
+            MatchItem {
+                raw_page: raw0.clone(),
+                match_page: Some(cand0.clone()),
+                similarity: Some(0.9),
+                source: MatchSource::Auto,
+                decision: None,
+            },
+            MatchItem {
+                raw_page: raw1.clone(),
+                match_page: None,
+                similarity: None,
+                source: MatchSource::Auto,
+                decision: None,
+            },
+        ];
+
+        let mk_preview = |row_idx: usize, rp: &PageRef, title: &str| PreviewData {
+            title: title.to_string(),
+            raw_image: Some(crate::thumbs::rgba_to_render_image(image::RgbaImage::new(2, 2))),
+            out_image: None,
+            mask_image: None,
+            width: 2,
+            height: 2,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(
+                EditorSession::new(
+                    row_idx,
+                    rp.clone(),
+                    None,
+                    RgbImage::new(2, 2),
+                    RgbImage::new(2, 2),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            ),
+        };
+
+        st.preview = Some(mk_preview(0, &raw0, "p0"));
+        st.preview_open = true;
+        let epoch0 = st.match_epoch;
+        let pgen0 = st.editor_prefetch_gen;
+
+        st.override_match_row(0, 1);
+        assert!(st.preview.is_none());
+        assert!(!st.preview_open);
+        assert!(st.editor_prefetch_gen > pgen0);
+        st.runtime.pending_drop_images.clear();
+
+        // Stale PreviewPrefetched with old prefetch_gen must be dropped, not cached.
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewPrefetched {
+            match_epoch: epoch0,
+            prefetch_gen: pgen0,
+            row_idx: 1,
+            data: mk_preview(1, &raw1, "stale_prefetch"),
+        });
+        assert!(st.poll_channels());
+        assert!(st.editor_prefetch_cache.is_empty());
+        assert!(!st.runtime.pending_drop_images.is_empty());
+        st.runtime.pending_drop_images.clear();
+
+        // MatchFinished bumps match_epoch, clears preview, and rejects old-epoch prefetches.
+        st.preview = Some(mk_preview(0, &raw0, "p0_again"));
+        st.preview_open = true;
+        let epoch_before_match = st.match_epoch;
+        let pgen_before_match = st.editor_prefetch_gen;
+        let _ = st.runtime.event_tx.send(WorkerEvent::MatchFinished {
+            raw_pages: st.raw_pages.clone(),
+            candidate_pages: st.candidate_pages.clone(),
+            items: st.match_items.clone(),
+            saved_rows: HashSet::new(),
+            similarity_matrix: Vec::new(),
+            cache_hits: 0,
+            cache_total: 0,
+            elapsed_ms: 5,
+        });
+        assert!(st.poll_channels());
+        assert!(st.preview.is_none());
+        assert!(!st.preview_open);
+        assert!(st.match_epoch > epoch_before_match);
+        st.runtime.pending_drop_images.clear();
+
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewPrefetched {
+            match_epoch: epoch_before_match,
+            prefetch_gen: pgen_before_match,
+            row_idx: 1,
+            data: mk_preview(1, &raw1, "stale_epoch_prefetch"),
+        });
+        assert!(st.poll_channels());
+        assert!(st.editor_prefetch_cache.is_empty());
+        assert!(!st.runtime.pending_drop_images.is_empty());
+    }
+
+    #[test]
+    fn test_editor_page_saved_error_restores_dirty_and_stale_epoch_ignored() {
+        let mut st = make_test_state();
+        let raw_page = PageRef {
+            path: PathBuf::from("raw/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        let mut session = EditorSession::new(
+            0,
+            raw_page,
+            None,
+            RgbImage::new(8, 8),
+            RgbImage::new(8, 8),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = session.begin_stroke(BrushStrokeMode::RevealTop, 2.0, 2.0, 4, 1.0, false);
+        let _ = session.end_stroke(false, false);
+        session.mark_saved();
+        assert!(!session.dirty);
+
+        st.preview = Some(PreviewData {
+            title: "01".to_string(),
+            raw_image: None,
+            out_image: None,
+            mask_image: None,
+            width: 8,
+            height: 8,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(session),
+        });
+        st.match_epoch = 3;
+        st.editor_save_in_flight = 1;
+
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorPageSaved {
+            match_epoch: 3,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            issue_pixel_count: 10,
+            result: Err("disk full".to_string()),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.editor_save_in_flight, 0);
+        let ed = st.preview.as_mut().unwrap().editor.as_mut().unwrap();
+        assert!(ed.dirty);
+        // Even an undo back to the pre-save stroke must remain dirty until a save succeeds.
+        assert!(ed.undo(false, false).0);
+        assert!(ed.dirty);
+
+        // Stale match_epoch must NOT pollute editor_issue_pixels or editor_last_saved_path.
+        st.editor_save_in_flight = 1;
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorPageSaved {
+            match_epoch: 2,
+            row_idx: 0,
+            png_path: PathBuf::from("stale.png"),
+            issue_pixel_count: 999,
+            result: Ok(()),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.editor_save_in_flight, 0);
+        assert_ne!(st.editor_issue_pixels.get(&0), Some(&999));
+        assert_ne!(
+            st.editor_last_saved_path.as_deref(),
+            Some(Path::new("stale.png"))
+        );
+    }
+
+    #[test]
+    fn test_run_batch_job_blocked_while_editor_save_in_flight() {
+        let mut st = make_test_state();
+        let mk_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        st.match_items.push(MatchItem {
+            raw_page: mk_page("raw", "01"),
+            match_page: Some(mk_page("cand", "01")),
+            similarity: Some(0.9),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        st.editor_save_in_flight = 1;
+
+        st.run_batch_job(false);
+
+        assert!(!st.run_state.is_running);
+        assert_eq!(
+            st.error_message.as_deref(),
+            Some("仍有编辑页后台保存进行中，请等待保存完成后再启动批量重嵌")
+        );
+    }
+
+    #[test]
+    fn test_editor_queue_loaded_invalidated_by_run_match_job() {
+        let mut st = make_test_state();
+        st.config.match_to_dir = PathBuf::from("nonexistent_raw_dir_for_queue_race");
+        st.config.match_from_dir = PathBuf::from("nonexistent_cand_dir_for_queue_race");
+        st.editor_queue_loading = true;
+        st.editor_queue_load_seq = 1;
+        let stale_seq = st.editor_queue_load_seq;
+
+        st.run_match_job();
+        assert!(st.run_state.is_running);
+        assert!(!st.editor_queue_loading);
+        assert!(st.editor_queue_load_seq > stale_seq);
+
+        let raw_page = PageRef {
+            path: PathBuf::from("raw/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        let item = MatchItem {
+            raw_page: raw_page.clone(),
+            match_page: Some(raw_page.clone()),
+            similarity: Some(0.9),
+            source: MatchSource::Auto,
+            decision: None,
+        };
+        // Even a stale load_seq or an event arriving while run_state.is_running must be ignored.
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorQueueLoaded {
+            load_seq: stale_seq,
+            raw_pages: vec![raw_page.clone()],
+            candidate_pages: vec![raw_page.clone()],
+            items: vec![item.clone()],
+            saved_rows: HashSet::from([0]),
+            excluded: HashSet::new(),
+        });
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorQueueLoaded {
+            load_seq: st.editor_queue_load_seq,
+            raw_pages: vec![raw_page.clone()],
+            candidate_pages: vec![raw_page],
+            items: vec![item],
+            saved_rows: HashSet::from([0]),
+            excluded: HashSet::new(),
+        });
+        let _ = st.poll_channels();
+        assert!(st.match_items.is_empty());
+    }
+
+    #[test]
+    fn test_preview_and_remake_finished_ensure_top_and_lazy_issue_overlay() {
+        let mut st = make_test_state();
+        let raw_page = PageRef {
+            path: PathBuf::from("raw/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        st.match_items.push(MatchItem {
+            raw_page: raw_page.clone(),
+            match_page: Some(raw_page.clone()),
+            similarity: Some(0.9),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        st.selected_row = Some(0);
+
+        let mk_session = || {
+            let base = RgbImage::from_pixel(8, 8, image::Rgb([255, 255, 255]));
+            let top = RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 0]));
+            let mask = GrayImage::from_pixel(8, 8, Luma([0]));
+            let review_text = GrayImage::from_pixel(8, 8, Luma([255]));
+            EditorSession::new(
+                0,
+                raw_page.clone(),
+                None,
+                base,
+                top,
+                Some(mask),
+                Some(review_text),
+                None,
+            )
+            .unwrap()
+        };
+
+        // EditorSession::new computes issue_pixel_count lazily without building issue_image.
+        let s0 = mk_session();
+        assert!(s0.issue_pixel_count > 0);
+        assert!(s0.issue_image.is_none());
+
+        // PreviewFinished with show_issue_overlay == false & stage_layer == Output keeps both None.
+        st.show_issue_overlay = false;
+        st.editor_stage_layer = crate::editor::EditorStageLayer::Output;
+        st.preview_seq = 1;
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
+            seq: 1,
+            data: PreviewData {
+                title: "01".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 8,
+                height: 8,
+                warning: None,
+                elapsed_ms: 1,
+                page_reports: Vec::new(),
+                editor: Some(s0),
+            },
+        });
+        assert!(st.poll_channels());
+        let ed0 = st.preview.as_ref().unwrap().editor.as_ref().unwrap();
+        assert!(ed0.top_image.is_none());
+        assert!(ed0.issue_image.is_none());
+
+        // PreviewFinished with stage_layer == Top & show_issue_overlay == true builds both.
+        st.show_issue_overlay = true;
+        st.editor_stage_layer = crate::editor::EditorStageLayer::Top;
+        st.preview_seq = 2;
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
+            seq: 2,
+            data: PreviewData {
+                title: "01".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 8,
+                height: 8,
+                warning: None,
+                elapsed_ms: 1,
+                page_reports: Vec::new(),
+                editor: Some(mk_session()),
+            },
+        });
+        assert!(st.poll_channels());
+        let ed1 = st.preview.as_ref().unwrap().editor.as_ref().unwrap();
+        assert!(ed1.top_image.is_some());
+        assert!(ed1.issue_image.is_some());
+
+        // EditorRemakePageFinished also builds top_image and issue_image when flags are active.
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorRemakePageFinished {
+            gen: st.editor_remake_gen,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            issue_pixel_count: 64,
+            data: Some(PreviewData {
+                title: "01".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 8,
+                height: 8,
+                warning: None,
+                elapsed_ms: 1,
+                page_reports: Vec::new(),
+                editor: Some(mk_session()),
+            }),
+            result: Ok(()),
+        });
+        assert!(st.poll_channels());
+        let ed2 = st.preview.as_ref().unwrap().editor.as_ref().unwrap();
+        assert!(ed2.top_image.is_some());
+        assert!(ed2.issue_image.is_some());
     }

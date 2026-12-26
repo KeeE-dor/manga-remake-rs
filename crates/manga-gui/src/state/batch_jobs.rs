@@ -135,6 +135,12 @@ impl AppState {
             self.status_message = format!("错误：{msg}");
             return false;
         }
+        if self.editor_save_in_flight > 0 {
+            let msg = "仍有编辑页后台保存进行中，请等待保存完成后再启动批量重嵌".to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return false;
+        }
         if no_mask && matches!(self.effective_output(), OutputMode::DirectImage) {
             let msg = "空白蒙版工程（no_mask）禁止直接导出普通图片（会导出纯底图），请改用原生 PSD 或分层包导出"
                 .to_string();
@@ -259,6 +265,12 @@ impl AppState {
     ) {
         if self.has_active_editor_remake() {
             let msg = "编辑页单页重嵌队列进行中，请等待完成后再启动批量重嵌".to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
+        if self.editor_save_in_flight > 0 {
+            let msg = "仍有编辑页后台保存进行中，请等待保存完成后再启动批量重嵌".to_string();
             self.error_message = Some(msg.clone());
             self.status_message = format!("错误：{msg}");
             return;
@@ -683,17 +695,17 @@ impl<T> Drop for DecodeGuard<T> {
 type DecodedPairResult =
     Result<Option<(RgbImage, RgbImage)>, manga_core::domain::EngineError>;
 
-struct WriterContext {
-    job_id: u64,
-    total: usize,
-    start: Instant,
-    ext: &'static str,
-    cfg: RemakeConfig,
-    plan: JobPlan,
-    persisted_path: PathBuf,
-    persisted: PersistedJobRecord,
-    cancel: Arc<AtomicBool>,
-    event_tx: Sender<WorkerEvent>,
+pub(super) struct WriterContext {
+    pub(super) job_id: u64,
+    pub(super) total: usize,
+    pub(super) start: Instant,
+    pub(super) ext: &'static str,
+    pub(super) cfg: RemakeConfig,
+    pub(super) plan: JobPlan,
+    pub(super) persisted_path: PathBuf,
+    pub(super) persisted: PersistedJobRecord,
+    pub(super) cancel: Arc<AtomicBool>,
+    pub(super) event_tx: Sender<WorkerEvent>,
 }
 
 fn wait_if_paused(
@@ -904,7 +916,7 @@ fn spawn_writer_thread(
     })
 }
 
-fn handle_reused_page(
+pub(super) fn handle_reused_page(
     ctx: &WriterContext,
     idx: usize,
     row_idx: usize,
@@ -928,8 +940,18 @@ fn handle_reused_page(
     };
     let existing_mrp = resolve_existing_project_path(&ctx.cfg.match_to_dir, &raw_ref);
     let mrp_saved = existing_mrp.is_file();
-    let (outcome, reports, output_path, reuse_note) =
-        if let Some(entry) = ctx.persisted.pages.iter().find(|e| e.page_id == page_id) {
+    let (outcome, reports, output_path, reuse_note) = if let Some(entry) = ctx
+        .persisted
+        .pages
+        .iter()
+        .find(|e| {
+            e.page_id == page_id
+                && matches!(
+                    e.outcome.status,
+                    PageOutcomeStatus::Succeeded | PageOutcomeStatus::NeedsReview
+                )
+                && !e.output_paths.is_empty()
+        }) {
             let mut outcome = entry.outcome.clone();
             let reports: Vec<StageReport> = entry
                 .reports_json

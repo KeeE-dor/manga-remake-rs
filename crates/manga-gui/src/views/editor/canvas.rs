@@ -148,7 +148,9 @@ fn attach_pan_zoom_handlers(
         .on_mouse_move(move |ev, _win, cx| {
             ent_move.update(cx, |this, cx| {
                 if this.state.editor_panning {
-                    let still_pressed = if allow_left_pan {
+                    let allow_left = allow_left_pan
+                        || this.state.editor_view_mode == crate::editor::EditorViewMode::SideBySide;
+                    let still_pressed = if allow_left {
                         matches!(
                             ev.pressed_button,
                             Some(MouseButton::Left | MouseButton::Middle)
@@ -304,6 +306,17 @@ pub(super) fn render_editor_canvas(
                         );
                     }
                 }
+                if state.show_issue_overlay && top_alpha > 0.001 {
+                    if let Some(issue_ri) = editor.and_then(|ed| ed.issue_image.clone()) {
+                        stage = stage.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .opacity(top_alpha)
+                                .child(img(issue_ri).w_full().h_full()),
+                        );
+                    }
+                }
             }
         }
 
@@ -421,7 +434,10 @@ pub(super) fn render_editor_canvas(
                 let pos = map_window_to_image(ev.position, b, img_w, img_h);
                 ent_m.update(cx, |this, cx| {
                     if this.state.editor_panning {
-                        if ev.pressed_button != Some(MouseButton::Middle) {
+                        let dual_left_pan = this.state.editor_view_mode
+                            == crate::editor::EditorViewMode::SideBySide
+                            && ev.pressed_button == Some(MouseButton::Left);
+                        if ev.pressed_button != Some(MouseButton::Middle) && !dual_left_pan {
                             this.state.editor_panning = false;
                             this.state.editor_pan_last = None;
                             cx.notify();
@@ -436,7 +452,7 @@ pub(super) fn render_editor_canvas(
                     this.state.editor_hover_window_pos = next_win_pos;
                     let brush_pressed =
                         matches!(ev.pressed_button, Some(MouseButton::Left | MouseButton::Right));
-                    if !brush_pressed {
+                    if !brush_pressed || !this.state.editor_stage_layer.is_output() {
                         for old in this.state.editor_end_stroke() {
                             let _ = win.drop_image(old);
                         }

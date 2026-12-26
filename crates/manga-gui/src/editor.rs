@@ -170,8 +170,7 @@ impl EditorSession {
 
         let out_image = bgra_to_render_image(w, h, out_bgra.clone());
 
-        let (issue_image, issue_pixel_count) =
-            build_issue_overlay(&base, &top, &mask, review_text.as_ref());
+        let issue_pixel_count = count_issue_pixels(&base, &top, &mask, review_text.as_ref());
 
         Ok(Self {
             row_idx,
@@ -190,7 +189,7 @@ impl EditorSession {
             top_image: None,
             mask_image: None,
             last_image_flush: None,
-            issue_image,
+            issue_image: None,
             issue_pixel_count,
             issue_overlay_dirty: false,
             undo_stack: Vec::new(),
@@ -206,6 +205,11 @@ impl EditorSession {
     pub fn mark_saved(&mut self) {
         self.saved_mask = self.mask.as_raw().clone();
         self.dirty = false;
+    }
+
+    pub fn mark_dirty_after_save_error(&mut self) {
+        self.saved_mask.clear();
+        self.dirty = true;
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -449,12 +453,20 @@ impl EditorSession {
         std::mem::replace(&mut self.issue_image, img)
     }
 
-    pub fn ensure_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
-        if self.issue_overlay_dirty {
+    pub fn sync_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
+        if self.issue_overlay_dirty
+            || (self.issue_image.is_none()
+                && self.review_text.is_some()
+                && self.issue_pixel_count > 0)
+        {
             self.refresh_issue_overlay()
         } else {
             None
         }
+    }
+
+    pub fn ensure_issue_overlay(&mut self) -> Option<Arc<gpui::RenderImage>> {
+        self.sync_issue_overlay()
     }
 
     pub fn compose_flattened_rgb(&self) -> RgbImage {
@@ -673,6 +685,25 @@ fn fill_full_bgra(
         let bgra_off = idx * 4;
         write_composited_pixel_bgra(b_raw, t_raw, m, rgb_off, bgra_off, out_bgra, mask_bgra);
     }
+}
+
+fn count_issue_pixels(
+    base: &RgbImage,
+    top: &RgbImage,
+    mask: &GrayImage,
+    review_text: Option<&GrayImage>,
+) -> usize {
+    let Some(text) = review_text else {
+        return 0;
+    };
+    if text.dimensions() != base.dimensions() {
+        return 0;
+    }
+    audit_issue_mask(base, top, mask, text)
+        .as_raw()
+        .iter()
+        .filter(|&&v| v > 0)
+        .count()
 }
 
 fn build_issue_overlay(

@@ -23,6 +23,7 @@ impl AppState {
             self.status_message = format!("已取消匹配：{name}（已锁定）");
             self.persist_match_state();
         }
+        self.invalidate_editor_preview_row(row_idx);
     }
 
     pub fn begin_pairing(&mut self, row: usize) {
@@ -192,6 +193,7 @@ impl AppState {
             }
         }
         self.reset_batch_history();
+        self.invalidate_editor_preview_row(row_idx);
         let similarity = self
             .cached_similarity_matrix
             .as_ref()
@@ -285,6 +287,7 @@ impl AppState {
         }
         populate_missing_similarities(&mut items, &self.candidate_pages, sim_matrix);
         self.reset_batch_history();
+        self.invalidate_editor_preview_all();
         self.selected_candidate = None;
         self.match_items = items;
         self.match_stats = MatchStats::from_items(&self.match_items);
@@ -585,6 +588,8 @@ impl AppState {
 
         self.save_settings();
         self.error_message = None;
+        self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
+        self.editor_queue_loading = false;
         self.cancel_flag.store(false, Ordering::Relaxed);
         self.run_state = RunState {
             is_running: true,
@@ -868,6 +873,7 @@ impl AppState {
         };
         self.excluded.insert(page_id_from_ref(&item.raw_page));
         self.reset_batch_history();
+        self.invalidate_editor_preview_row(idx);
         self.status_message = format!("第 {} 页已排除", idx + 1);
         self.persist_match_state();
     }
@@ -1046,7 +1052,7 @@ impl AppState {
         }
         let mut rows: Vec<usize> = self.selected_rows.iter().copied().collect();
         rows.sort_unstable();
-        let mut count = 0usize;
+        let mut cleared_rows = Vec::new();
         for row_idx in rows {
             if let Some(item) = self.match_items.get_mut(row_idx) {
                 if item.match_page.is_some() {
@@ -1055,12 +1061,16 @@ impl AppState {
                     item.source = MatchSource::Auto;
                     item.decision = None;
                     self.scoring_rows.remove(&row_idx);
-                    count += 1;
+                    cleared_rows.push(row_idx);
                 }
             }
         }
-        if count > 0 {
+        if !cleared_rows.is_empty() {
+            let count = cleared_rows.len();
             self.reset_batch_history();
+            for row_idx in cleared_rows {
+                self.invalidate_editor_preview_row(row_idx);
+            }
             self.match_stats = MatchStats::from_items(&self.match_items);
             self.status_message = format!("已批量解除 {count} 页配对");
             self.persist_match_state();

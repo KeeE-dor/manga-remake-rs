@@ -174,6 +174,7 @@ impl AppState {
                     let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                     self.reset_batch_history();
                     self.reset_editor_remake_queue();
+                    self.invalidate_editor_preview_all();
                     self.cancel_background_pair_scoring();
                     self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
                     self.editor_queue_loading = false;
@@ -222,6 +223,7 @@ impl AppState {
                     self.candidate_pages = candidate_pages;
                     self.reset_batch_history();
                     self.reset_editor_remake_queue();
+                    self.invalidate_editor_preview_all();
                     self.editor_saved_rows = saved_rows;
                     self.selected_candidate = None;
                     self.selected_rows.clear();
@@ -412,15 +414,24 @@ impl AppState {
                         self.status_message = format!("预览就绪：{title}（{elapsed_ms} ms）");
                     }
                     let loaded_row = data.editor.as_ref().map(|ed| ed.row_idx);
+                    let mut dropped_issue = None;
                     if let Some(ed) = data.editor.as_mut() {
-                        if self.editor_left_show_top {
+                        if self.editor_left_show_top
+                            || self.editor_stage_layer == crate::editor::EditorStageLayer::Top
+                        {
                             ed.ensure_top_image();
                         }
                         if self.show_mask_overlay {
                             let _ = ed.sync_dirty_mask_tiles();
                         }
+                        if self.show_issue_overlay {
+                            dropped_issue = ed.sync_issue_overlay();
+                        }
                         self.editor_issue_pixels
                             .insert(ed.row_idx, ed.issue_pixel_count);
+                    }
+                    if let Some(old) = dropped_issue {
+                        self.runtime.pending_drop_images.push(old);
                     }
                     if let Some(old) = self.preview.replace(data) {
                         self.queue_drop_preview(old);
@@ -430,13 +441,24 @@ impl AppState {
                         self.prefetch_adjacent_editor_page(row_idx);
                     }
                 }
-                WorkerEvent::PreviewPrefetched { row_idx, data } => {
+                WorkerEvent::PreviewPrefetched {
+                    match_epoch,
+                    prefetch_gen,
+                    row_idx,
+                    data,
+                } => {
                     let is_current = self
                         .preview
                         .as_ref()
                         .and_then(|p| p.editor.as_ref())
                         .is_some_and(|e| e.row_idx == row_idx);
-                    if row_idx < self.match_items.len() && !is_current {
+                    if match_epoch == self.match_epoch
+                        && prefetch_gen == self.editor_prefetch_gen
+                        && !self.is_editor_row_remaking(row_idx)
+                        && !self.is_editor_row_queued_for_remake(row_idx)
+                        && row_idx < self.match_items.len()
+                        && !is_current
+                    {
                         let mut idx = 0;
                         while idx < self.editor_prefetch_cache.len() {
                             if self.editor_prefetch_cache[idx].0 == row_idx {
@@ -456,8 +478,12 @@ impl AppState {
                     } else {
                         self.queue_drop_preview(data);
                     }
+                    if !self.runtime.pending_drop_images.is_empty() {
+                        changed = true;
+                    }
                 }
                 WorkerEvent::EditorPageSaved {
+                    match_epoch,
                     row_idx,
                     png_path,
                     issue_pixel_count,
@@ -467,17 +493,29 @@ impl AppState {
                     self.editor_save_in_flight = self.editor_save_in_flight.saturating_sub(1);
                     match result {
                         Ok(()) => {
-                            self.editor_last_saved_path = Some(png_path);
-                            self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
-                            if let Some(ed) =
-                                self.preview.as_mut().and_then(|p| p.editor.as_mut())
-                            {
-                                if ed.row_idx == row_idx && ed.issue_overlay_dirty && !ed.dirty {
-                                    ed.issue_pixel_count = issue_pixel_count;
+                            if match_epoch == self.match_epoch {
+                                self.editor_last_saved_path = Some(png_path);
+                                self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+                                if let Some(ed) =
+                                    self.preview.as_mut().and_then(|p| p.editor.as_mut())
+                                {
+                                    if ed.row_idx == row_idx && ed.issue_overlay_dirty && !ed.dirty
+                                    {
+                                        ed.issue_pixel_count = issue_pixel_count;
+                                    }
                                 }
                             }
                         }
                         Err(err) => {
+                            if match_epoch == self.match_epoch {
+                                if let Some(ed) =
+                                    self.preview.as_mut().and_then(|p| p.editor.as_mut())
+                                {
+                                    if ed.row_idx == row_idx {
+                                        ed.mark_dirty_after_save_error();
+                                    }
+                                }
+                            }
                             self.error_message = Some(err.clone());
                             self.status_message = format!("导出失败：{err}");
                         }
@@ -506,6 +544,7 @@ impl AppState {
                             self.editor_saved_rows.insert(row_idx);
                             self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
                             self.editor_last_saved_path = Some(png_path);
+                            self.bump_prefetch_gen();
                             self.evict_editor_prefetch_row(row_idx);
                             let mut finished_title = self
                                 .match_items
@@ -517,19 +556,29 @@ impl AppState {
                                 finished_title = preview_data.title.clone();
                                 elapsed_ms = preview_data.elapsed_ms;
                                 if self.editor_active_row() == Some(row_idx) {
+                                    let mut dropped_issue = None;
                                     if let Some(ed) = preview_data.editor.as_mut() {
-                                        if self.editor_left_show_top {
+                                        if self.editor_left_show_top
+                                            || self.editor_stage_layer
+                                                == crate::editor::EditorStageLayer::Top
+                                        {
                                             ed.ensure_top_image();
                                         }
                                         if self.show_mask_overlay {
                                             let _ = ed.sync_dirty_mask_tiles();
                                         }
+                                        if self.show_issue_overlay {
+                                            dropped_issue = ed.sync_issue_overlay();
+                                        }
+                                    }
+                                    if let Some(old) = dropped_issue {
+                                        self.runtime.pending_drop_images.push(old);
                                     }
                                     if let Some(old) = self.preview.replace(preview_data) {
                                         self.queue_drop_preview(old);
                                     }
                                     self.preview_open = true;
-                                    self.preview_loading = false;
+                                    self.clear_preview_loading_state();
                                     self.preview_seq = self.preview_seq.wrapping_add(1);
                                     self.latest_preview_seq
                                         .store(self.preview_seq, Ordering::Relaxed);
@@ -578,7 +627,10 @@ impl AppState {
                         continue;
                     }
                     self.editor_queue_loading = false;
-                    if self.match_items.is_empty() {
+                    if self.match_items.is_empty()
+                        && !self.run_state.is_running
+                        && !self.batch_lifecycle.is_active()
+                    {
                         changed = true;
                         self.cancel_background_pair_scoring();
                         self.selected_rows.clear();
@@ -698,6 +750,8 @@ impl AppState {
         }
         self.preview_open = false;
         self.reset_editor_remake_queue();
+        self.match_epoch = self.match_epoch.wrapping_add(1);
+        self.bump_prefetch_gen();
         self.preview_seq = self.preview_seq.wrapping_add(1);
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);
