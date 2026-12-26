@@ -55,6 +55,8 @@ impl AppState {
                 }
                 WorkerEvent::CapabilitiesProbed(caps) => {
                     self.runtime.capabilities = caps;
+                    self.runtime.editor_worker_tx = None;
+                    self.runtime.editor_worker_cfg_key = None;
                     changed = true;
                 }
                 WorkerEvent::EnvHealthChecked(result) => {
@@ -115,6 +117,8 @@ impl AppState {
                 } => {
                     changed = true;
                     self.runtime.capabilities = capabilities;
+                    self.runtime.editor_worker_tx = None;
+                    self.runtime.editor_worker_cfg_key = None;
                     self.model_download_status = None;
                     self.model_download_active = false;
                     if failed.is_empty() {

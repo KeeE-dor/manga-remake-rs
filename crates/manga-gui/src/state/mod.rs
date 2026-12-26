@@ -109,6 +109,7 @@ pub(crate) struct EditorRenderRequest {
     cfg_v2: ConfigV2,
     no_mask: bool,
     raw_root: PathBuf,
+    capabilities: CapabilityRegistry,
     prefer_project: bool,
     is_prefetch: bool,
 }

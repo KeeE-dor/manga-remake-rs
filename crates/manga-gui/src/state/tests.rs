@@ -2228,3 +2228,115 @@
         st.run_state.is_running = true;
         assert!(!st.can_remake_current_editor_page());
     }
+
+    #[test]
+    fn test_remake_current_editor_page_real_e2e_after_startup_empty_caps_race() {
+        if manga_core::adapters::resolve_model_path("ctd.onnx", None).is_none()
+            || manga_core::adapters::resolve_model_path("koharu.safetensors", None).is_none()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "remake-current-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let raw_dir = dir.join("raw");
+        let top_dir = dir.join("top");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::create_dir_all(&top_dir).unwrap();
+
+        let base = RgbImage::from_pixel(128, 160, image::Rgb([245, 245, 245]));
+        let mut top = base.clone();
+        for y in 40..90 {
+            for x in 40..88 {
+                top.put_pixel(x, y, image::Rgb([20, 20, 20]));
+            }
+        }
+        let raw_path = raw_dir.join("01.png");
+        let top_path = top_dir.join("01.png");
+        base.save(&raw_path).unwrap();
+        top.save(&top_path).unwrap();
+
+        let mut st = make_test_state();
+        st.config.match_to_dir = raw_dir.clone();
+        st.config.match_from_dir = top_dir.clone();
+        st.config.align_mode = AlignMode::Homography;
+        st.config.use_gpu_directml = false;
+        st.config.roma_refine = false;
+        st.run_by_order_match();
+
+        // Seed an existing stale .mrp (all-zero mask) on disk just like a previously batch-remade page.
+        let raw_page = st.match_items[0].raw_page.clone();
+        let mrp_path = resolve_existing_project_path(&raw_dir, &raw_page);
+        let stale_png = output_png_path_for_page(&raw_dir, &raw_page);
+        let stale_mask = GrayImage::new(128, 160);
+        let stale_meta = ProjectMeta {
+            version: 1,
+            raw_path: raw_path.clone(),
+            raw_region: CropRegion::Full,
+            top_path: Some(top_path.clone()),
+            width: 128,
+            height: 160,
+            saved_png_path: Some(stale_png.clone()),
+            edited: false,
+            issue_pixel_count: Some(0),
+        };
+        save_lightweight_project(&mrp_path, &stale_meta, &top, &stale_mask, None).unwrap();
+
+        // Reproduce the exact real-app startup race:
+        // 1) capabilities starts empty before background probe completes;
+        // 2) open_editor_row_if_remade spawns editor-render-worker while capabilities is empty;
+        // 3) CapabilitiesProbed arrives later;
+        // 4) user clicks "重嵌当前页" -> must NOT fail with "未知算法能力 ID".
+        st.runtime.capabilities = CapabilityRegistry::default();
+        st.selected_row = Some(0);
+        st.open_editor_row_if_remade(0);
+        let wait_open = std::time::Instant::now();
+        while wait_open.elapsed() < std::time::Duration::from_secs(15) {
+            st.poll_events();
+            if !st.preview_loading && st.preview.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(st.preview.is_some(), "initial .mrp load failed: {:?}", st.error_message);
+        assert!(st.error_message.is_none());
+
+        let probed = probe_capabilities_with_manager(&st.runtime.session_manager, None, false, false);
+        let _ = st
+            .runtime
+            .event_tx
+            .send(WorkerEvent::CapabilitiesProbed(probed));
+        st.poll_events();
+
+        // Now trigger "重嵌当前页" and wait for both fresh render + background save to finish.
+        assert!(st.can_remake_current_editor_page());
+        st.remake_current_editor_page();
+        assert!(st.is_remaking_current_editor_page());
+
+        let wait_remake = std::time::Instant::now();
+        while wait_remake.elapsed() < std::time::Duration::from_secs(120) {
+            st.poll_events();
+            if !st.preview_loading && !st.run_state.is_running && st.editor_save_in_flight == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let err = st.error_message.clone();
+        let status = st.status_message.clone();
+        let saved_exists = stale_png.is_file() && mrp_path.is_file();
+        let saved_ok = st.editor_saved_rows.contains(&0);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(
+            err.is_none(),
+            "remake_current_editor_page failed! error={err:?}, status={status}"
+        );
+        assert!(st.preview_open && st.editor_remake_seq.is_none());
+        assert!(saved_exists && saved_ok, "updated .png/.mrp not persisted");
+    }

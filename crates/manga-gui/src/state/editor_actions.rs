@@ -159,7 +159,6 @@ impl AppState {
             let (req_tx, req_rx) = flume::unbounded::<EditorRenderRequest>();
             let worker_tx = tx.clone();
             let worker_sm = Arc::clone(&session_manager);
-            let worker_caps = capabilities.clone();
             std::thread::Builder::new()
                 .name("editor-render-worker".into())
                 .spawn(move || {
@@ -296,7 +295,17 @@ impl AppState {
                         }
 
                         if cached_engine.is_none() {
-                            match worker_caps.build_render_engine(
+                            let caps = if req.capabilities.all().is_empty() {
+                                probe_capabilities_with_manager(
+                                    &worker_sm,
+                                    None,
+                                    req.cfg_v2.resource.use_gpu_directml,
+                                    false,
+                                )
+                            } else {
+                                req.capabilities.clone()
+                            };
+                            match caps.build_render_engine(
                                 &worker_sm,
                                 &req.cfg_v2,
                                 req.no_mask,
@@ -395,6 +404,7 @@ impl AppState {
                 cfg_v2,
                 no_mask,
                 raw_root: self.config.match_to_dir.clone(),
+                capabilities,
                 prefer_project,
                 is_prefetch: false,
             });
@@ -447,6 +457,7 @@ impl AppState {
             cfg_v2,
             no_mask,
             raw_root: self.config.match_to_dir.clone(),
+            capabilities: self.runtime.capabilities.clone(),
             prefer_project: true,
             is_prefetch: true,
         });
