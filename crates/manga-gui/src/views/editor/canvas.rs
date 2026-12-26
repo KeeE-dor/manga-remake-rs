@@ -81,6 +81,17 @@ fn append_faded_overlay<E: ParentElement>(
     stage
 }
 
+fn scroll_wheel_zoom_factor(delta: ScrollDelta) -> Option<f32> {
+    let steps = match delta {
+        ScrollDelta::Lines(p) => p.y / 3.0,
+        ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+    };
+    if steps.abs() <= 1e-4 {
+        return None;
+    }
+    Some(1.14_f32.powf(steps.clamp(-3.0, 3.0)))
+}
+
 fn attach_pan_zoom_handlers(
     mut el: gpui::Div,
     entity: Entity<MangaRemakeApp>,
@@ -102,33 +113,29 @@ fn attach_pan_zoom_handlers(
 
     el = el
         .on_scroll_wheel(move |ev: &ScrollWheelEvent, _win, cx| {
-            let dy = match ev.delta {
-                ScrollDelta::Lines(p) => p.y,
-                ScrollDelta::Pixels(p) => f32::from(p.y) / 30.0,
+            let Some(factor) = scroll_wheel_zoom_factor(ev.delta) else {
+                return;
             };
-            if dy.abs() > 1e-4 {
-                let factor = 1.15_f32.powf(dy.clamp(-3.0, 3.0));
-                let vb = viewport_bounds.get();
-                let vw = f32::from(vb.size.width);
-                let vh = f32::from(vb.size.height);
-                let rel = if vw > 1.0 && vh > 1.0 {
-                    let ox = f32::from(vb.origin.x);
-                    let oy = f32::from(vb.origin.y);
-                    let mx = f32::from(ev.position.x);
-                    let my = f32::from(ev.position.y);
-                    Some((mx - (ox + vw * 0.5), my - (oy + vh * 0.5)))
-                } else {
-                    None
-                };
-                ent_wheel.update(cx, |this, cx| {
-                    if track_hover {
-                        this.state.editor_hover_window_pos =
-                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                    }
-                    this.state.editor_zoom_by_at(factor, rel);
-                    cx.notify();
-                });
-            }
+            let vb = viewport_bounds.get();
+            let vw = f32::from(vb.size.width);
+            let vh = f32::from(vb.size.height);
+            let rel = if vw > 1.0 && vh > 1.0 {
+                let ox = f32::from(vb.origin.x);
+                let oy = f32::from(vb.origin.y);
+                let mx = f32::from(ev.position.x);
+                let my = f32::from(ev.position.y);
+                Some((mx - (ox + vw * 0.5), my - (oy + vh * 0.5)))
+            } else {
+                None
+            };
+            ent_wheel.update(cx, |this, cx| {
+                if track_hover {
+                    this.state.editor_hover_window_pos =
+                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                }
+                this.state.editor_zoom_by_at(factor, rel);
+                cx.notify();
+            });
         })
         .on_mouse_down(MouseButton::Middle, move |ev, _win, cx| {
             ent_mid_down.update(cx, |this, cx| {
@@ -641,5 +648,25 @@ pub(super) fn render_editor_canvas(
         )
         .child(build_editable_stage())
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scroll_wheel_zoom_factor_steps_gently_per_notch() {
+        assert_eq!(scroll_wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 0.0))), None);
+        // Standard Windows wheel notch emits 3 lines -> gentle ~14% step instead of 52%.
+        let up = scroll_wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 3.0))).unwrap();
+        let down = scroll_wheel_zoom_factor(ScrollDelta::Lines(point(0.0, -3.0))).unwrap();
+        assert!((up - 1.14).abs() < 1e-4);
+        assert!((down - (1.0 / 1.14)).abs() < 1e-4);
+        // Pixel deltas (trackpad) scale smoothly and stay bounded.
+        let px_up = scroll_wheel_zoom_factor(ScrollDelta::Pixels(point(px(0.0), px(40.0)))).unwrap();
+        assert!((px_up - 1.14).abs() < 1e-4);
+        let huge = scroll_wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 99.0))).unwrap();
+        assert!((huge - 1.14_f32.powf(3.0)).abs() < 1e-4);
     }
 }
