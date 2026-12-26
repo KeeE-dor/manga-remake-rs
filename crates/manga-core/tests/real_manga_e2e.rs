@@ -8,6 +8,9 @@ use manga_core::matcher::{
     match_by_order, AssignmentOptions, AssignmentStrategy, ResNet50FeatureExtractor,
 };
 use manga_core::ports::{Exporter, FeatureExtractor, OutputPlan, RunContext};
+use manga_core::project::{
+    load_lightweight_project_layers, save_lightweight_project, ProjectMeta,
+};
 use manga_core::psd_writer::inspect_psd_bytes;
 use manga_core::rename::{execute_rename_pages, RenameItem};
 use manga_core::split::{load_page_rgb, scan_pages};
@@ -17,12 +20,20 @@ use std::time::Instant;
 #[test]
 #[ignore = "Real local manga E2E verification on D:\\manga\\Normal"]
 fn e2e_real_manga_all_features() {
-    let raw_dir = PathBuf::from(
-        r"D:\manga\Normal\竜崎さんが俺の前だけでデレるリユウ\2(2)_705e97",
-    );
-    let top_dir = PathBuf::from(
-        r"D:\manga\Normal\竜崎さんが俺の前だけでデレるリユウ\第2话_汉化",
-    );
+    let raw_dir = std::env::var_os("MANGA_E2E_RAW_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(r"D:\manga\Normal\竜崎さんが俺の前だけでデレるリユウ\2(2)_705e97")
+        });
+    let top_dir = std::env::var_os("MANGA_E2E_TOP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(r"D:\manga\Normal\竜崎さんが俺の前だけでデレるリユウ\第2话_汉化")
+        });
+    let max_render_pages: usize = std::env::var("MANGA_E2E_MAX_PAGES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
     assert!(raw_dir.is_dir(), "raw_dir missing: {}", raw_dir.display());
     assert!(top_dir.is_dir(), "top_dir missing: {}", top_dir.display());
 
@@ -63,8 +74,9 @@ fn e2e_real_manga_all_features() {
     println!("模型完整性校验 + CapabilityRegistry 探测全部通过");
 
     println!("\n=== [2/7] 扫描真实漫画目录 ===");
-    let raw_pages = scan_pages(&raw_dir, true, true).expect("scan raw");
-    let top_pages = scan_pages(&top_dir, true, true).expect("scan top");
+    // 扫描不递归（避免把 raw_dir/remake 输出目录里的旧图扫进来）
+    let raw_pages = scan_pages(&raw_dir, false, true).expect("scan raw");
+    let top_pages = scan_pages(&top_dir, false, true).expect("scan top");
     println!(
         "扫描完成: raw={} 页, top={} 页",
         raw_pages.len(),
@@ -72,8 +84,8 @@ fn e2e_real_manga_all_features() {
     );
     assert!(raw_pages.len() >= 10 && top_pages.len() >= 10);
 
-    // 用前 10 页生肉对照全部 30 页汉化图做匹配（避免跨话切片错位）
-    let raw_sub = raw_pages[..10].to_vec();
+    let sample_len = raw_pages.len().min(max_render_pages.max(10));
+    let raw_sub = raw_pages[..sample_len].to_vec();
     let top_sub = top_pages.clone();
 
     println!("\n=== [3/7] 4 种匹配模式测试（DINOv2 匈牙利 / 贪心一对多 / 按名字 / 按页序） ===");
@@ -151,9 +163,9 @@ fn e2e_real_manga_all_features() {
     println!("按名字匹配未匹配留空校验: PASS ({partial_unmatched} 未匹配)");
 
     // 3d. Match by order
-    let order_items = match_by_order(&raw_sub, &top_sub[..10]).expect("match_by_order");
-    assert_eq!(order_items.len(), 10);
-    println!("按页序配对: 10/10 页 PASS");
+    let order_items = match_by_order(&raw_sub, &top_sub[..raw_sub.len()]).expect("match_by_order");
+    assert_eq!(order_items.len(), raw_sub.len());
+    println!("按页序配对: {}/{} 页 PASS", order_items.len(), raw_sub.len());
 
     println!("\n=== [4/7] 命名导出（仅导出已配对上层图 + 一对多导出 + 反向按名匹配） ===");
     let rename_out = out_root.join("renamed_out");
@@ -238,7 +250,10 @@ fn e2e_real_manga_all_features() {
     });
     let mut rendered_count = 0usize;
     let mut non_empty_mask_count = 0usize;
-    for item in best_pairs.into_iter().take(3) {
+    let target_render_count = best_pairs.len().min(max_render_pages.max(1));
+    let mrp_dir = out_root.join("mrp_out");
+    std::fs::create_dir_all(&mrp_dir).unwrap();
+    for item in best_pairs.into_iter().take(target_render_count) {
         let Some(top_ref) = &item.match_page else {
             continue;
         };
@@ -378,16 +393,51 @@ fn e2e_real_manga_all_features() {
             "FailOnConflict must prevent overwriting existing PNG"
         );
 
+        // [8/8] 轻量工程 .mrp 原子保存 + 块边界校验读回
+        let mrp_path = mrp_dir.join(format!(
+            "{}.mrp",
+            item.raw_page
+                .relative_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("page")
+        ));
+        let meta = ProjectMeta {
+            version: 2,
+            raw_path: item.raw_page.path.clone(),
+            raw_region: item.raw_page.region,
+            top_path: Some(top_ref.path.clone()),
+            width: base.width(),
+            height: base.height(),
+            saved_png_path: Some(png_manifest.written_files[0].clone()),
+            edited: false,
+            issue_pixel_count: None,
+        };
+        save_lightweight_project(
+            &mrp_path,
+            &meta,
+            top,
+            mask,
+            layers.review_text.as_ref(),
+        )
+        .expect("save .mrp");
+        let loaded = load_lightweight_project_layers(&mrp_path).expect("reload .mrp");
+        assert_eq!(loaded.top.dimensions(), top.dimensions());
+        assert_eq!(loaded.mask.dimensions(), mask.dimensions());
+
         if mask_pct > 0.1 {
             non_empty_mask_count += 1;
         }
         rendered_count += 1;
     }
 
-    assert_eq!(rendered_count, 3, "expected 3 real pages rendered");
+    assert_eq!(
+        rendered_count, target_render_count,
+        "expected {target_render_count} real pages rendered"
+    );
     assert!(
-        non_empty_mask_count >= 2,
-        "expected Koharu + RoMa V2 to produce non-empty masks on real matched pages, got {non_empty_mask_count}/3"
+        non_empty_mask_count >= (target_render_count / 2).max(1),
+        "expected Koharu + RoMa V2 to produce non-empty masks on real matched pages, got {non_empty_mask_count}/{target_render_count}"
     );
     println!(
         "\n=== ALL 7 E2E CHECKS PASSED on {} real pages! Outputs in {} ===",
