@@ -1,10 +1,102 @@
 use crate::domain::{ids, ConfigV2, EngineError, ErrorCode, PageId, PipelineStage, StageReport};
 use crate::layout_worker::Detection;
 use crate::ports::RunContext;
-use image::{GrayImage, RgbImage};
+use image::{GrayImage, Luma, RgbImage};
 use std::time::Instant;
 
 use super::RenderEngine;
+
+const CTD_FALLBACK_DILATE_RADIUS: u32 = 5;
+
+fn dilate_gray_mask(src: &GrayImage, radius: u32) -> GrayImage {
+    let (w, h) = src.dimensions();
+    if w == 0 || h == 0 || radius == 0 {
+        return GrayImage::from_fn(w, h, |x, y| {
+            Luma([if src.get_pixel(x, y)[0] >= 128 { 255 } else { 0 }])
+        });
+    }
+    let r = radius as usize;
+    let wu = w as usize;
+    let hu = h as usize;
+    let raw = src.as_raw();
+    let mut horiz = vec![0u8; wu * hu];
+    for y in 0..hu {
+        let row = y * wu;
+        for x in 0..wu {
+            let x0 = x.saturating_sub(r);
+            let x1 = (x + r).min(wu - 1);
+            let mut m = 0u8;
+            for &v in &raw[row + x0..=row + x1] {
+                if v > m {
+                    m = v;
+                    if m >= 128 {
+                        break;
+                    }
+                }
+            }
+            horiz[row + x] = if m >= 128 { 255 } else { 0 };
+        }
+    }
+    let mut out = GrayImage::new(w, h);
+    let out_raw = out.as_mut();
+    for y in 0..hu {
+        let y0 = y.saturating_sub(r);
+        let y1 = (y + r).min(hu - 1);
+        let row = y * wu;
+        for x in 0..wu {
+            let mut hit = 0u8;
+            for yy in y0..=y1 {
+                if horiz[yy * wu + x] >= 128 {
+                    hit = 255;
+                    break;
+                }
+            }
+            out_raw[row + x] = hit;
+        }
+    }
+    out
+}
+
+fn ctd_fallback_output(
+    ctd_prior: GrayImage,
+    processed_top: RgbImage,
+    page_id: &PageId,
+    elapsed_ms: u128,
+    reason: String,
+) -> SegmentStageOutput {
+    let fallback_mask = dilate_gray_mask(&ctd_prior, CTD_FALLBACK_DILATE_RADIUS);
+    let report = StageReport {
+        page_id: page_id.clone(),
+        stage: PipelineStage::Segment,
+        requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
+        actual_algorithm: "ctd_fallback".into(),
+        device: "ctd".into(),
+        elapsed_ms,
+        warning_codes: vec!["segment.koharu_fallback_ctd".into()],
+        fallback_reason: Some(reason),
+        align_metrics: None,
+        alignment_metrics: None,
+        details: Some("fallback: ctd_dual".into()),
+    };
+    SegmentStageOutput {
+        raw_mask_opt: Some(fallback_mask),
+        processed_top,
+        review_text: Some(ctd_prior),
+        report,
+    }
+}
+
+fn koharu_device_label(cuda: bool) -> &'static str {
+    if cuda {
+        if cfg!(target_os = "macos") {
+            "MPS"
+        } else {
+            "CUDA"
+        }
+    } else {
+        "cpu"
+    }
+}
 
 pub(super) struct SegmentStageOutput {
     pub raw_mask_opt: Option<GrayImage>,
@@ -125,16 +217,63 @@ impl<'a> RenderEngine<'a> {
             .map_err(|e| EngineError::from(e).with_page_id(page_id.clone()))?;
         let ctd_prior = crate::segment::union_gray_masks(&dual.base_text, &dual.top_text);
 
-        let layout = self.run_koharu_sidecar(
+        if let Some(reason) = self.layout_fallback_reason.clone() {
+            return Ok(ctd_fallback_output(
+                ctd_prior,
+                processed_top,
+                page_id,
+                seg_start.elapsed().as_millis(),
+                reason,
+            ));
+        }
+
+        let sidecar_res = self.run_koharu_sidecar(
             base,
             &processed_top,
             &ctd_prior,
             page_id,
             config,
             ctx,
-        )?;
+        );
+        self.finalize_koharu_result(
+            sidecar_res,
+            ctd_prior,
+            processed_top,
+            page_id,
+            config,
+            seg_start.elapsed().as_millis(),
+        )
+    }
 
-        let device = if layout.cuda { "CUDA" } else { "cpu" };
+    fn finalize_koharu_result(
+        &mut self,
+        sidecar_res: Result<Detection, EngineError>,
+        ctd_prior: GrayImage,
+        processed_top: RgbImage,
+        page_id: &PageId,
+        config: &ConfigV2,
+        elapsed_ms: u128,
+    ) -> Result<SegmentStageOutput, EngineError> {
+        let layout = match sidecar_res {
+            Ok(layout) => layout,
+            Err(err) if err.code == ErrorCode::Cancelled => return Err(err),
+            Err(err) => {
+                let reason = err.message;
+                eprintln!(
+                    "[segment] Koharu sidecar unavailable, falling back to local CTD mask: {reason}"
+                );
+                self.layout_fallback_reason = Some(reason.clone());
+                return Ok(ctd_fallback_output(
+                    ctd_prior,
+                    processed_top,
+                    page_id,
+                    elapsed_ms,
+                    reason,
+                ));
+            }
+        };
+
+        let device = koharu_device_label(layout.cuda);
         let mut warning_codes = Vec::new();
         if layout.counts.contains(&0) {
             warning_codes.push("overlay.no_layout".into());
@@ -150,7 +289,7 @@ impl<'a> RenderEngine<'a> {
             requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
             actual_algorithm: "koharu_highres+hybrid".into(),
             device: device.to_string(),
-            elapsed_ms: seg_start.elapsed().as_millis(),
+            elapsed_ms,
             warning_codes,
             fallback_reason: None,
             align_metrics: None,
@@ -219,5 +358,71 @@ impl<'a> RenderEngine<'a> {
             }
             Err(e) => Err(failure(e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::split::CropRegion;
+    use std::path::PathBuf;
+
+    fn sample_page_id() -> PageId {
+        PageId {
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("001.png"),
+            region: CropRegion::Full,
+        }
+    }
+
+    #[test]
+    fn koharu_unavailable_falls_back_to_ctd_and_caches_reason() {
+        let mut engine = RenderEngine::with_direct_resize();
+        let cfg = ConfigV2::default();
+        let page_id = sample_page_id();
+
+        let mut prior = GrayImage::new(24, 24);
+        prior.put_pixel(12, 12, Luma([200]));
+        let top = RgbImage::from_pixel(24, 24, image::Rgb([10, 20, 30]));
+
+        let err = EngineError::new(
+            PipelineStage::Segment,
+            ErrorCode::Other,
+            "missing koharu.safetensors",
+        );
+        let out = engine
+            .finalize_koharu_result(Err(err), prior, top, &page_id, &cfg, 42)
+            .expect("should gracefully fall back to CTD");
+
+        assert_eq!(out.report.actual_algorithm, "ctd_fallback");
+        assert_eq!(out.report.device, "ctd");
+        assert_eq!(out.report.warning_codes, vec!["segment.koharu_fallback_ctd"]);
+        assert_eq!(
+            out.report.fallback_reason.as_deref(),
+            Some("missing koharu.safetensors")
+        );
+        assert_eq!(
+            engine.layout_fallback_reason.as_deref(),
+            Some("missing koharu.safetensors")
+        );
+        let mask = out.raw_mask_opt.expect("fallback mask must be present");
+        assert_eq!(mask.get_pixel(12, 12)[0], 255);
+        assert_eq!(mask.get_pixel(12 + CTD_FALLBACK_DILATE_RADIUS, 12)[0], 255);
+        assert_eq!(mask.get_pixel(0, 0)[0], 0);
+        assert!(out.review_text.is_some());
+    }
+
+    #[test]
+    fn koharu_cancelled_error_is_propagated_without_caching() {
+        let mut engine = RenderEngine::with_direct_resize();
+        let cfg = ConfigV2::default();
+        let page_id = sample_page_id();
+        let prior = GrayImage::new(8, 8);
+        let top = RgbImage::new(8, 8);
+
+        let err = EngineError::new(PipelineStage::Segment, ErrorCode::Cancelled, "cancelled");
+        let res = engine.finalize_koharu_result(Err(err), prior, top, &page_id, &cfg, 1);
+        assert!(matches!(res, Err(e) if e.code == ErrorCode::Cancelled));
+        assert!(engine.layout_fallback_reason.is_none());
     }
 }

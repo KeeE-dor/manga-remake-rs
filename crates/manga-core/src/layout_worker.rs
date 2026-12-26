@@ -108,19 +108,27 @@ fn collect_conda_env_candidates(base_dir: &Path, env_name: &str, out: &mut Vec<P
     }
 }
 
-fn resolve_layout_script() -> Result<PathBuf, String> {
+fn resolve_layout_script_from_roots(exe_dir: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
     let mut roots = Vec::new();
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            roots.push(exe_dir.to_path_buf());
-            for ancestor in exe_dir.ancestors().skip(1).take(4) {
+    if let Some(exe_dir) = exe_dir {
+        // Prefer standard macOS .app bundle location: Contents/MacOS -> Contents/Resources
+        if exe_dir.file_name().is_some_and(|n| n == "MacOS") {
+            if let Some(contents) = exe_dir.parent().filter(|p| {
+                p.file_name().is_some_and(|n| n == "Contents")
+            }) {
+                roots.push(contents.join("Resources"));
+            }
+        }
+        roots.push(exe_dir.to_path_buf());
+        for ancestor in exe_dir.ancestors().skip(1).take(4) {
+            if !roots.iter().any(|r| r == ancestor) {
                 roots.push(ancestor.to_path_buf());
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        if !roots.iter().any(|r| r == &cwd) {
-            roots.push(cwd.clone());
+    if let Some(cwd) = cwd {
+        if !roots.iter().any(|r| r == cwd) {
+            roots.push(cwd.to_path_buf());
         }
         for ancestor in cwd.ancestors().skip(1).take(4) {
             if !roots.iter().any(|r| r == ancestor) {
@@ -131,10 +139,18 @@ fn resolve_layout_script() -> Result<PathBuf, String> {
     for root in roots {
         let candidate = root.join("scripts/koharu_layout.py");
         if candidate.is_file() {
-            return Ok(candidate.canonicalize().unwrap_or(candidate));
+            return Some(candidate.canonicalize().unwrap_or(candidate));
         }
     }
-    Err("缺少 scripts/koharu_layout.py（已搜索程序目录与当前工作目录）".to_string())
+    None
+}
+
+fn resolve_layout_script() -> Result<PathBuf, String> {
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
+    let cwd = std::env::current_dir().ok();
+    resolve_layout_script_from_roots(exe_dir, cwd.as_deref())
+        .ok_or_else(|| "缺少 scripts/koharu_layout.py（已搜索程序目录与当前工作目录）".to_string())
 }
 
 fn resolve_python_candidates() -> io::Result<Vec<PathBuf>> {
@@ -720,5 +736,28 @@ mod tests {
             &empty_tail,
         );
         assert_eq!(plain.to_string(), "eof");
+    }
+
+    #[test]
+    fn resolves_layout_script_in_macos_app_resources_first() {
+        let base = std::env::temp_dir().join(format!(
+            "manga_layout_resolve_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let macos_dir = base.join("manga-remake-ui.app/Contents/MacOS");
+        let res_script = base.join("manga-remake-ui.app/Contents/Resources/scripts/koharu_layout.py");
+        let legacy_script = macos_dir.join("scripts/koharu_layout.py");
+        std::fs::create_dir_all(res_script.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(legacy_script.parent().unwrap()).unwrap();
+        std::fs::write(&res_script, "# resources").unwrap();
+        std::fs::write(&legacy_script, "# legacy").unwrap();
+
+        let resolved = super::resolve_layout_script_from_roots(Some(&macos_dir), None)
+            .expect("must resolve script");
+        let expected = res_script.canonicalize().unwrap_or(res_script);
+        assert_eq!(resolved, expected);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

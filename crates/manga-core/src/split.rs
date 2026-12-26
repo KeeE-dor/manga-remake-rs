@@ -18,6 +18,7 @@ pub const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
     "temp_align",
     ".snapshots",
     ".mcp-trash",
+    "__MACOSX",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -210,8 +211,10 @@ fn collect_files(
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
         if path.is_dir() {
-            if is_excluded_dir(&path, excluded_lower) {
+            if name.starts_with('.') || is_excluded_dir(&path, excluded_lower) {
                 diagnostics.push(format!("已跳过排除目录: {}", path.display()));
                 continue;
             }
@@ -231,7 +234,7 @@ fn collect_files(
                     diagnostics,
                 )?;
             }
-        } else if path.is_file() && is_supported_image_ext(&path) {
+        } else if path.is_file() && !name.starts_with('.') && is_supported_image_ext(&path) {
             let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((rel, path));
         }
@@ -470,6 +473,26 @@ mod tests {
             assert_eq!(p1.content_fingerprint, p2.content_fingerprint);
             assert!(p1.content_fingerprint.as_deref().unwrap_or("").starts_with("fnv1a64:"));
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_scan_pages_skips_macos_hidden_files_and_macosx_dir() {
+        let dir = temp_dir("macos_hidden");
+        let img = RgbImage::from_pixel(10, 12, image::Rgb([100, 120, 140]));
+        img.save(dir.join("001.png")).expect("save 001.png");
+        fs::write(dir.join("._001.png"), b"appledouble").expect("write ._001.png");
+        fs::write(dir.join(".DS_Store"), b"dsstore").expect("write .DS_Store");
+        let macosx = dir.join("__MACOSX");
+        fs::create_dir_all(&macosx).expect("create __MACOSX");
+        img.save(macosx.join("001.png")).expect("save __MACOSX/001.png");
+
+        let pages = scan_pages(&dir, true, false).expect("scan pages");
+        let names: Vec<_> = pages
+            .iter()
+            .map(|p| p.relative_path.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["001.png"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

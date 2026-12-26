@@ -955,6 +955,61 @@ pub fn decisions_to_match_items(
         .collect()
 }
 
+/// Normalizes macOS APFS/HFS+ NFD Japanese kana combining marks (`\u{3099}`, `\u{309A}`)
+/// to NFC precomposed characters, then applies ASCII lowercase folding.
+pub fn normalize_filename_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\u{3099}' => {
+                if let Some(prev) = out.pop() {
+                    let composed = match prev {
+                        'か' => Some('が'), 'き' => Some('ぎ'), 'く' => Some('ぐ'), 'け' => Some('げ'), 'こ' => Some('ご'),
+                        'さ' => Some('ざ'), 'し' => Some('じ'), 'す' => Some('ず'), 'せ' => Some('ぜ'), 'そ' => Some('ぞ'),
+                        'た' => Some('だ'), 'ち' => Some('ぢ'), 'つ' => Some('づ'), 'て' => Some('で'), 'と' => Some('ど'),
+                        'は' => Some('ば'), 'ひ' => Some('び'), 'ふ' => Some('ぶ'), 'へ' => Some('べ'), 'ほ' => Some('ぼ'),
+                        'う' => Some('ゔ'), 'ゝ' => Some('ゞ'),
+                        'カ' => Some('ガ'), 'キ' => Some('ギ'), 'ク' => Some('グ'), 'ケ' => Some('ゲ'), 'コ' => Some('ゴ'),
+                        'サ' => Some('ザ'), 'シ' => Some('ジ'), 'ス' => Some('ズ'), 'セ' => Some('ゼ'), 'ソ' => Some('ゾ'),
+                        'タ' => Some('ダ'), 'チ' => Some('ヂ'), 'ツ' => Some('ヅ'), 'テ' => Some('デ'), 'ト' => Some('ド'),
+                        'ハ' => Some('バ'), 'ヒ' => Some('ビ'), 'フ' => Some('ブ'), 'ヘ' => Some('ベ'), 'ホ' => Some('ボ'),
+                        'ウ' => Some('ヴ'), 'ワ' => Some('ヷ'), 'ヰ' => Some('ヸ'), 'ヱ' => Some('ヹ'), 'ヲ' => Some('ヺ'),
+                        'ヽ' => Some('ヾ'),
+                        _ => None,
+                    };
+                    if let Some(ch) = composed {
+                        out.push(ch);
+                    } else {
+                        out.push(prev);
+                        out.push(c);
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            '\u{309A}' => {
+                if let Some(prev) = out.pop() {
+                    let composed = match prev {
+                        'は' => Some('ぱ'), 'ひ' => Some('ぴ'), 'ふ' => Some('ぷ'), 'へ' => Some('ぺ'), 'ほ' => Some('ぽ'),
+                        'ハ' => Some('パ'), 'ヒ' => Some('ピ'), 'フ' => Some('プ'), 'ヘ' => Some('ペ'), 'ホ' => Some('ポ'),
+                        _ => None,
+                    };
+                    if let Some(ch) = composed {
+                        out.push(ch);
+                    } else {
+                        out.push(prev);
+                        out.push(c);
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c.to_ascii_lowercase()),
+        }
+    }
+    out
+}
+
 fn page_name_stem_key(page: &PageRef) -> String {
     let stem = page
         .path
@@ -967,13 +1022,13 @@ fn page_name_stem_key(page: &PageRef) -> String {
         crate::split::CropRegion::RightHalf => format!("{stem}_1"),
         crate::split::CropRegion::LeftHalf => format!("{stem}_2"),
     };
-    base.to_ascii_lowercase()
+    normalize_filename_key(&base)
 }
 
 fn page_relative_parent_key(page: &PageRef) -> String {
     if !page.relative_path.as_os_str().is_empty() && page.relative_path.is_relative() {
         if let Some(parent) = page.relative_path.parent() {
-            return parent.to_string_lossy().to_ascii_lowercase();
+            return normalize_filename_key(&parent.to_string_lossy());
         }
     }
     String::new()
@@ -1437,5 +1492,17 @@ mod tests {
         let raw = vec![dummy_page("r1")];
         let err = match_by_order(&raw, &[]).expect_err("empty candidates must err");
         assert!(err.to_string().contains("候选目录为空"));
+    }
+
+    #[test]
+    fn test_normalize_filename_key_nfd_to_nfc_kana() {
+        assert_eq!(
+            normalize_filename_key("か\u{3099}01"),
+            normalize_filename_key("が01")
+        );
+        assert_eq!(
+            normalize_filename_key("カ\u{3099}は\u{309A}ウ\u{3099}_AB"),
+            normalize_filename_key("ガぱヴ_ab")
+        );
     }
 }

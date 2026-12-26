@@ -168,6 +168,7 @@ fn blend_stage(
 /// or hardcodes output formats.
 pub struct RenderEngine<'a> {
     layout: Option<crate::layout_worker::Worker>,
+    layout_fallback_reason: Option<String>,
     user_models_dir: Option<std::path::PathBuf>,
     ctd_model: Option<crate::segment::ComicTextDetectorOnnx>,
     aligner: Box<dyn Aligner + 'a>,
@@ -178,6 +179,7 @@ impl<'a> RenderEngine<'a> {
         Self {
             aligner,
             layout: None,
+            layout_fallback_reason: None,
             user_models_dir: None,
             ctd_model: None,
         }

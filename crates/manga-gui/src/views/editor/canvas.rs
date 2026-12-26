@@ -107,7 +107,7 @@ fn attach_pan_zoom_handlers(
                 ScrollDelta::Pixels(p) => f32::from(p.y) / 30.0,
             };
             if dy.abs() > 1e-4 {
-                let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                let factor = 1.15_f32.powf(dy.clamp(-3.0, 3.0));
                 let vb = viewport_bounds.get();
                 let vw = f32::from(vb.size.width);
                 let vh = f32::from(vb.size.height);

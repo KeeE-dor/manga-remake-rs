@@ -80,9 +80,17 @@ impl AppState {
                                     && self.error_message.is_none()
                                 {
                                     changed = true;
-                                    self.error_message = Some(format!("环境体检未通过：{msg}"));
+                                    #[cfg(target_os = "macos")]
+                                    let err_msg = format!("未检测到 Koharu Python 环境，将自动使用纯本地 CTD 模式运行（如需完整 Koharu+RoMa 精度，可运行附带的 setup_macos_python.sh）：{msg}");
+                                    #[cfg(not(target_os = "macos"))]
+                                    let err_msg = format!("环境体检未通过：{msg}");
+                                    self.error_message = Some(err_msg);
                                     self.error_source = ErrorSource::EnvHealth;
-                                    self.status_message = format!("环境缺失：{msg}");
+                                    #[cfg(target_os = "macos")]
+                                    let status_msg = format!("纯本地 CTD 模式：{msg}");
+                                    #[cfg(not(target_os = "macos"))]
+                                    let status_msg = format!("环境缺失：{msg}");
+                                    self.status_message = status_msg;
                                     self.env_health_status_active = true;
                                 }
                             }

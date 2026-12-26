@@ -1,8 +1,13 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
-use gpui::{px, size, AppContext, Application, Bounds, WindowBounds, WindowOptions};
+use gpui::{
+    actions, px, size, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, WindowBounds,
+    WindowOptions,
+};
 use manga_remake_ui::app::MangaRemakeApp;
 use manga_remake_ui::state::AppState;
+
+actions!(manga_remake_ui, [Quit]);
 
 fn main() {
     if std::env::args_os().any(|v| v == "--check-models") {
@@ -13,6 +18,18 @@ fn main() {
         return;
     }
     Application::new().run(|cx| {
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.set_menus(vec![Menu {
+            name: "manga-remake-ui".into(),
+            items: vec![MenuItem::action("退出 manga-remake-ui", Quit)],
+        }]);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         let state = AppState::load_or_default();
         let theme = state.theme;
 
@@ -30,6 +47,7 @@ fn main() {
         let _ = cx.open_window(window_opts, |_window, cx| {
             cx.new(|cx| MangaRemakeApp::new(state, theme, cx))
         });
+        cx.activate(true);
     });
 }
 

@@ -1,5 +1,6 @@
 use crate::adapters::onnx::{
-    expected_model_sha256, resolve_model_path, sha256_file, user_config_models_dir,
+    expected_model_sha256, expected_model_size, resolve_model_path, sha256_file,
+    user_config_models_dir,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -115,9 +116,26 @@ pub fn part_path_for_url(dest_dir: &Path, filename: &str, url: &str) -> PathBuf 
     dest_dir.join(format!("{filename}.{}.part", &digest[..12]))
 }
 
+fn should_remove_part_on_curl_failure(
+    exit_code: Option<i32>,
+    part_len: Option<u64>,
+    expected_size: Option<u64>,
+) -> bool {
+    if exit_code == Some(33) {
+        return true;
+    }
+    if let (Some(len), Some(exp)) = (part_len, expected_size) {
+        if len > exp {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBuf, String> {
     let expected_sha = expected_model_sha256(filename)
         .ok_or_else(|| format!("未登记的模型 {filename}，无法校验 SHA-256"))?;
+    let expected_size = expected_model_size(filename);
     let urls = candidate_urls_for_model(filename);
     if urls.is_empty() {
         return Err(format!("模型 {filename} 没有可用的下载地址"));
@@ -186,11 +204,13 @@ pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBu
             },
             Ok(s) => {
                 last_err = format!("{filename} 下载失败（curl 退出码: {s}，地址: {url}）");
-                let _ = std::fs::remove_file(&part_path);
+                let part_len = std::fs::metadata(&part_path).ok().map(|m| m.len());
+                if should_remove_part_on_curl_failure(s.code(), part_len, expected_size) {
+                    let _ = std::fs::remove_file(&part_path);
+                }
             }
             Err(e) => {
                 last_err = format!("启动 curl 失败: {e}");
-                let _ = std::fs::remove_file(&part_path);
             }
         }
     }
@@ -276,5 +296,16 @@ mod tests {
         assert_eq!(a, a2);
         assert_ne!(a, b);
         assert!(a.file_name().unwrap().to_string_lossy().ends_with(".part"));
+    }
+
+    #[test]
+    fn test_should_remove_part_on_curl_failure() {
+        // HTTP Range error (exit 33) or oversized file -> remove
+        assert!(should_remove_part_on_curl_failure(Some(33), Some(100), Some(1000)));
+        assert!(should_remove_part_on_curl_failure(Some(28), Some(1001), Some(1000)));
+        // Normal timeout/interruption -> keep for resume
+        assert!(!should_remove_part_on_curl_failure(Some(28), Some(500), Some(1000)));
+        assert!(!should_remove_part_on_curl_failure(Some(56), Some(1000), Some(1000)));
+        assert!(!should_remove_part_on_curl_failure(None, None, None));
     }
 }

@@ -736,14 +736,14 @@ pub fn unavailable_capability_warnings_with_registry(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
 ) -> Vec<String> {
-    unavailable_capability_warnings_inner(cfg, registry, true, false)
+    unavailable_capability_warnings_inner(cfg, registry, true, true, false)
 }
 
 pub fn unavailable_render_capability_warnings_with_registry(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
 ) -> Vec<String> {
-    unavailable_capability_warnings_inner(cfg, registry, false, false)
+    unavailable_capability_warnings_inner(cfg, registry, false, false, false)
 }
 
 pub fn unavailable_render_capability_warnings_for_mode(
@@ -751,13 +751,14 @@ pub fn unavailable_render_capability_warnings_for_mode(
     registry: &CapabilityRegistry,
     skip_mask: bool,
 ) -> Vec<String> {
-    unavailable_capability_warnings_inner(cfg, registry, false, skip_mask)
+    unavailable_capability_warnings_inner(cfg, registry, false, false, skip_mask)
 }
 
 fn unavailable_capability_warnings_inner(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
     check_matcher: bool,
+    include_optional: bool,
     skip_mask: bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -795,7 +796,7 @@ fn unavailable_capability_warnings_inner(
             ));
         }
     }
-    if !skip_mask && cfg.koharu_layout {
+    if include_optional && !skip_mask && cfg.koharu_layout {
         if has_registry {
             if !model_present("koharu.safetensors") {
                 warnings.push("Koharu 布局模型暂不可用（缺少模型文件 koharu.safetensors）".to_string());
@@ -804,7 +805,7 @@ fn unavailable_capability_warnings_inner(
             warnings.push(format!("Koharu 布局模型暂不可用（{reason}）"));
         }
     }
-    if !skip_mask && cfg.roma_refine {
+    if include_optional && !skip_mask && cfg.roma_refine {
         if has_registry {
             if !model_present("roma.pt") {
                 warnings.push("RoMa 精配准模型暂不可用（缺少模型文件 roma.pt）".to_string());

@@ -106,16 +106,19 @@ jobs:
           python3 -m py_compile scripts/koharu_layout.py
           APP="pkg/${NAME}/manga-remake-ui.app"
           MACOS_DIR="${APP}/Contents/MacOS"
-          mkdir -p "${MACOS_DIR}/docs" "${MACOS_DIR}/scripts" "${APP}/Contents/Resources"
+          RESOURCES_DIR="${APP}/Contents/Resources"
+          mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}/docs" "${RESOURCES_DIR}/scripts"
           cp "target/${TARGET}/release/manga-remake-ui" "${MACOS_DIR}/"
-          cp LICENSE THIRD_PARTY_NOTICES.md "${MACOS_DIR}/"
-          cp docs/RELEASE_NOTES.md docs/config.example.v2.json "${MACOS_DIR}/docs/"
-          cp scripts/koharu_layout.py "${MACOS_DIR}/scripts/"
-          cp scripts/models_manifest.json "${MACOS_DIR}/scripts/"
-          cp -r scripts/vision "${MACOS_DIR}/scripts/"
-          find "${MACOS_DIR}/scripts/vision" -type f \
+          cp LICENSE THIRD_PARTY_NOTICES.md "${RESOURCES_DIR}/"
+          cp docs/RELEASE_NOTES.md docs/config.example.v2.json "${RESOURCES_DIR}/docs/"
+          cp scripts/koharu_layout.py "${RESOURCES_DIR}/scripts/"
+          cp scripts/models_manifest.json "${RESOURCES_DIR}/scripts/"
+          cp -r scripts/vision "${RESOURCES_DIR}/scripts/"
+          find "${RESOURCES_DIR}/scripts/vision" -type f \
             ! -name '*.py' ! -name 'LICENSE' ! -name 'LICENSE.md' ! -name 'NOTICE' ! -name 'config.json' ! -name 'VERSIONS.txt' -delete
-          find "${MACOS_DIR}/scripts/vision" -type d -empty -delete
+          find "${RESOURCES_DIR}/scripts/vision" -type d -empty -delete
+          cp scripts/setup_macos_python.sh "pkg/${NAME}/setup_macos_python.sh"
+          chmod +x "pkg/${NAME}/setup_macos_python.sh"
           rm -rf AppIcon.iconset && mkdir AppIcon.iconset
           for sz in 16 32 128 256 512; do
             sips -z $sz $sz assets/app-icon.png --out "AppIcon.iconset/icon_${sz}x${sz}.png" >/dev/null
@@ -144,7 +147,8 @@ jobs:
           </plist>
           PLIST
           codesign --force --deep --sign - "${APP}"
-          (cd "pkg/${NAME}" && ditto -c -k --keepParent "manga-remake-ui.app" "../../${NAME}.zip")
+          codesign --verify --deep --strict --verbose=2 "${APP}"
+          (cd "pkg" && ditto -c -k --keepParent "${NAME}" "../${NAME}.zip")
           shasum -a 256 "${NAME}.zip" > "${NAME}.zip.sha256"
       - uses: actions/upload-artifact@v4
         with:

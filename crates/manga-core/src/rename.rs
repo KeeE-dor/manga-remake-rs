@@ -59,17 +59,17 @@ fn relative_parent_dir(raw: &PageRef) -> PathBuf {
 }
 
 fn lowercase_path_key(path: &Path) -> String {
-    path.to_string_lossy().to_ascii_lowercase()
+    crate::matcher::normalize_filename_key(&path.to_string_lossy())
 }
 
 fn lowercase_stem_key(path: &Path) -> String {
     let parent = path
         .parent()
-        .map(|p| p.to_string_lossy().to_ascii_lowercase())
+        .map(|p| crate::matcher::normalize_filename_key(&p.to_string_lossy()))
         .unwrap_or_default();
     let stem = path
         .file_stem()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .map(|s| crate::matcher::normalize_filename_key(&s.to_string_lossy()))
         .unwrap_or_default();
     format!("{parent}\0{stem}")
 }
