@@ -462,6 +462,30 @@ def _find_owner_room(region, reg_bbox, room_parents):
     return best_idx, best_ov
 
 
+def _context_agrees_with_shift(bbox, dx, dy, base_gray, top_gray, ring=36):
+    y0, y1, x0, x1 = bbox
+    h, w = base_gray.shape[:2]
+    by0, by1 = max(max(0, y0 - ring), -dy), min(min(h, y1 + ring), h - dy)
+    bx0, bx1 = max(max(0, x0 - ring), -dx), min(min(w, x1 + ring), w - dx)
+    if by1 <= by0 or bx1 <= bx0:
+        return True
+    ctx = np.ones((by1 - by0, bx1 - bx0), dtype=bool)
+    ey0, ey1 = max(by0, y0 - 4) - by0, min(by1, y1 + 4) - by0
+    ex0, ex1 = max(bx0, x0 - 4) - bx0, min(bx1, x1 + 4) - bx0
+    if ey0 < ey1 and ex0 < ex1:
+        ctx[ey0:ey1, ex0:ex1] = False
+    b_ctx = base_gray[by0:by1, bx0:bx1]
+    grad = cv2.morphologyEx(b_ctx, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 20
+    tex = ctx & grad
+    if int(np.count_nonzero(tex)) < 32:
+        return True
+    t0 = top_gray[by0:by1, bx0:bx1]
+    t1 = top_gray[by0 + dy:by1 + dy, bx0 + dx:bx1 + dx]
+    d0 = np.abs(b_ctx.astype(np.int16) - t0.astype(np.int16))[tex]
+    d1 = np.abs(b_ctx.astype(np.int16) - t1.astype(np.int16))[tex]
+    return float(d1.mean()) <= float(d0.mean()) * 1.10 + 2.0
+
+
 def _is_shifted_unchanged_art(mask_sub, bbox, base_gray, top_gray, strong_zero, pad=12):
     y0, y1, x0, x1 = bbox
     bh, bw = y1 - y0, x1 - x0
@@ -487,7 +511,9 @@ def _is_shifted_unchanged_art(mask_sub, bbox, base_gray, top_gray, strong_zero, 
     if mae0 <= 1.0 or mae1 >= mae0 * 0.72:
         return False
     _, st_best = _strong_ink_mask(b_tpl, t_best)
-    return int(np.count_nonzero(st_best & mask_sub)) <= strong_zero * 0.30
+    if int(np.count_nonzero(st_best & mask_sub)) > strong_zero * 0.30:
+        return False
+    return _context_agrees_with_shift(bbox, dx, dy, base_gray, top_gray)
 
 
 def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, base_gray, top_gray, active_room_indices, r):
@@ -525,7 +551,8 @@ def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, bas
             recovered_out[y:y + rh, x:x + rw] |= sub_comp
     if not recovered_out.any():
         return recovered_out
-    return grow(recovered_out, r + 1) & (~active_bubble_union)
+    grown = grow(recovered_out, r + 1)
+    return (grown & (~active_bubble_union)) | (grown & active_bubble_union & grow(strong, 2))
 
 
 def _scan_oob_side(tw, ba, pad):

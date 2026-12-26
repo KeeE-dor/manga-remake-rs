@@ -526,6 +526,61 @@ class ComposeGeometryTests(unittest.TestCase):
         # Plain bubble interior (including white margins where strong==0) stays 100% intact
         self.assertTrue((pruned[plain_cover]).all())
 
+    def test_retypeset_identical_symbol_on_stationary_bg_not_filtered_as_shifted_art(self):
+        h, w = 220, 220
+        base = np.full((h, w, 3), 250, dtype=np.uint8)
+        # Draw stationary speed-lines background shared identically between base and top
+        for y in range(12, h - 12, 14):
+            kl.cv2.line(base, (0, y), (w - 1, y + 8), (60, 60, 60), 2)
+        top = base.copy()
+        # Clear a clean local lane and draw an identical ellipsis dot shifted by (+8, +6) in top
+        kl.cv2.rectangle(base, (82, 82), (132, 128), (255, 255, 255), -1)
+        kl.cv2.rectangle(top, (82, 82), (132, 128), (255, 255, 255), -1)
+        kl.cv2.circle(base, (98, 98), 5, (15, 15, 15), -1)
+        kl.cv2.circle(top, (106, 104), 5, (15, 15, 15), -1)
+        # Real changed text elsewhere so compose() does not fall back to raw prior when dot is filtered
+        kl.cv2.rectangle(base, (160, 155), (168, 195), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (150, 170), (190, 178), (15, 15, 15), -1)
+
+        prior = np.zeros((h, w), dtype=np.uint8)
+        prior[90:114, 90:116] = 255
+        prior[150:200, 145:195] = 255
+        mask, _text = kl.compose(base, top, [[], [], [], []], [[], [], [], []], prior)
+        # Both the original dot and the re-typeset dot must be covered (not rejected as shifted art)
+        self.assertTrue((mask[95:102, 95:102] == 255).all())
+        self.assertTrue((mask[101:108, 103:110] == 255).all())
+
+        # By contrast, if the ENTIRE textured panel truly shifted by (+8, +6), reject the dot patch
+        M = np.float32([[1.0, 0.0, 8.0], [0.0, 1.0, 6.0]])
+        top_shifted = kl.cv2.warpAffine(base, M, (w, h), borderMode=kl.cv2.BORDER_REPLICATE)
+        # Clear shifted copy of the bottom-right text and replace with distinct CN horizontal bar
+        kl.cv2.rectangle(top_shifted, (148, 150), (195, 205), (255, 255, 255), -1)
+        kl.cv2.rectangle(top_shifted, (150, 170), (190, 178), (15, 15, 15), -1)
+        mask_shifted, _ = kl.compose(base, top_shifted, [[], [], [], []], [[], [], [], []], prior)
+        self.assertEqual(int(np.count_nonzero(mask_shifted[90:114, 90:116] >= 128)), 0)
+
+    def test_border_crossing_prior_bridges_strong_slit_without_eating_clean_border(self):
+        base, top, bmask = self._make_bordered_bubble_pair(200, 200)
+        # Active text inside bubble so plain_cover activates
+        kl.cv2.rectangle(base, (90, 90), (105, 120), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (85, 98), (112, 112), (15, 15, 15), -1)
+        # Simulate border-crossing text where JP & CN overlap on the inner wall (blocking cn_only from inside)
+        # while JP extends past the left border and top erases the border-rim slice inside bmask.
+        kl.cv2.rectangle(base, (36, 92), (66, 110), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (36, 92), (55, 110), (255, 255, 255), -1)
+        kl.cv2.rectangle(top, (56, 92), (66, 110), (15, 15, 15), -1)
+
+        glyph_in = np.zeros((200, 200), dtype=bool)
+        glyph_in[90:120, 90:105] = True
+        prior = np.zeros((200, 200), dtype=np.uint8)
+        prior[90:112, 34:68] = 255
+
+        mask, _ = kl.compose(base, top, [[], [glyph_in], [bmask], []], [[], [], [bmask], []], prior)
+        # Border-rim slice inside bmask (x=50..53, where base had dark JP stroke and top is white) must be bridged
+        self.assertTrue((mask[96:106, 50:53] == 255).all())
+        # Clean right border untouched
+        self.assertEqual(int(mask[100, 150]), 0)
+
 
 if __name__ == '__main__':
     unittest.main()
