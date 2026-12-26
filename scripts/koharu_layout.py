@@ -120,11 +120,35 @@ def _release_cuda():
     elif hasattr(torch, 'mps') and _mps_available():
         torch.mps.empty_cache()
 
-_KEEP_BOTH_ON_CUDA = False
+_KEEP_BOTH_OOM_DISABLED = False
+_DEFAULT_KEEP_BOTH_MIN_FREE_GB = 10.0
+
 def _should_keep_both_on_cuda():
-    # Keep RF-DETR and RoMa mutually exclusive on GPU so DirectML (XFeat/CTD) and
-    # the desktop compositor never spill into shared system RAM on Windows WDDM.
-    return False
+    if _KEEP_BOTH_OOM_DISABLED or os.environ.get('MANGA_LAYOUT_FORCE_CPU') == '1':
+        return False
+    raw = os.environ.get('MANGA_LAYOUT_KEEP_BOTH_ON_CUDA')
+    if raw is not None:
+        val = raw.strip().lower()
+        if val in ('0', 'false', 'no', 'off'):
+            return False
+        if val in ('1', 'true', 'yes', 'on'):
+            return bool(torch.cuda.is_available())
+    if not torch.cuda.is_available():
+        return False
+    min_free_gb = _DEFAULT_KEEP_BOTH_MIN_FREE_GB
+    raw_min_gb = os.environ.get('MANGA_LAYOUT_KEEP_BOTH_MIN_FREE_GB')
+    if raw_min_gb is not None and raw_min_gb.strip():
+        try:
+            parsed = float(raw_min_gb.strip())
+            if parsed >= 0.0 and parsed == parsed and parsed != float('inf'):
+                min_free_gb = parsed
+        except ValueError:
+            pass
+    try:
+        free_bytes, _total_bytes = torch.cuda.mem_get_info()
+        return free_bytes >= min_free_gb * (1024 ** 3)
+    except Exception:
+        return False
 
 class Detector:
     def __init__(self, weights):
@@ -437,15 +461,15 @@ def _solidify_panel_mask(panel, atomic_regions):
 
 @torch.inference_mode()
 def refine(base,top,raw,root,detector=None):
-    global _KEEP_BOTH_ON_CUDA, _ROMA_DEVICE
+    global _KEEP_BOTH_OOM_DISABLED, _ROMA_DEVICE
     h,w=base.shape[:2]
-    if (not ((os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available() and _should_keep_both_on_cuda())) and detector is not None and detector.device in ('cuda', 'mps'):
-        detector.move_to('cpu')
-    model=load_roma(root)
     target_device = _resolve_device()
     use_cuda = target_device == 'cuda'
     use_gpu = target_device in ('cuda', 'mps')
     keep_both = use_cuda and _should_keep_both_on_cuda()
+    if not keep_both and detector is not None and detector.device in ('cuda', 'mps'):
+        detector.move_to('cpu')
+    model=load_roma(root)
     try:
         if use_cuda:
             torch.set_float32_matmul_precision("highest")
@@ -458,30 +482,30 @@ def refine(base,top,raw,root,detector=None):
                 return model.match(base.copy(),top.copy())
         try:
             pred=_run_match()
-        except (torch.cuda.OutOfMemoryError, RuntimeError) as _exc:
-            if isinstance(_exc, RuntimeError):
-                if target_device != 'mps' or ('out of memory' not in str(_exc).lower() and 'mps' not in str(_exc).lower()):
-                    raise
-                if detector is not None and detector.device == 'mps':
-                    detector.move_to('cpu')
-                model.to('cpu')
-                _ROMA_DEVICE = 'cpu'
-                _release_cuda()
-                target_device = 'cpu'
-                keep_both = True
+        except torch.cuda.OutOfMemoryError:
             if not keep_both:
                 raise
-            _KEEP_BOTH_ON_CUDA = False
+            _KEEP_BOTH_OOM_DISABLED = True
             keep_both = False
             if detector is not None and detector.device == 'cuda':
                 detector.move_to('cpu')
             _release_cuda()
             pred=_run_match()
+        except RuntimeError as _exc:
+            if target_device != 'mps' or ('out of memory' not in str(_exc).lower() and 'mps' not in str(_exc).lower()):
+                raise
+            if detector is not None and detector.device == 'mps':
+                detector.move_to('cpu')
+            model.to('cpu')
+            _ROMA_DEVICE = 'cpu'
+            _release_cuda()
+            target_device = 'cpu'
+            pred=_run_match()
         warp=pred['warp_AB'].float().cpu().numpy().squeeze()
         confidence=pred['overlap_AB'].float().cpu().numpy().squeeze()
         del pred
     finally:
-        if use_gpu and not _should_keep_both_on_cuda():
+        if use_gpu and not keep_both:
             model.to('cpu')
             _ROMA_DEVICE = 'cpu'
             _release_cuda()
@@ -540,9 +564,9 @@ def serve(root,reader,writer):
         for a in (top,mask,text): writer.write(a.tobytes())
         writer.flush()
         del base,top,prior,raw,translated,mask,text
-        if detector.device in ('cuda', 'mps'):
+        if detector.device in ('cuda', 'mps') and not _should_keep_both_on_cuda():
             detector.move_to('cpu')
-        else:
+        elif detector.device not in ('cuda', 'mps'):
             _release_cuda()
 
 if __name__=='__main__':
