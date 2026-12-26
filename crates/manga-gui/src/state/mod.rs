@@ -638,6 +638,9 @@ impl AppState {
             if let Some(img) = editor.issue_image {
                 self.runtime.pending_drop_images.push(img);
             }
+            for tile in editor.stroke_tiles.into_iter().flatten() {
+                self.runtime.pending_drop_images.push(tile);
+            }
         }
     }
 

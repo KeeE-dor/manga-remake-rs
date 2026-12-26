@@ -1018,19 +1018,43 @@ impl AppState {
         self.editor_pan = (0.0, 0.0);
     }
 
+    pub fn settle_editor_tiles_if_due(&mut self) -> bool {
+        let show_mask = self.show_mask_overlay;
+        let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) else {
+            return false;
+        };
+        if !editor.is_tile_settle_due() {
+            return false;
+        }
+        let dropped = editor.settle_stroke_tiles(show_mask);
+        self.runtime.pending_drop_images.extend(dropped);
+        true
+    }
+
     pub fn editor_adjust_top_opacity(&mut self, delta: i32) {
         if !self.editor_stage_layer.is_output() {
             return;
         }
         let next = (self.editor_top_opacity as i32 + delta).clamp(0, 100) as u8;
-        self.editor_top_opacity = next;
+        self.editor_set_top_opacity(next);
     }
 
     pub fn editor_set_top_opacity(&mut self, value: u8) {
         if !self.editor_stage_layer.is_output() {
             return;
         }
-        self.editor_top_opacity = value.min(100);
+        let next = value.min(100);
+        if next == self.editor_top_opacity {
+            return;
+        }
+        self.editor_top_opacity = next;
+        let show_mask = self.show_mask_overlay;
+        if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+            if editor.has_stroke_tiles() {
+                let dropped = editor.sync_display_style(show_mask, next);
+                self.runtime.pending_drop_images.extend(dropped);
+            }
+        }
     }
 
     pub fn editor_effective_top_opacity(&self) -> f32 {
@@ -1056,6 +1080,13 @@ impl AppState {
         if !self.editor_stage_layer.is_output() {
             let dropped = self.editor_end_stroke();
             self.runtime.pending_drop_images.extend(dropped);
+            let show_mask = self.show_mask_overlay;
+            if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+                if editor.has_stroke_tiles() {
+                    let tile_dropped = editor.settle_stroke_tiles(show_mask);
+                    self.runtime.pending_drop_images.extend(tile_dropped);
+                }
+            }
         }
         if self.editor_stage_layer == crate::editor::EditorStageLayer::Top {
             if let Some(ed) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
@@ -1066,10 +1097,15 @@ impl AppState {
 
     pub fn editor_toggle_mask_overlay(&mut self) -> Vec<Arc<gpui::RenderImage>> {
         self.show_mask_overlay = !self.show_mask_overlay;
-        if self.show_mask_overlay {
-            if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
-                return editor.sync_dirty_mask_tiles();
-            }
+        let show_mask = self.show_mask_overlay;
+        let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) else {
+            return Vec::new();
+        };
+        if editor.has_stroke_tiles() {
+            return editor.settle_stroke_tiles(show_mask);
+        }
+        if show_mask {
+            return editor.sync_dirty_mask_tiles();
         }
         Vec::new()
     }
@@ -1101,13 +1137,15 @@ impl AppState {
         let radius = self.editor_brush_radius;
         let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
-        let Some(preview) = self.preview.as_mut() else {
+        let top_opacity = self.editor_top_opacity;
+        let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) else {
             return (false, Vec::new());
         };
-        let Some(editor) = preview.editor.as_mut() else {
-            return (false, Vec::new());
-        };
-        editor.begin_stroke(mode, x, y, radius, hardness, sync_mask)
+        let mut dropped = editor.sync_display_style(sync_mask, top_opacity);
+        let (changed, stroke_dropped) =
+            editor.begin_stroke(mode, x, y, radius, hardness, sync_mask);
+        dropped.extend(stroke_dropped);
+        (changed, dropped)
     }
 
     pub fn editor_continue_stroke(&mut self, x: f32, y: f32) -> (bool, Vec<Arc<gpui::RenderImage>>) {
@@ -1117,13 +1155,15 @@ impl AppState {
         let radius = self.editor_brush_radius;
         let hardness = (self.editor_brush_hardness as f32) / 100.0;
         let sync_mask = self.show_mask_overlay;
-        let Some(preview) = self.preview.as_mut() else {
+        let top_opacity = self.editor_top_opacity;
+        let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) else {
             return (false, Vec::new());
         };
-        let Some(editor) = preview.editor.as_mut() else {
-            return (false, Vec::new());
-        };
-        editor.continue_stroke(x, y, radius, hardness, sync_mask)
+        let mut dropped = editor.sync_display_style(sync_mask, top_opacity);
+        let (changed, stroke_dropped) =
+            editor.continue_stroke(x, y, radius, hardness, sync_mask);
+        dropped.extend(stroke_dropped);
+        (changed, dropped)
     }
 
     pub fn editor_end_stroke(&mut self) -> Vec<Arc<gpui::RenderImage>> {
@@ -1143,13 +1183,13 @@ impl AppState {
     pub fn editor_undo(&mut self) -> (bool, Vec<Arc<gpui::RenderImage>>) {
         let sync_mask = self.show_mask_overlay;
         let sync_issue = self.show_issue_overlay;
-        let Some(preview) = self.preview.as_mut() else {
+        let top_opacity = self.editor_top_opacity;
+        let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) else {
             return (false, Vec::new());
         };
-        let Some(editor) = preview.editor.as_mut() else {
-            return (false, Vec::new());
-        };
-        let (ok, dropped) = editor.undo(sync_mask, sync_issue);
+        let mut dropped = editor.sync_display_style(sync_mask, top_opacity);
+        let (ok, undo_dropped) = editor.undo(sync_mask, sync_issue);
+        dropped.extend(undo_dropped);
         if ok {
             if !editor.issue_overlay_dirty {
                 self.editor_issue_pixels

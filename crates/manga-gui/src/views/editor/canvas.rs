@@ -306,6 +306,59 @@ pub(super) fn render_editor_canvas(
                         );
                     }
                 }
+                let live_tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)> = editor
+                    .filter(|ed| img_w > 0 && img_h > 0 && ed.stroke_tile_cols > 0 && ed.has_stroke_tiles())
+                    .map(|ed| {
+                        let cols = ed.stroke_tile_cols as usize;
+                        ed.stroke_tiles
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, slot)| {
+                                let tile_ri = slot.as_ref()?;
+                                let tx = (idx % cols) as u32;
+                                let ty = (idx / cols) as u32;
+                                let (x0, y0, tw, th) = ed.stroke_tile_rect(tx, ty);
+                                (tw > 0 && th > 0).then(|| (x0, y0, tw, th, tile_ri.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !live_tiles.is_empty() {
+                    stage = stage.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, win, _| {
+                                let sf = win.scale_factor();
+                                let full_x0 = (f32::from(bounds.origin.x) * sf).floor();
+                                let full_y0 = (f32::from(bounds.origin.y) * sf).floor();
+                                let full_w = (f32::from(bounds.size.width) * sf).ceil().max(1.0);
+                                let full_h = (f32::from(bounds.size.height) * sf).ceil().max(1.0);
+                                for (x0, y0, tw, th, tile_ri) in &live_tiles {
+                                    let dx0 = (full_x0 + (*x0 as f32 / img_w as f32) * full_w).round();
+                                    let dy0 = (full_y0 + (*y0 as f32 / img_h as f32) * full_h).round();
+                                    let dx1 = (full_x0 + ((*x0 + *tw) as f32 / img_w as f32) * full_w).round();
+                                    let dy1 = (full_y0 + ((*y0 + *th) as f32 / img_h as f32) * full_h).round();
+                                    let tile_bounds = Bounds {
+                                        origin: point(px((dx0 + 0.001) / sf), px((dy0 + 0.001) / sf)),
+                                        size: size(
+                                            px(((dx1 - dx0).max(1.0) - 0.001).max(0.5) / sf),
+                                            px(((dy1 - dy0).max(1.0) - 0.001).max(0.5) / sf),
+                                        ),
+                                    };
+                                    let _ = win.paint_image(
+                                        tile_bounds,
+                                        Corners::default(),
+                                        tile_ri.clone(),
+                                        0,
+                                        false,
+                                    );
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                }
                 if state.show_issue_overlay && top_alpha > 0.001 {
                     if let Some(issue_ri) = editor.and_then(|ed| ed.issue_image.clone()) {
                         stage = stage.child(

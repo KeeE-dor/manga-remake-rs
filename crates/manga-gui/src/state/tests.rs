@@ -1396,6 +1396,54 @@
     }
 
     #[test]
+    fn test_queue_drop_preview_drains_stroke_tiles() {
+        let mut st = make_test_state();
+        let mut preview = PreviewData {
+            title: "tiled".to_string(),
+            raw_image: None,
+            out_image: None,
+            mask_image: None,
+            width: 300,
+            height: 300,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(
+                EditorSession::new(
+                    0,
+                    PageRef {
+                        path: PathBuf::from("r0.png"),
+                        region: CropRegion::Full,
+                        display_name: "r0".to_string(),
+                        source_root_id: "raw".to_string(),
+                        relative_path: PathBuf::from("r0.png"),
+                        content_fingerprint: None,
+                    },
+                    None,
+                    RgbImage::new(300, 300),
+                    RgbImage::new(300, 300),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            ),
+        };
+        let ed = preview.editor.as_mut().unwrap();
+        let _ = ed.begin_stroke(BrushStrokeMode::RevealTop, 10.0, 10.0, 4, 1.0, false);
+        let _ = ed.end_stroke(false, false);
+        assert!(ed.has_stroke_tiles());
+        let tile_ptr = ed.stroke_tiles.iter().flatten().next().unwrap().clone();
+
+        st.queue_drop_preview(preview);
+        assert!(st
+            .runtime
+            .pending_drop_images
+            .iter()
+            .any(|img| Arc::ptr_eq(img, &tile_ptr)));
+    }
+
+    #[test]
     fn wave3_saved_rows_lookup_is_in_memory_and_populated_on_match() {
         let mut st = make_test_state();
         assert!(!st.editor_row_has_saved_project(0));

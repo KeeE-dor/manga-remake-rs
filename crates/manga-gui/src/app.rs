@@ -90,7 +90,11 @@ impl MangaRemakeApp {
 
         cx.spawn(async move |this, cx| loop {
             let is_busy = this.update(cx, |this, cx| {
-                if this.poll_channels() {
+                let mut dirty = this.poll_channels();
+                if this.state.settle_editor_tiles_if_due() {
+                    dirty = true;
+                }
+                if dirty {
                     cx.notify();
                 }
                 this.state.run_state.is_running
