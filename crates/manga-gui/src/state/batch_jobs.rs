@@ -257,6 +257,12 @@ impl AppState {
         no_mask: bool,
         is_retry: bool,
     ) {
+        if self.has_active_editor_remake() {
+            let msg = "编辑页单页重嵌队列进行中，请等待完成后再启动批量重嵌".to_string();
+            self.error_message = Some(msg.clone());
+            self.status_message = format!("错误：{msg}");
+            return;
+        }
         let page_plans: Vec<PagePlan> = indexed_pages.iter().map(|(_, p)| p.clone()).collect();
         if page_plans.iter().any(|p| {
             !p.raw.path.starts_with(&self.config.match_to_dir)
@@ -277,6 +283,7 @@ impl AppState {
                     return;
                 }
             };
+        self.release_idle_editor_workers();
         let cfg_v2 = frozen_plan.config_snapshot.clone();
         let cfg = cfg_v2.to_legacy();
         let persisted_path = frozen_plan.output_root.join(".manga_batch_state.json");

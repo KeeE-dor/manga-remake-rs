@@ -530,6 +530,9 @@ impl AppState {
                                     }
                                     self.preview_open = true;
                                     self.preview_loading = false;
+                                    self.preview_seq = self.preview_seq.wrapping_add(1);
+                                    self.latest_preview_seq
+                                        .store(self.preview_seq, Ordering::Relaxed);
                                     self.prefetch_adjacent_editor_page(row_idx);
                                 } else {
                                     self.queue_drop_preview(preview_data);
@@ -552,6 +555,9 @@ impl AppState {
                         }
                     }
                     self.dispatch_next_editor_remake();
+                    if !self.has_active_editor_remake() && self.active_tab != ActiveTab::Editor {
+                        self.release_idle_editor_workers();
+                    }
                 }
                 WorkerEvent::EditorAnomaliesScanned { scan_seq, counts } => {
                     if scan_seq == self.editor_anomaly_scan_seq {

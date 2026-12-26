@@ -13,6 +13,15 @@ impl AppState {
         })
     }
 
+    pub(crate) fn release_idle_editor_workers(&mut self) {
+        self.runtime.editor_worker_tx = None;
+        self.runtime.editor_worker_cfg_key = None;
+        if !self.has_active_editor_remake() {
+            self.runtime.editor_remake_tx = None;
+            self.runtime.editor_remake_cfg_key = None;
+        }
+    }
+
     pub fn has_active_editor_remake(&self) -> bool {
         self.editor_remake_active_row.is_some() || !self.editor_remake_queue.is_empty()
     }
@@ -1531,6 +1540,7 @@ impl AppState {
                 );
             }
             self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
+            self.release_idle_editor_workers();
         }
         self.active_tab = tab;
         self.drawer_open = false;
@@ -1590,8 +1600,7 @@ impl AppState {
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);
         self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
-        self.runtime.editor_worker_tx = None;
-        self.runtime.editor_worker_cfg_key = None;
+        self.release_idle_editor_workers();
         self.clear_prefetch_cache();
         if self.active_tab == ActiveTab::Editor {
             self.active_tab = ActiveTab::Remake;

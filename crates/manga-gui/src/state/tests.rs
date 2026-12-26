@@ -2378,3 +2378,201 @@
         assert!(files_ok && rows_saved, "both queued pages must persist .png and .mrp");
         assert!(active_swapped, "currently viewed page 1 should hot-swap preview on finish");
     }
+
+    #[test]
+    fn test_idle_editor_remake_worker_released_on_tab_switch_close_and_drain() {
+        let mut st = make_test_state();
+        let (tx_render1, _rx_render1) = flume::unbounded();
+        let (tx_remake1, _rx_remake1) = flume::unbounded();
+        st.runtime.editor_worker_tx = Some(tx_render1);
+        st.runtime.editor_worker_cfg_key = Some("render-cfg".to_string());
+        st.runtime.editor_remake_tx = Some(tx_remake1);
+        st.runtime.editor_remake_cfg_key = Some("remake-cfg".to_string());
+
+        // Active remake preserves editor_remake_tx across switch_tab and close_editor.
+        st.active_tab = ActiveTab::Editor;
+        st.editor_remake_active_row = Some(0);
+        st.switch_tab(ActiveTab::Remake);
+        assert!(st.runtime.editor_worker_tx.is_none());
+        assert!(st.runtime.editor_worker_cfg_key.is_none());
+        assert!(st.runtime.editor_remake_tx.is_some());
+        assert!(st.runtime.editor_remake_cfg_key.is_some());
+
+        let (tx_render2, _rx_render2) = flume::unbounded();
+        st.runtime.editor_worker_tx = Some(tx_render2);
+        st.runtime.editor_worker_cfg_key = Some("render-cfg".to_string());
+        st.close_editor();
+        assert!(st.runtime.editor_worker_tx.is_none());
+        assert!(st.runtime.editor_remake_tx.is_some());
+
+        // When the last remake finishes while active_tab != Editor, editor_remake_tx is released.
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorRemakePageFinished {
+            gen: st.editor_remake_gen,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            issue_pixel_count: 0,
+            data: None,
+            result: Ok(()),
+        });
+        assert!(st.poll_channels());
+        assert!(!st.has_active_editor_remake());
+        assert!(st.runtime.editor_remake_tx.is_none());
+        assert!(st.runtime.editor_remake_cfg_key.is_none());
+
+        // Idle editor_remake_tx is released immediately on switch_tab and close_editor.
+        let (tx_render3, _rx_render3) = flume::unbounded();
+        let (tx_remake2, _rx_remake2) = flume::unbounded();
+        st.runtime.editor_worker_tx = Some(tx_render3);
+        st.runtime.editor_worker_cfg_key = Some("render-cfg".to_string());
+        st.runtime.editor_remake_tx = Some(tx_remake2);
+        st.runtime.editor_remake_cfg_key = Some("remake-cfg".to_string());
+        st.active_tab = ActiveTab::Editor;
+        st.switch_tab(ActiveTab::Remake);
+        assert!(st.runtime.editor_worker_tx.is_none());
+        assert!(st.runtime.editor_remake_tx.is_none());
+        assert!(st.runtime.editor_remake_cfg_key.is_none());
+
+        let (tx_render4, _rx_render4) = flume::unbounded();
+        let (tx_remake3, _rx_remake3) = flume::unbounded();
+        st.runtime.editor_worker_tx = Some(tx_render4);
+        st.runtime.editor_worker_cfg_key = Some("render-cfg".to_string());
+        st.runtime.editor_remake_tx = Some(tx_remake3);
+        st.runtime.editor_remake_cfg_key = Some("remake-cfg".to_string());
+        st.close_editor();
+        assert!(st.runtime.editor_worker_tx.is_none());
+        assert!(st.runtime.editor_remake_tx.is_none());
+        assert!(st.runtime.editor_remake_cfg_key.is_none());
+    }
+
+    #[test]
+    fn test_editor_remake_hot_swap_bumps_preview_seq_against_stale_preview() {
+        let mut st = make_test_state();
+        let mk_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let raw_page = mk_page("raw", "01");
+        st.match_items.push(MatchItem {
+            raw_page: raw_page.clone(),
+            match_page: Some(mk_page("cand", "01")),
+            similarity: Some(0.95),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        st.selected_row = Some(0);
+        st.preview_seq = 5;
+        st.latest_preview_seq.store(5, Ordering::Relaxed);
+
+        let mk_preview = |title: &str| PreviewData {
+            title: title.to_string(),
+            raw_image: None,
+            out_image: None,
+            mask_image: None,
+            width: 4,
+            height: 4,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(
+                EditorSession::new(
+                    0,
+                    raw_page.clone(),
+                    None,
+                    RgbImage::new(4, 4),
+                    RgbImage::new(4, 4),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("matching dimensions should succeed"),
+            ),
+        };
+
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorRemakePageFinished {
+            gen: st.editor_remake_gen,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            issue_pixel_count: 0,
+            data: Some(mk_preview("remade")),
+            result: Ok(()),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.preview.as_ref().map(|p| p.title.as_str()), Some("remade"));
+        assert_eq!(st.preview_seq, 6);
+        assert_eq!(st.latest_preview_seq.load(Ordering::Relaxed), 6);
+
+        // A late PreviewFinished carrying the pre-remake seq must be ignored.
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
+            seq: 5,
+            data: mk_preview("stale_mrp"),
+        });
+        let _ = st.poll_channels();
+        assert_eq!(st.preview.as_ref().map(|p| p.title.as_str()), Some("remade"));
+    }
+
+    #[test]
+    fn test_retry_failed_pages_blocked_while_editor_remake_active() {
+        let mut st = make_test_state();
+        let raw_dir = std::env::temp_dir();
+        st.config.match_to_dir = raw_dir.clone();
+        let mk_page = |root: &str, name: &str| PageRef {
+            path: raw_dir.join(format!("{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let raw_page = mk_page("raw", "01");
+        let cand_page = mk_page("cand", "01");
+        st.match_items.push(MatchItem {
+            raw_page: raw_page.clone(),
+            match_page: Some(cand_page.clone()),
+            similarity: Some(0.95),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        let page_plan = PagePlan {
+            raw: PageRecord::from_page_ref(&raw_page, "raw", raw_page.relative_path.clone(), None),
+            matched: Some(PageRecord::from_page_ref(
+                &cand_page,
+                "cand",
+                cand_page.relative_path.clone(),
+                None,
+            )),
+            decision: None,
+            no_mask: false,
+        };
+        let plan = st.freeze_job_plan("batch", vec![page_plan]).unwrap();
+        let pid = page_id_from_ref(&raw_page);
+        st.last_job_plan = Some(plan);
+        st.page_outcomes.insert(
+            0,
+            PageOutcome {
+                page_id: pid,
+                status: PageOutcomeStatus::Failed,
+                output_paths: Vec::new(),
+                error_code: None,
+                message: Some("boom".to_string()),
+                retryable: true,
+                elapsed_ms: 10,
+            },
+        );
+        st.editor_remake_active_row = Some(0);
+
+        st.retry_failed_pages(false);
+
+        assert!(!st.run_state.is_running);
+        assert_eq!(
+            st.error_message.as_deref(),
+            Some("编辑页单页重嵌队列进行中，请等待完成后再启动批量重嵌")
+        );
+        assert_eq!(
+            st.status_message,
+            "错误：编辑页单页重嵌队列进行中，请等待完成后再启动批量重嵌"
+        );
+    }
