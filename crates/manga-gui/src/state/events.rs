@@ -393,12 +393,21 @@ impl AppState {
                         continue;
                     }
                     changed = true;
+                    let is_remake = self.editor_remake_seq == Some(seq);
+                    if is_remake {
+                        self.editor_remake_seq = None;
+                    }
                     self.preview_loading = false;
+                    let title = data.title.clone();
+                    let elapsed_ms = data.elapsed_ms;
                     if !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
-                        self.run_state.elapsed_ms = data.elapsed_ms;
-                        self.status_message =
-                            format!("预览就绪：{}（{} ms）", data.title, data.elapsed_ms);
+                        self.run_state.elapsed_ms = elapsed_ms;
+                        self.status_message = if is_remake {
+                            format!("重嵌完成：{title}（{elapsed_ms} ms）")
+                        } else {
+                            format!("预览就绪：{title}（{elapsed_ms} ms）")
+                        };
                     }
                     let loaded_row = data.editor.as_ref().map(|ed| ed.row_idx);
                     if let Some(ed) = data.editor.as_mut() {
@@ -415,6 +424,12 @@ impl AppState {
                         self.queue_drop_preview(old);
                     }
                     self.preview_open = true;
+                    if is_remake {
+                        if let Err(err) = self.save_current_editor_page_async() {
+                            self.error_message = Some(err.clone());
+                            self.status_message = format!("重嵌保存失败：{err}");
+                        }
+                    }
                     if let Some(row_idx) = loaded_row {
                         self.prefetch_adjacent_editor_page(row_idx);
                     }
@@ -558,6 +573,7 @@ impl AppState {
                         || (fatal && job_id.is_none() && preview_seq.is_none());
                     changed = true;
                     self.preview_loading = false;
+                    self.editor_remake_seq = None;
                     if !self.batch_lifecycle.is_active() || is_batch_error {
                         self.run_state.is_running = false;
                     }
@@ -575,6 +591,7 @@ impl AppState {
                 WorkerEvent::Error(msg) => {
                     changed = true;
                     self.preview_loading = false;
+                    self.editor_remake_seq = None;
                     if !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
                     }

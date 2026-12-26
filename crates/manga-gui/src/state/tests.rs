@@ -635,6 +635,7 @@
             active_job_id: 0,
             preview_seq: 0,
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            editor_remake_seq: None,
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
             pause_notify: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
@@ -2146,4 +2147,84 @@
         assert_eq!(st.selected_row, Some(0));
         assert_eq!(st.editor_step_page(-1), Some(1));
         assert_eq!(st.selected_row, Some(2));
+    }
+
+    #[test]
+    fn test_remake_current_editor_page_disabled_during_batch_and_checks_idle_guard() {
+        let make_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: format!("{name}.png"),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let mut st = make_test_state();
+        st.match_items = vec![
+            MatchItem {
+                raw_page: make_page("raw", "01"),
+                match_page: Some(make_page("cand", "01")),
+                similarity: Some(0.95),
+                source: MatchSource::Auto,
+                decision: None,
+            },
+            MatchItem {
+                raw_page: make_page("raw", "02"),
+                match_page: None,
+                similarity: None,
+                source: MatchSource::Auto,
+                decision: None,
+            },
+        ];
+
+        // No active row -> disabled
+        assert!(!st.can_remake_current_editor_page());
+        // Unmatched row -> disabled
+        st.selected_row = Some(1);
+        assert!(!st.can_remake_current_editor_page());
+        // Matched row & idle -> enabled
+        st.selected_row = Some(0);
+        assert!(st.can_remake_current_editor_page());
+
+        // Disabled during every active batch lifecycle state
+        for active_state in [
+            BatchLifecycleState::Queued,
+            BatchLifecycleState::Running,
+            BatchLifecycleState::Pausing,
+            BatchLifecycleState::Paused,
+            BatchLifecycleState::Cancelling,
+        ] {
+            st.batch_lifecycle = active_state;
+            assert!(
+                !st.can_remake_current_editor_page(),
+                "must be disabled during {active_state:?}"
+            );
+            let seq_before = st.preview_seq;
+            st.remake_current_editor_page();
+            assert_eq!(st.preview_seq, seq_before);
+            assert!(st.editor_remake_seq.is_none());
+        }
+
+        // Re-enabled once batch reaches terminal/idle states
+        for idle_state in [
+            BatchLifecycleState::Idle,
+            BatchLifecycleState::Completed,
+            BatchLifecycleState::PartialFailed,
+            BatchLifecycleState::Failed,
+            BatchLifecycleState::Cancelled,
+        ] {
+            st.batch_lifecycle = idle_state;
+            assert!(
+                st.can_remake_current_editor_page(),
+                "must be enabled in {idle_state:?}"
+            );
+        }
+
+        // Disabled while another render/preview is running
+        st.batch_lifecycle = BatchLifecycleState::Idle;
+        st.preview_loading = true;
+        assert!(!st.can_remake_current_editor_page());
+        st.preview_loading = false;
+        st.run_state.is_running = true;
+        assert!(!st.can_remake_current_editor_page());
     }

@@ -314,6 +314,7 @@ pub(super) fn render_editor_toolbar(
         hardness_slider_start,
     );
 
+    let ent_remake = entity.clone();
     let ent_view_toggle = entity.clone();
     let ent_brush_mode = entity.clone();
     let ent_brush_dec = entity.clone();
@@ -328,6 +329,12 @@ pub(super) fn render_editor_toolbar(
     let ent_reset_view = entity.clone();
     let ent_save = entity;
 
+    let can_remake = state.can_remake_current_editor_page();
+    let remake_label = if state.is_remaking_current_editor_page() {
+        "重嵌中..."
+    } else {
+        "重嵌当前页"
+    };
     let is_paint_white = state.editor_brush_mode == BrushStrokeMode::RevealTop;
 
     div()
@@ -400,6 +407,15 @@ pub(super) fn render_editor_toolbar(
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
+                        .child(
+                            toolbar_step_btn(pal, remake_label, can_remake, move |_win, cx| {
+                                ent_remake.update(cx, |this, cx| {
+                                    this.state.remake_current_editor_page();
+                                    cx.notify();
+                                });
+                            })
+                            .when(!can_remake, |el| el.opacity(0.45)),
+                        )
                         .child(ctrl_btn(
                             pal,
                             if dual_mode { "双图" } else { "单图" },

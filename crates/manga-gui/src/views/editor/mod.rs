@@ -82,12 +82,49 @@ pub fn render_editor_view(
                         .child(if state.editor_queue_loading {
                             "加载完成后将自动呈现，期间可自由切换页面"
                         } else if queue_total > 0 {
-                            "该页尚未重嵌，请在「重嵌」页执行批量重制"
+                            "该页尚未重嵌，可点击下方按钮重嵌当前页或在「重嵌」页批量重制"
                         } else {
                             "在左下角选择底图与汉化文件夹即可开始编辑"
                         }),
                 )
-            });
+            })
+            .when(
+                !state.editor_queue_loading && queue_total > 0 && state.editor_active_row().is_some(),
+                |el| {
+                    let can_remake = state.can_remake_current_editor_page();
+                    let label = if state.is_remaking_current_editor_page() {
+                        "重嵌中..."
+                    } else {
+                        "重嵌当前页"
+                    };
+                    let ent_remake = entity.clone();
+                    let mut btn = div()
+                        .mt(px(4.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(pal.bg_card))
+                        .border_1()
+                        .border_color(rgb(pal.border))
+                        .text_xs()
+                        .text_color(rgb(pal.text_main))
+                        .child(label);
+                    if can_remake {
+                        btn = btn.cursor_pointer().on_mouse_down(
+                            gpui::MouseButton::Left,
+                            move |_ev, _win, cx| {
+                                ent_remake.update(cx, |this, cx| {
+                                    this.state.remake_current_editor_page();
+                                    cx.notify();
+                                });
+                            },
+                        );
+                    } else {
+                        btn = btn.opacity(0.45);
+                    }
+                    el.child(btn)
+                },
+            );
 
         return div()
             .flex_1()

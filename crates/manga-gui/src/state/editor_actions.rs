@@ -2,7 +2,58 @@ use super::*;
 
 impl AppState {
     pub fn run_preview_job(&mut self, row_idx: usize, no_mask: bool) {
-        self.run_preview_job_inner(row_idx, no_mask, false);
+        self.run_preview_job_inner(row_idx, no_mask, false, true);
+    }
+
+    pub fn editor_active_row(&self) -> Option<usize> {
+        self.selected_row.or_else(|| {
+            self.preview
+                .as_ref()
+                .and_then(|p| p.editor.as_ref().map(|e| e.row_idx))
+        })
+    }
+
+    pub fn can_remake_current_editor_page(&self) -> bool {
+        if self.batch_lifecycle.is_active() || self.run_state.is_running || self.preview_loading {
+            return false;
+        }
+        self.editor_active_row()
+            .and_then(|r| self.match_items.get(r))
+            .is_some_and(|item| item.match_page.is_some())
+    }
+
+    pub fn is_remaking_current_editor_page(&self) -> bool {
+        self.preview_loading && self.editor_remake_seq == Some(self.preview_seq)
+    }
+
+    pub fn remake_current_editor_page(&mut self) {
+        if !self.can_remake_current_editor_page() {
+            return;
+        }
+        let Some(row_idx) = self.editor_active_row() else {
+            return;
+        };
+        let mut idx = 0;
+        while idx < self.editor_prefetch_cache.len() {
+            if self.editor_prefetch_cache[idx].0 == row_idx {
+                if let Some((_, old)) = self.editor_prefetch_cache.remove(idx) {
+                    self.queue_drop_preview(old);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        let title = self
+            .match_items
+            .get(row_idx)
+            .map(|i| i.raw_page.display_name.clone())
+            .unwrap_or_default();
+        let no_mask = self.blank_patch();
+        self.run_preview_job_inner(row_idx, no_mask, false, false);
+        if self.preview_loading {
+            self.editor_remake_seq = Some(self.preview_seq);
+            self.status_message = format!("正在重嵌：{title}");
+        }
     }
 
     pub fn open_editor_row_if_remade(&mut self, row_idx: usize) {
@@ -22,10 +73,16 @@ impl AppState {
             self.preview_loading = false;
             return;
         }
-        self.run_preview_job_inner(row_idx, self.blank_patch(), true);
+        self.run_preview_job_inner(row_idx, self.blank_patch(), true, true);
     }
 
-    fn run_preview_job_inner(&mut self, row_idx: usize, no_mask: bool, allow_during_batch: bool) {
+    fn run_preview_job_inner(
+        &mut self,
+        row_idx: usize,
+        no_mask: bool,
+        allow_during_batch: bool,
+        prefer_project: bool,
+    ) {
         let batch_active = self.batch_lifecycle.is_active();
         if !allow_during_batch && self.run_state.is_running && !self.preview_loading {
             return;
@@ -41,7 +98,7 @@ impl AppState {
 
         let mrp_exists =
             resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page).is_file();
-        if !mrp_exists {
+        if !prefer_project || !mrp_exists {
             let blockers = unavailable_render_capability_warnings_for_mode(
                 &self.config,
                 &self.runtime.capabilities,
@@ -338,7 +395,7 @@ impl AppState {
                 cfg_v2,
                 no_mask,
                 raw_root: self.config.match_to_dir.clone(),
-                prefer_project: true,
+                prefer_project,
                 is_prefetch: false,
             });
         }
