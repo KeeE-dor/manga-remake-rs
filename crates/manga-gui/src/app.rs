@@ -2,7 +2,9 @@ use crate::state::{ActiveTab, AppState, SettingsSection, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::ui::anim::UiAnimations;
 use crate::views::candidate_drawer::render_candidate_drawer;
-use crate::views::editor::render_editor_view;
+use crate::views::editor::{
+    end_editor_slider_drag, handle_editor_slider_drag_move, render_editor_view,
+};
 use crate::views::match_list::render_match_list;
 use crate::views::settings_view::render_settings_view;
 use crate::ui::scrollbar::{end_scrollbar_drag, handle_scrollbar_drag_move};
@@ -527,9 +529,16 @@ impl Render for MangaRemakeApp {
                 let match_drag = match_drag_move.clone();
                 let editor_drag = editor_drag_move.clone();
                 win.on_mouse_event(move |ev: &MouseMoveEvent, phase, _win, cx| {
-                    if phase != DispatchPhase::Capture
-                        || (!match_drag.get() && !editor_drag.get())
-                    {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let slider_drag = {
+                        let s = &ent_move.read(cx).state;
+                        s.brush_slider_dragging
+                            || s.hardness_slider_dragging
+                            || s.opacity_slider_dragging
+                    };
+                    if !match_drag.get() && !editor_drag.get() && !slider_drag {
                         return;
                     }
                     ent_move.update(cx, |this, cx| {
@@ -547,7 +556,15 @@ impl Render for MangaRemakeApp {
                             &this.editor_scrollbar_dragging,
                             &this.editor_queue_scroll,
                         );
-                        if moved_match || moved_editor {
+                        let moved_slider = handle_editor_slider_drag_move(
+                            &mut this.state,
+                            ev.position.x,
+                            ev.pressed_button,
+                            this.brush_slider_bounds.get(),
+                            this.hardness_slider_bounds.get(),
+                            this.opacity_slider_bounds.get(),
+                        );
+                        if moved_match || moved_editor || moved_slider {
                             cx.notify();
                         }
                     });
@@ -557,15 +574,22 @@ impl Render for MangaRemakeApp {
                 let match_drag = match_drag_up.clone();
                 let editor_drag = editor_drag_up.clone();
                 win.on_mouse_event(move |ev: &MouseUpEvent, phase, _win, cx| {
-                    if phase != DispatchPhase::Capture
-                        || ev.button != MouseButton::Left
-                        || (!match_drag.get() && !editor_drag.get())
-                    {
+                    if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let slider_drag = {
+                        let s = &ent_up.read(cx).state;
+                        s.brush_slider_dragging
+                            || s.hardness_slider_dragging
+                            || s.opacity_slider_dragging
+                    };
+                    if !match_drag.get() && !editor_drag.get() && !slider_drag {
                         return;
                     }
                     ent_up.update(cx, |this, cx| {
                         let ended = end_scrollbar_drag(&this.match_scrollbar_dragging)
-                            | end_scrollbar_drag(&this.editor_scrollbar_dragging);
+                            | end_scrollbar_drag(&this.editor_scrollbar_dragging)
+                            | end_editor_slider_drag(&mut this.state);
                         if ended {
                             cx.notify();
                         }
@@ -600,7 +624,15 @@ impl Render for MangaRemakeApp {
                         &this.editor_scrollbar_dragging,
                         &this.editor_queue_scroll,
                     );
-                    if moved_match || moved_editor {
+                    let moved_slider = handle_editor_slider_drag_move(
+                        &mut this.state,
+                        ev.position.x,
+                        ev.pressed_button,
+                        this.brush_slider_bounds.get(),
+                        this.hardness_slider_bounds.get(),
+                        this.opacity_slider_bounds.get(),
+                    );
+                    if moved_match || moved_editor || moved_slider {
                         cx.notify();
                     }
                 });
@@ -608,7 +640,8 @@ impl Render for MangaRemakeApp {
             .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
                 ent_sb_up.update(cx, |this, cx| {
                     let ended = end_scrollbar_drag(&this.match_scrollbar_dragging)
-                        | end_scrollbar_drag(&this.editor_scrollbar_dragging);
+                        | end_scrollbar_drag(&this.editor_scrollbar_dragging)
+                        | end_editor_slider_drag(&mut this.state);
                     if ended {
                         cx.notify();
                     }
@@ -617,7 +650,8 @@ impl Render for MangaRemakeApp {
             .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
                 ent_sb_up_out.update(cx, |this, cx| {
                     let ended = end_scrollbar_drag(&this.match_scrollbar_dragging)
-                        | end_scrollbar_drag(&this.editor_scrollbar_dragging);
+                        | end_scrollbar_drag(&this.editor_scrollbar_dragging)
+                        | end_editor_slider_drag(&mut this.state);
                     if ended {
                         cx.notify();
                     }

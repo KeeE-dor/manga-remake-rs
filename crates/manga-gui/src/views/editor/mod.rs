@@ -2,6 +2,8 @@ mod canvas;
 mod queue;
 mod toolbar;
 
+pub(crate) use toolbar::{end_editor_slider_drag, handle_editor_slider_drag_move};
+
 use crate::app::{handle_editor_key_down, MangaRemakeApp};
 use crate::editor::EditorViewMode;
 use crate::state::AppState;

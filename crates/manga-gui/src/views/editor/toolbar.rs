@@ -5,7 +5,7 @@ use crate::ui::controls::{accent_btn, ctrl_btn, toggle_btn};
 use crate::ui::theme::ThemePalette;
 use gpui::{
     canvas, div, prelude::*, px, rgb, AnyElement, Bounds, Entity, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels,
+    Pixels,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -54,8 +54,6 @@ fn build_continuous_slider(
     bounds: Rc<Cell<Bounds<Pixels>>>,
     entity: Entity<MangaRemakeApp>,
     on_start: fn(&mut AppState, Pixels, Bounds<Pixels>) -> bool,
-    on_move: fn(&mut AppState, Pixels, Bounds<Pixels>) -> bool,
-    on_end: fn(&mut AppState),
 ) -> gpui::Div {
     let ratio = ratio.clamp(0.0, 1.0);
     let thumb_left = (ratio * (width - 12.0)).clamp(0.0, width - 12.0);
@@ -100,39 +98,13 @@ fn build_continuous_slider(
     if !enabled {
         return el;
     }
-    let b_down = bounds.clone();
-    let b_move = bounds;
-    let ent_down = entity.clone();
-    let ent_move = entity.clone();
-    let ent_up = entity.clone();
-    let ent_up_out = entity;
     el.cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
-            let b = b_down.get();
-            ent_down.update(cx, |this, cx| {
+            let b = bounds.get();
+            entity.update(cx, |this, cx| {
                 if on_start(&mut this.state, ev.position.x, b) {
                     cx.notify();
                 }
-            });
-        })
-        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
-            let b = b_move.get();
-            ent_move.update(cx, |this, cx| {
-                if on_move(&mut this.state, ev.position.x, b) {
-                    cx.notify();
-                }
-            });
-        })
-        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
-            ent_up.update(cx, |this, cx| {
-                on_end(&mut this.state);
-                cx.notify();
-            });
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
-            ent_up_out.update(cx, |this, cx| {
-                on_end(&mut this.state);
-                cx.notify();
             });
         })
 }
@@ -142,6 +114,8 @@ fn brush_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
         return false;
     };
     st.brush_slider_dragging = true;
+    st.hardness_slider_dragging = false;
+    st.opacity_slider_dragging = false;
     st.editor_brush_radius = r;
     true
 }
@@ -157,15 +131,13 @@ fn brush_slider_move(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
     true
 }
 
-fn brush_slider_end(st: &mut AppState) {
-    st.brush_slider_dragging = false;
-}
-
 fn hardness_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
     let Some(p) = map_slider_x_to_percent(x, b) else {
         return false;
     };
+    st.brush_slider_dragging = false;
     st.hardness_slider_dragging = true;
+    st.opacity_slider_dragging = false;
     st.editor_brush_hardness = p;
     true
 }
@@ -181,10 +153,6 @@ fn hardness_slider_move(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool
     true
 }
 
-fn hardness_slider_end(st: &mut AppState) {
-    st.hardness_slider_dragging = false;
-}
-
 fn opacity_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
     if !st.editor_stage_layer.is_output() {
         return false;
@@ -192,6 +160,8 @@ fn opacity_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool
     let Some(p) = map_slider_x_to_percent(x, b) else {
         return false;
     };
+    st.brush_slider_dragging = false;
+    st.hardness_slider_dragging = false;
     st.opacity_slider_dragging = true;
     st.editor_set_top_opacity(p as u8);
     true
@@ -208,8 +178,40 @@ fn opacity_slider_move(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool 
     true
 }
 
-fn opacity_slider_end(st: &mut AppState) {
-    st.opacity_slider_dragging = false;
+pub(crate) fn handle_editor_slider_drag_move(
+    state: &mut AppState,
+    pos_x: Pixels,
+    pressed_button: Option<MouseButton>,
+    brush_bounds: Bounds<Pixels>,
+    hardness_bounds: Bounds<Pixels>,
+    opacity_bounds: Bounds<Pixels>,
+) -> bool {
+    if !state.brush_slider_dragging
+        && !state.hardness_slider_dragging
+        && !state.opacity_slider_dragging
+    {
+        return false;
+    }
+    if pressed_button != Some(MouseButton::Left) {
+        return end_editor_slider_drag(state);
+    }
+    if state.brush_slider_dragging {
+        return brush_slider_move(state, pos_x, brush_bounds);
+    }
+    if state.hardness_slider_dragging {
+        return hardness_slider_move(state, pos_x, hardness_bounds);
+    }
+    opacity_slider_move(state, pos_x, opacity_bounds)
+}
+
+pub(crate) fn end_editor_slider_drag(state: &mut AppState) -> bool {
+    let was_dragging = state.brush_slider_dragging
+        || state.hardness_slider_dragging
+        || state.opacity_slider_dragging;
+    state.brush_slider_dragging = false;
+    state.hardness_slider_dragging = false;
+    state.opacity_slider_dragging = false;
+    was_dragging
 }
 
 fn render_opacity_control(
@@ -228,8 +230,6 @@ fn render_opacity_control(
         opacity_slider_bounds,
         entity.clone(),
         opacity_slider_start,
-        opacity_slider_move,
-        opacity_slider_end,
     );
     let ent_dec = entity.clone();
     let ent_inc = entity;
@@ -300,8 +300,6 @@ pub(super) fn render_editor_toolbar(
         brush_slider_bounds,
         entity.clone(),
         brush_slider_start,
-        brush_slider_move,
-        brush_slider_end,
     );
 
     // Continuous brush hardness slider (0..=100%)
@@ -314,8 +312,6 @@ pub(super) fn render_editor_toolbar(
         hardness_slider_bounds,
         entity.clone(),
         hardness_slider_start,
-        hardness_slider_move,
-        hardness_slider_end,
     );
 
     let ent_view_toggle = entity.clone();
@@ -597,4 +593,74 @@ pub(super) fn render_editor_toolbar(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn test_window_level_slider_drag_tracks_x_anywhere_and_stops_on_release() {
+        let mut st = AppState::load_or_default();
+        let brush_b = Bounds::new(point(px(100.0), px(40.0)), size(px(128.0), px(20.0)));
+        let hard_b = Bounds::new(point(px(300.0), px(40.0)), size(px(116.0), px(20.0)));
+        let opac_b = Bounds::new(point(px(500.0), px(40.0)), size(px(116.0), px(20.0)));
+
+        // Dragging opacity slider continues tracking horizontal X even when cursor leaves track Y/X.
+        assert!(opacity_slider_start(&mut st, px(558.0), opac_b));
+        assert_eq!(st.editor_top_opacity, 50);
+        assert!(handle_editor_slider_drag_move(
+            &mut st,
+            px(0.0),
+            Some(MouseButton::Left),
+            brush_b,
+            hard_b,
+            opac_b,
+        ));
+        assert_eq!(st.editor_top_opacity, 0);
+        assert!(handle_editor_slider_drag_move(
+            &mut st,
+            px(999.0),
+            Some(MouseButton::Left),
+            brush_b,
+            hard_b,
+            opac_b,
+        ));
+        assert_eq!(st.editor_top_opacity, 100);
+
+        // Releasing left button anywhere stops dragging cleanly without sticking.
+        assert!(handle_editor_slider_drag_move(
+            &mut st,
+            px(520.0),
+            None,
+            brush_b,
+            hard_b,
+            opac_b,
+        ));
+        assert!(!st.opacity_slider_dragging);
+        assert_eq!(st.editor_top_opacity, 100);
+        assert!(!handle_editor_slider_drag_move(
+            &mut st,
+            px(520.0),
+            Some(MouseButton::Left),
+            brush_b,
+            hard_b,
+            opac_b,
+        ));
+
+        // Same for brush size slider.
+        assert!(brush_slider_start(&mut st, px(164.0), brush_b));
+        assert!(handle_editor_slider_drag_move(
+            &mut st,
+            px(228.0),
+            Some(MouseButton::Left),
+            brush_b,
+            hard_b,
+            opac_b,
+        ));
+        assert_eq!(st.editor_brush_radius, MAX_BRUSH_RADIUS);
+        assert!(end_editor_slider_drag(&mut st));
+        assert!(!st.brush_slider_dragging);
+    }
 }
