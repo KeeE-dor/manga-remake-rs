@@ -1,14 +1,15 @@
 use crate::app::MangaRemakeApp;
-use crate::editor::{BrushStrokeMode, EditorStageLayer};
+use crate::editor::{BrushStrokeMode, EditorStageLayer, MAX_EDITOR_ZOOM, MIN_EDITOR_ZOOM};
 use crate::state::{AppState, PreviewData};
 use crate::ui::theme::ThemePalette;
 use gpui::{
     canvas, div, img, point, prelude::*, px, rgb, size, AnyElement, BorderStyle, Bounds, Corners,
     CursorStyle, Edges, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels,
-    ScrollDelta, ScrollWheelEvent,
+    RenderImage, ScrollDelta, ScrollWheelEvent,
 };
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn editor_base_fit_size(width: u32, height: u32, dual_mode: bool) -> (f32, f32) {
     let max_base_w = if dual_mode { 460.0 } else { 920.0 };
@@ -42,9 +43,48 @@ fn map_window_to_image(
     Some((rx * (img_w as f32), ry * (img_h as f32)))
 }
 
+fn viewport_bounds_tracker(bounds_cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(
+        move |b, _win, _cx| bounds_cell.set(b),
+        |_b, _s, _win, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn append_faded_overlay<E: ParentElement>(
+    mut stage: E,
+    base_ri: Option<Arc<RenderImage>>,
+    top_ri: Option<Arc<RenderImage>>,
+    top_alpha: f32,
+) -> E {
+    if top_alpha < 0.999 {
+        if let Some(ri) = base_ri {
+            stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+        }
+        if top_alpha > 0.001 {
+            if let Some(ri) = top_ri {
+                stage = stage.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(top_alpha)
+                        .child(img(ri).w_full().h_full()),
+                );
+            }
+        }
+        return stage;
+    }
+    if let Some(ri) = top_ri {
+        stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
+    }
+    stage
+}
+
 fn attach_pan_zoom_handlers(
     mut el: gpui::Div,
     entity: Entity<MangaRemakeApp>,
+    viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     allow_left_pan: bool,
     track_hover: bool,
 ) -> gpui::Div {
@@ -68,12 +108,24 @@ fn attach_pan_zoom_handlers(
             };
             if dy.abs() > 1e-4 {
                 let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                let vb = viewport_bounds.get();
+                let vw = f32::from(vb.size.width);
+                let vh = f32::from(vb.size.height);
+                let rel = if vw > 1.0 && vh > 1.0 {
+                    let ox = f32::from(vb.origin.x);
+                    let oy = f32::from(vb.origin.y);
+                    let mx = f32::from(ev.position.x);
+                    let my = f32::from(ev.position.y);
+                    Some((mx - (ox + vw * 0.5), my - (oy + vh * 0.5)))
+                } else {
+                    None
+                };
                 ent_wheel.update(cx, |this, cx| {
                     if track_hover {
                         this.state.editor_hover_window_pos =
                             Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     }
-                    this.state.editor_zoom_by(factor);
+                    this.state.editor_zoom_by_at(factor, rel);
                     cx.notify();
                 });
             }
@@ -142,17 +194,20 @@ fn attach_pan_zoom_handlers(
     el
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_editor_canvas(
     state: &AppState,
     preview: &PreviewData,
     pal: &ThemePalette,
     dual_mode: bool,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    left_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    right_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let editor = preview.editor.as_ref();
     let (base_w, base_h) = editor_base_fit_size(preview.width, preview.height, dual_mode);
-    let zoom = state.editor_zoom.clamp(0.25, 6.0);
+    let zoom = state.editor_zoom.clamp(MIN_EDITOR_ZOOM, MAX_EDITOR_ZOOM);
     let stage_w = (base_w * zoom).max(1.0);
     let stage_h = (base_h * zoom).max(1.0);
     let scale = if preview.width > 0 {
@@ -161,6 +216,8 @@ pub(super) fn render_editor_canvas(
         1.0
     };
     let (pan_x, pan_y) = state.editor_pan;
+    let opacity_active = state.editor_stage_layer.is_output();
+    let top_alpha = state.editor_effective_top_opacity();
 
     let raw_ri = preview.raw_image.clone();
     let left_show_top = state.editor_left_show_top;
@@ -225,18 +282,20 @@ pub(super) fn render_editor_canvas(
                 }
             }
             EditorStageLayer::Output => {
-                if let Some(ed) = editor {
-                    if let Some(full_ri) = ed.out_image.clone().or_else(|| preview.out_image.clone()) {
-                        stage = stage.child(div().absolute().inset_0().child(img(full_ri).w_full().h_full()));
+                let out_ri = editor
+                    .and_then(|ed| ed.out_image.clone())
+                    .or_else(|| preview.out_image.clone());
+                stage = append_faded_overlay(stage, raw_ri.clone(), out_ri, top_alpha);
+                if state.show_mask_overlay && top_alpha > 0.001 {
+                    if let Some(full_mask) = editor.and_then(|ed| ed.mask_image.clone()) {
+                        stage = stage.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .opacity(top_alpha)
+                                .child(img(full_mask).w_full().h_full()),
+                        );
                     }
-                    if state.show_mask_overlay {
-                        if let Some(full_mask) = ed.mask_image.clone() {
-                            stage = stage
-                                .child(div().absolute().inset_0().child(img(full_mask).w_full().h_full()));
-                        }
-                    }
-                } else if let Some(ri) = preview.out_image.clone() {
-                    stage = stage.child(div().absolute().inset_0().child(img(ri).w_full().h_full()));
                 }
             }
         }
@@ -420,8 +479,27 @@ pub(super) fn render_editor_canvas(
     let ent_toggle_left = entity.clone();
 
     if dual_mode {
+        let left_stage_base = div()
+            .relative()
+            .left(px(pan_x))
+            .top(px(pan_y))
+            .w(px(stage_w))
+            .h(px(stage_h))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(pal.border));
+        let left_stage = if left_show_top && opacity_active && top_alpha < 0.999 {
+            append_faded_overlay(left_stage_base, raw_ri.clone(), left_ri.clone(), top_alpha)
+        } else if let Some(ri) = left_ri.clone() {
+            left_stage_base.child(img(ri).w_full().h_full())
+        } else {
+            left_stage_base
+        };
+
         let left_viewport = attach_pan_zoom_handlers(
             div()
+                .relative()
                 .flex_1()
                 .w_full()
                 .rounded(px(8.0))
@@ -432,31 +510,18 @@ pub(super) fn render_editor_canvas(
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_grab(),
+                .cursor_grab()
+                .child(viewport_bounds_tracker(left_viewport_bounds.clone())),
             entity.clone(),
+            left_viewport_bounds,
             true,
             false,
         )
-        .child(
-            div()
-                .relative()
-                .left(px(pan_x))
-                .top(px(pan_y))
-                .w(px(stage_w))
-                .h(px(stage_h))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .border_1()
-                .border_color(rgb(pal.border))
-                .child(if let Some(ri) = left_ri.clone() {
-                    img(ri).w_full().h_full().into_any_element()
-                } else {
-                    div().into_any_element()
-                }),
-        );
+        .child(left_stage);
 
         let right_viewport = attach_pan_zoom_handlers(
             div()
+                .relative()
                 .flex_1()
                 .w_full()
                 .rounded(px(8.0))
@@ -466,12 +531,22 @@ pub(super) fn render_editor_canvas(
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .justify_center(),
+                .justify_center()
+                .child(viewport_bounds_tracker(right_viewport_bounds.clone())),
             entity.clone(),
+            right_viewport_bounds,
             false,
             true,
         )
         .child(build_editable_stage());
+
+        let left_title = if left_show_top && opacity_active && state.editor_top_opacity < 100 {
+            format!("顶图 {}%", state.editor_top_opacity)
+        } else if left_show_top {
+            "顶图".to_string()
+        } else {
+            "底图".to_string()
+        };
 
         div()
             .flex_1()
@@ -502,7 +577,7 @@ pub(super) fn render_editor_canvas(
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal.text_muted))
-                                    .child(if left_show_top { "顶图" } else { "底图" }),
+                                    .child(left_title),
                             )
                             .child(
                                 div()
@@ -549,6 +624,7 @@ pub(super) fn render_editor_canvas(
     } else {
         attach_pan_zoom_handlers(
             div()
+                .relative()
                 .flex_1()
                 .h_full()
                 .bg(rgb(pal.bg_input))
@@ -556,8 +632,10 @@ pub(super) fn render_editor_canvas(
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .justify_center(),
+                .justify_center()
+                .child(viewport_bounds_tracker(right_viewport_bounds.clone())),
             entity.clone(),
+            right_viewport_bounds,
             false,
             true,
         )

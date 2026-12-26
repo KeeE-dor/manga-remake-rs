@@ -660,6 +660,7 @@
             editor_brush_mode: BrushStrokeMode::RevealTop,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
             editor_brush_hardness: 100,
+            editor_top_opacity: 100,
             editor_zoom: 1.0,
             editor_pan: (0.0, 0.0),
             editor_panning: false,
@@ -667,6 +668,7 @@
             editor_hover_window_pos: None,
             brush_slider_dragging: false,
             hardness_slider_dragging: false,
+            opacity_slider_dragging: false,
             editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
             open_settings_dropdown: None,
@@ -1975,4 +1977,103 @@
         assert_eq!(r2.preserved_unknown_keys, vec!["legacy_extra".to_string()]);
         assert!(r2.config.unknown_fields.contains_key("legacy_extra"));
         assert!(!r2.config.unknown_fields.contains_key("enhance"));
+    }
+
+    #[test]
+    fn test_editor_zoom_by_at_bounds_anchor_and_center() {
+        let mut st = make_test_state();
+        st.editor_zoom = 1.0;
+        st.editor_pan = (24.0, -18.0);
+        let anchor = (110.0, -75.0);
+        let stage_pt = |s: &AppState| {
+            (
+                (anchor.0 - s.editor_pan.0) / s.editor_zoom,
+                (anchor.1 - s.editor_pan.1) / s.editor_zoom,
+            )
+        };
+        let p0 = stage_pt(&st);
+
+        // Zoom in at anchor keeps pixel under cursor fixed
+        st.editor_zoom_by_at(2.5, Some(anchor));
+        assert!((st.editor_zoom - 2.5).abs() < 1e-5);
+        let p1 = stage_pt(&st);
+        assert!((p1.0 - p0.0).abs() < 1e-4 && (p1.1 - p0.1).abs() < 1e-4);
+
+        // Zoom out at anchor keeps pixel under cursor fixed
+        st.editor_zoom_by_at(0.5, Some(anchor));
+        assert!((st.editor_zoom - 1.25).abs() < 1e-5);
+        let p2 = stage_pt(&st);
+        assert!((p2.0 - p0.0).abs() < 1e-4 && (p2.1 - p0.1).abs() < 1e-4);
+
+        // Clamp to MAX_EDITOR_ZOOM (16.0) and verify no pan drift when already clamped
+        st.editor_zoom_by_at(100.0, Some(anchor));
+        assert!((st.editor_zoom - MAX_EDITOR_ZOOM).abs() < 1e-5);
+        let pan_at_max = st.editor_pan;
+        st.editor_zoom_by_at(2.0, Some(anchor));
+        assert!((st.editor_zoom - MAX_EDITOR_ZOOM).abs() < 1e-5);
+        assert_eq!(st.editor_pan, pan_at_max);
+
+        // Clamp to MIN_EDITOR_ZOOM (0.25) and verify no pan drift when already clamped
+        st.editor_zoom_by_at(0.001, Some(anchor));
+        assert!((st.editor_zoom - MIN_EDITOR_ZOOM).abs() < 1e-5);
+        let pan_at_min = st.editor_pan;
+        st.editor_zoom_by_at(0.5, Some(anchor));
+        assert!((st.editor_zoom - MIN_EDITOR_ZOOM).abs() < 1e-5);
+        assert_eq!(st.editor_pan, pan_at_min);
+
+        // Toolbar zoom without anchor scales pan around viewport center (0, 0)
+        st.editor_zoom = 1.0;
+        st.editor_pan = (40.0, -30.0);
+        st.editor_zoom_by(2.0);
+        assert!((st.editor_zoom - 2.0).abs() < 1e-5);
+        assert!((st.editor_pan.0 - 80.0).abs() < 1e-4);
+        assert!((st.editor_pan.1 - -60.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_editor_top_opacity_clamping_and_stage_layer_guard() {
+        let mut st = make_test_state();
+        assert_eq!(st.editor_top_opacity, 100);
+        assert!((st.editor_effective_top_opacity() - 1.0).abs() < 1e-6);
+
+        // Clamping in Output mode
+        st.editor_adjust_top_opacity(-35);
+        assert_eq!(st.editor_top_opacity, 65);
+        assert!((st.editor_effective_top_opacity() - 0.65).abs() < 1e-6);
+
+        st.editor_adjust_top_opacity(-200);
+        assert_eq!(st.editor_top_opacity, 0);
+        assert!((st.editor_effective_top_opacity() - 0.0).abs() < 1e-6);
+
+        st.editor_adjust_top_opacity(150);
+        assert_eq!(st.editor_top_opacity, 100);
+
+        st.editor_set_top_opacity(255);
+        assert_eq!(st.editor_top_opacity, 100);
+
+        st.editor_set_top_opacity(42);
+        assert_eq!(st.editor_top_opacity, 42);
+        assert!((st.editor_effective_top_opacity() - 0.42).abs() < 1e-6);
+
+        // Switching away from Output resets dragging and disables opacity adjustments
+        st.opacity_slider_dragging = true;
+        st.editor_cycle_stage_layer();
+        assert_eq!(st.editor_stage_layer, EditorStageLayer::Top);
+        assert!(!st.opacity_slider_dragging);
+        assert!((st.editor_effective_top_opacity() - 1.0).abs() < 1e-6);
+        st.editor_adjust_top_opacity(-10);
+        st.editor_set_top_opacity(80);
+        assert_eq!(st.editor_top_opacity, 42);
+
+        st.editor_cycle_stage_layer();
+        assert_eq!(st.editor_stage_layer, EditorStageLayer::Base);
+        assert!((st.editor_effective_top_opacity() - 1.0).abs() < 1e-6);
+        st.editor_adjust_top_opacity(10);
+        st.editor_set_top_opacity(10);
+        assert_eq!(st.editor_top_opacity, 42);
+
+        // Returning to Output restores effective opacity
+        st.editor_cycle_stage_layer();
+        assert_eq!(st.editor_stage_layer, EditorStageLayer::Output);
+        assert!((st.editor_effective_top_opacity() - 0.42).abs() < 1e-6);
     }

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use crate::editor::{
     BrushStrokeMode, EditorSession, EditorStageLayer, EditorViewMode, DEFAULT_BRUSH_RADIUS,
-    MAX_BRUSH_RADIUS, MIN_BRUSH_RADIUS,
+    MAX_BRUSH_RADIUS, MAX_EDITOR_ZOOM, MIN_BRUSH_RADIUS, MIN_EDITOR_ZOOM,
 };
 use flume::{Receiver, Sender};
 use image::{GrayImage, Luma, RgbImage};
@@ -342,6 +342,7 @@ pub struct AppState {
     pub editor_brush_mode: BrushStrokeMode,
     pub editor_brush_radius: u32,
     pub editor_brush_hardness: u32,
+    pub editor_top_opacity: u8,
     pub editor_zoom: f32,
     pub editor_pan: (f32, f32),
     pub editor_panning: bool,
@@ -349,6 +350,7 @@ pub struct AppState {
     pub editor_hover_window_pos: Option<(f32, f32)>,
     pub brush_slider_dragging: bool,
     pub hardness_slider_dragging: bool,
+    pub opacity_slider_dragging: bool,
     pub editor_auto_save_on_switch: bool,
     pub settings_section: SettingsSection,
     pub open_settings_dropdown: Option<&'static str>,
@@ -431,6 +433,7 @@ impl AppState {
             editor_brush_mode: BrushStrokeMode::RevealTop,
             editor_brush_radius: DEFAULT_BRUSH_RADIUS,
             editor_brush_hardness: 100,
+            editor_top_opacity: 100,
             editor_zoom: 1.0,
             editor_pan: (0.0, 0.0),
             editor_panning: false,
@@ -438,6 +441,7 @@ impl AppState {
             editor_hover_window_pos: None,
             brush_slider_dragging: false,
             hardness_slider_dragging: false,
+            opacity_slider_dragging: false,
             editor_auto_save_on_switch: true,
             settings_section: SettingsSection::Models,
             open_settings_dropdown: None,

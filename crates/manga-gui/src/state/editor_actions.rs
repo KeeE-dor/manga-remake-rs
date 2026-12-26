@@ -519,13 +519,50 @@ impl AppState {
         self.editor_brush_radius = next;
     }
 
+    pub fn editor_zoom_by_at(
+        &mut self,
+        factor: f32,
+        anchor_rel_to_viewport_center: Option<(f32, f32)>,
+    ) {
+        let old_zoom = self.editor_zoom.clamp(MIN_EDITOR_ZOOM, MAX_EDITOR_ZOOM);
+        let new_zoom = (old_zoom * factor).clamp(MIN_EDITOR_ZOOM, MAX_EDITOR_ZOOM);
+        let ratio = new_zoom / old_zoom;
+        let (ax, ay) = anchor_rel_to_viewport_center.unwrap_or((0.0, 0.0));
+        self.editor_pan.0 = self.editor_pan.0 * ratio + ax * (1.0 - ratio);
+        self.editor_pan.1 = self.editor_pan.1 * ratio + ay * (1.0 - ratio);
+        self.editor_zoom = new_zoom;
+    }
+
     pub fn editor_zoom_by(&mut self, factor: f32) {
-        self.editor_zoom = (self.editor_zoom * factor).clamp(0.25, 6.0);
+        self.editor_zoom_by_at(factor, None);
     }
 
     pub fn editor_reset_view(&mut self) {
         self.editor_zoom = 1.0;
         self.editor_pan = (0.0, 0.0);
+    }
+
+    pub fn editor_adjust_top_opacity(&mut self, delta: i32) {
+        if !self.editor_stage_layer.is_output() {
+            return;
+        }
+        let next = (self.editor_top_opacity as i32 + delta).clamp(0, 100) as u8;
+        self.editor_top_opacity = next;
+    }
+
+    pub fn editor_set_top_opacity(&mut self, value: u8) {
+        if !self.editor_stage_layer.is_output() {
+            return;
+        }
+        self.editor_top_opacity = value.min(100);
+    }
+
+    pub fn editor_effective_top_opacity(&self) -> f32 {
+        if self.editor_stage_layer.is_output() {
+            (self.editor_top_opacity.min(100) as f32) / 100.0
+        } else {
+            1.0
+        }
     }
 
     pub fn editor_toggle_left_layer(&mut self) {
@@ -539,6 +576,7 @@ impl AppState {
 
     pub fn editor_cycle_stage_layer(&mut self) {
         self.editor_stage_layer = self.editor_stage_layer.next();
+        self.opacity_slider_dragging = false;
         if self.editor_stage_layer == crate::editor::EditorStageLayer::Top {
             if let Some(ed) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
                 ed.ensure_top_image();

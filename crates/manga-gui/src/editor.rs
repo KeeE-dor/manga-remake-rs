@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 pub const MIN_BRUSH_RADIUS: u32 = 4;
 pub const MAX_BRUSH_RADIUS: u32 = 120;
 pub const DEFAULT_BRUSH_RADIUS: u32 = 24;
+pub const MIN_EDITOR_ZOOM: f32 = 0.25;
+pub const MAX_EDITOR_ZOOM: f32 = 16.0;
 const STROKE_FLUSH_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_UNDO_STEPS: usize = 30;
 

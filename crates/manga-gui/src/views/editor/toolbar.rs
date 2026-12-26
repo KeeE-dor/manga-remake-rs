@@ -20,6 +20,249 @@ fn map_slider_x_to_radius(pos_x: Pixels, bounds: Bounds<Pixels>) -> Option<u32> 
     Some(MIN_BRUSH_RADIUS + (ratio * span).round() as u32)
 }
 
+fn toolbar_step_btn(
+    pal: &ThemePalette,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    let el = div()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(5.0))
+        .bg(rgb(pal.bg_card))
+        .border_1()
+        .border_color(rgb(pal.border))
+        .text_xs()
+        .text_color(rgb(pal.text_main))
+        .child(label);
+    if !enabled {
+        return el;
+    }
+    el.cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_ev, win, cx| {
+            on_click(win, cx);
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_continuous_slider(
+    pal: &ThemePalette,
+    width: f32,
+    ratio: f32,
+    enabled: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    entity: Entity<MangaRemakeApp>,
+    on_start: fn(&mut AppState, Pixels, Bounds<Pixels>) -> bool,
+    on_move: fn(&mut AppState, Pixels, Bounds<Pixels>) -> bool,
+    on_end: fn(&mut AppState),
+) -> gpui::Div {
+    let ratio = ratio.clamp(0.0, 1.0);
+    let thumb_left = (ratio * (width - 12.0)).clamp(0.0, width - 12.0);
+    let b_prepaint = bounds.clone();
+    let el = div()
+        .relative()
+        .w(px(width))
+        .h(px(20.0))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .bg(rgb(pal.bg_card))
+                .border_1()
+                .border_color(rgb(pal.border))
+                .overflow_hidden()
+                .child(div().h_full().w(gpui::relative(ratio)).bg(rgb(pal.accent))),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(thumb_left))
+                .top(px(4.0))
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded_full()
+                .bg(rgb(0xffffff))
+                .border_2()
+                .border_color(rgb(pal.accent)),
+        )
+        .child(
+            canvas(
+                move |b, _win, _cx| b_prepaint.set(b),
+                |_b, _s, _win, _cx| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    if !enabled {
+        return el;
+    }
+    let b_down = bounds.clone();
+    let b_move = bounds;
+    let ent_down = entity.clone();
+    let ent_move = entity.clone();
+    let ent_up = entity.clone();
+    let ent_up_out = entity;
+    el.cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
+            let b = b_down.get();
+            ent_down.update(cx, |this, cx| {
+                if on_start(&mut this.state, ev.position.x, b) {
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+            let b = b_move.get();
+            ent_move.update(cx, |this, cx| {
+                if on_move(&mut this.state, ev.position.x, b) {
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+            ent_up.update(cx, |this, cx| {
+                on_end(&mut this.state);
+                cx.notify();
+            });
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
+            ent_up_out.update(cx, |this, cx| {
+                on_end(&mut this.state);
+                cx.notify();
+            });
+        })
+}
+
+fn brush_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
+    let Some(r) = map_slider_x_to_radius(x, b) else {
+        return false;
+    };
+    st.brush_slider_dragging = true;
+    st.editor_brush_radius = r;
+    true
+}
+
+fn brush_slider_move(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
+    if !st.brush_slider_dragging {
+        return false;
+    }
+    let Some(r) = map_slider_x_to_radius(x, b) else {
+        return false;
+    };
+    st.editor_brush_radius = r;
+    true
+}
+
+fn brush_slider_end(st: &mut AppState) {
+    st.brush_slider_dragging = false;
+}
+
+fn hardness_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
+    let Some(p) = map_slider_x_to_percent(x, b) else {
+        return false;
+    };
+    st.hardness_slider_dragging = true;
+    st.editor_brush_hardness = p;
+    true
+}
+
+fn hardness_slider_move(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
+    if !st.hardness_slider_dragging {
+        return false;
+    }
+    let Some(p) = map_slider_x_to_percent(x, b) else {
+        return false;
+    };
+    st.editor_brush_hardness = p;
+    true
+}
+
+fn hardness_slider_end(st: &mut AppState) {
+    st.hardness_slider_dragging = false;
+}
+
+fn opacity_slider_start(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
+    if !st.editor_stage_layer.is_output() {
+        return false;
+    }
+    let Some(p) = map_slider_x_to_percent(x, b) else {
+        return false;
+    };
+    st.opacity_slider_dragging = true;
+    st.editor_set_top_opacity(p as u8);
+    true
+}
+
+fn opacity_slider_move(st: &mut AppState, x: Pixels, b: Bounds<Pixels>) -> bool {
+    if !st.opacity_slider_dragging || !st.editor_stage_layer.is_output() {
+        return false;
+    }
+    let Some(p) = map_slider_x_to_percent(x, b) else {
+        return false;
+    };
+    st.editor_set_top_opacity(p as u8);
+    true
+}
+
+fn opacity_slider_end(st: &mut AppState) {
+    st.opacity_slider_dragging = false;
+}
+
+fn render_opacity_control(
+    state: &AppState,
+    pal: &ThemePalette,
+    opacity_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    entity: Entity<MangaRemakeApp>,
+) -> gpui::Div {
+    let opacity_active = state.editor_stage_layer.is_output();
+    let opacity_ratio = state.editor_top_opacity.min(100) as f32 / 100.0;
+    let slider = build_continuous_slider(
+        pal,
+        116.0,
+        opacity_ratio,
+        opacity_active,
+        opacity_slider_bounds,
+        entity.clone(),
+        opacity_slider_start,
+        opacity_slider_move,
+        opacity_slider_end,
+    );
+    let ent_dec = entity.clone();
+    let ent_inc = entity;
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .when(!opacity_active, |el| el.opacity(0.45))
+        .child(div().text_xs().text_color(rgb(pal.text_muted)).child("顶图"))
+        .child(toolbar_step_btn(pal, "-", opacity_active, move |_win, cx| {
+            ent_dec.update(cx, |this, cx| {
+                this.state.editor_adjust_top_opacity(-10);
+                cx.notify();
+            });
+        }))
+        .child(slider)
+        .child(toolbar_step_btn(pal, "+", opacity_active, move |_win, cx| {
+            ent_inc.update(cx, |this, cx| {
+                this.state.editor_adjust_top_opacity(10);
+                cx.notify();
+            });
+        }))
+        .child(
+            div()
+                .w(px(34.0))
+                .text_xs()
+                .font_family(crate::ui::theme::MONO_FONT)
+                .text_color(rgb(pal.text_main))
+                .child(format!("{}%", state.editor_top_opacity)),
+        )
+}
+
 fn map_slider_x_to_percent(pos_x: Pixels, bounds: Bounds<Pixels>) -> Option<u32> {
     let bw = f32::from(bounds.size.width);
     if bw <= 1.0 {
@@ -39,6 +282,7 @@ pub(super) fn render_editor_toolbar(
     cur_pos_in_queue: usize,
     brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    opacity_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     entity: Entity<MangaRemakeApp>,
 ) -> AnyElement {
     let editor = preview.editor.as_ref();
@@ -48,183 +292,31 @@ pub(super) fn render_editor_toolbar(
     let brush_ratio = ((state.editor_brush_radius.saturating_sub(MIN_BRUSH_RADIUS)) as f32
         / ((MAX_BRUSH_RADIUS - MIN_BRUSH_RADIUS) as f32))
         .clamp(0.0, 1.0);
-    let slider_w = 168.0_f32;
-    let thumb_left = (brush_ratio * (slider_w - 12.0)).clamp(0.0, slider_w - 12.0);
-    let sb_prepaint = brush_slider_bounds.clone();
-    let sb_down = brush_slider_bounds.clone();
-    let sb_move = brush_slider_bounds;
-    let ent_sb_down = entity.clone();
-    let ent_sb_move = entity.clone();
-    let ent_sb_up = entity.clone();
-    let ent_sb_up_out = entity.clone();
-
-    let continuous_brush_slider = div()
-        .relative()
-        .w(px(slider_w))
-        .h(px(20.0))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .w_full()
-                .h(px(6.0))
-                .rounded(px(3.0))
-                .bg(rgb(pal.bg_card))
-                .border_1()
-                .border_color(rgb(pal.border))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(brush_ratio))
-                        .bg(rgb(pal.accent)),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(thumb_left))
-                .top(px(4.0))
-                .w(px(12.0))
-                .h(px(12.0))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .border_2()
-                .border_color(rgb(pal.accent)),
-        )
-        .child(
-            canvas(
-                move |bounds, _win, _cx| {
-                    sb_prepaint.set(bounds);
-                },
-                |_bounds, _state, _win, _cx| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
-            if let Some(r) = map_slider_x_to_radius(ev.position.x, sb_down.get()) {
-                ent_sb_down.update(cx, |this, cx| {
-                    this.state.brush_slider_dragging = true;
-                    this.state.editor_brush_radius = r;
-                    cx.notify();
-                });
-            }
-        })
-        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
-            let b = sb_move.get();
-            ent_sb_move.update(cx, |this, cx| {
-                if this.state.brush_slider_dragging {
-                    if let Some(r) = map_slider_x_to_radius(ev.position.x, b) {
-                        this.state.editor_brush_radius = r;
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
-            ent_sb_up.update(cx, |this, cx| {
-                this.state.brush_slider_dragging = false;
-                cx.notify();
-            });
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
-            ent_sb_up_out.update(cx, |this, cx| {
-                this.state.brush_slider_dragging = false;
-                cx.notify();
-            });
-        });
+    let continuous_brush_slider = build_continuous_slider(
+        pal,
+        128.0,
+        brush_ratio,
+        true,
+        brush_slider_bounds,
+        entity.clone(),
+        brush_slider_start,
+        brush_slider_move,
+        brush_slider_end,
+    );
 
     // Continuous brush hardness slider (0..=100%)
     let hard_ratio = (state.editor_brush_hardness as f32 / 100.0).clamp(0.0, 1.0);
-    let hard_slider_w = 144.0_f32;
-    let hard_thumb_left = (hard_ratio * (hard_slider_w - 12.0)).clamp(0.0, hard_slider_w - 12.0);
-    let hb_prepaint = hardness_slider_bounds.clone();
-    let hb_down = hardness_slider_bounds.clone();
-    let hb_move = hardness_slider_bounds;
-    let ent_hb_down = entity.clone();
-    let ent_hb_move = entity.clone();
-    let ent_hb_up = entity.clone();
-    let ent_hb_up_out = entity.clone();
-
-    let continuous_hardness_slider = div()
-        .relative()
-        .w(px(hard_slider_w))
-        .h(px(20.0))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .w_full()
-                .h(px(6.0))
-                .rounded(px(3.0))
-                .bg(rgb(pal.bg_card))
-                .border_1()
-                .border_color(rgb(pal.border))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(hard_ratio))
-                        .bg(rgb(pal.accent)),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(hard_thumb_left))
-                .top(px(4.0))
-                .w(px(12.0))
-                .h(px(12.0))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .border_2()
-                .border_color(rgb(pal.accent)),
-        )
-        .child(
-            canvas(
-                move |bounds, _win, _cx| {
-                    hb_prepaint.set(bounds);
-                },
-                |_bounds, _state, _win, _cx| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _win, cx| {
-            if let Some(p) = map_slider_x_to_percent(ev.position.x, hb_down.get()) {
-                ent_hb_down.update(cx, |this, cx| {
-                    this.state.hardness_slider_dragging = true;
-                    this.state.editor_brush_hardness = p;
-                    cx.notify();
-                });
-            }
-        })
-        .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
-            let b = hb_move.get();
-            ent_hb_move.update(cx, |this, cx| {
-                if this.state.hardness_slider_dragging {
-                    if let Some(p) = map_slider_x_to_percent(ev.position.x, b) {
-                        this.state.editor_brush_hardness = p;
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
-            ent_hb_up.update(cx, |this, cx| {
-                this.state.hardness_slider_dragging = false;
-                cx.notify();
-            });
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
-            ent_hb_up_out.update(cx, |this, cx| {
-                this.state.hardness_slider_dragging = false;
-                cx.notify();
-            });
-        });
+    let continuous_hardness_slider = build_continuous_slider(
+        pal,
+        116.0,
+        hard_ratio,
+        true,
+        hardness_slider_bounds,
+        entity.clone(),
+        hardness_slider_start,
+        hardness_slider_move,
+        hardness_slider_end,
+    );
 
     let ent_view_toggle = entity.clone();
     let ent_brush_mode = entity.clone();
@@ -232,6 +324,7 @@ pub(super) fn render_editor_toolbar(
     let ent_brush_inc = entity.clone();
     let ent_hard_dec = entity.clone();
     let ent_hard_inc = entity.clone();
+    let opacity_group = render_opacity_control(state, pal, opacity_slider_bounds, entity.clone());
     let ent_mask = entity.clone();
     let ent_compare = entity.clone();
     let ent_zoom_out = entity.clone();
@@ -438,6 +531,9 @@ pub(super) fn render_editor_toolbar(
                                 .font_family(crate::ui::theme::MONO_FONT)
                                 .text_color(rgb(pal.text_main))
                                 .child(format!("{}%", state.editor_brush_hardness)),
+                        )
+                        .child(
+                            opacity_group
                         ),
                 )
                 .child(
@@ -481,6 +577,9 @@ pub(super) fn render_editor_toolbar(
                                 .text_xs()
                                 .font_family(crate::ui::theme::MONO_FONT)
                                 .text_color(rgb(pal.text_main))
+                                .w(px(42.0))
+                                .flex()
+                                .justify_center()
                                 .child(format!("{}%", (state.editor_zoom * 100.0).round() as u32)),
                         )
                         .child(ctrl_btn(pal, "+", move |_win, cx| {

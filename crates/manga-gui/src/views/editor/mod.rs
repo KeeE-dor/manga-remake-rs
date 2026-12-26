@@ -19,8 +19,11 @@ pub fn render_editor_view(
     pal: &ThemePalette,
     editor_focus: FocusHandle,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    left_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    right_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    opacity_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     queue_scroll: UniformListScrollHandle,
     queue_scrollbar_bounds: Rc<Cell<Bounds<Pixels>>>,
     queue_scrollbar_dragging: Rc<Cell<bool>>,
@@ -114,6 +117,7 @@ pub fn render_editor_view(
         cur_pos_in_queue,
         brush_slider_bounds,
         hardness_slider_bounds,
+        opacity_slider_bounds,
         entity.clone(),
     );
 
@@ -123,6 +127,8 @@ pub fn render_editor_view(
         pal,
         dual_mode,
         canvas_bounds,
+        left_viewport_bounds,
+        right_viewport_bounds,
         entity,
     );
 
