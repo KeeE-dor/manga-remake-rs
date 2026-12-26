@@ -617,6 +617,23 @@ class ComposeGeometryTests(unittest.TestCase):
         self.assertTrue((mask2[52:68, 152:168] == 255).all())
         self.assertEqual(int(np.count_nonzero(mask2[120:175, 130:190] >= 128)), 0)
 
+    def test_white_halo_rim_absorbs_outer_outline_without_leaking_on_screentone(self):
+        h, w = 160, 160
+        base = np.full((h, w, 3), 155, dtype=np.uint8)
+        base[::2, ::2] = 190
+        top = base.copy()
+        # Original JP stroke with wide white outer halo (extending 6px past black stroke) on screentone
+        kl.cv2.rectangle(base, (56, 56), (92, 92), (252, 252, 252), -1)
+        kl.cv2.rectangle(base, (64, 64), (84, 84), (15, 15, 15), -1)
+        # Detection mask covers only the inner black stroke so r+1 dilation leaves 2px white halo rim outside
+        glyph = np.zeros((h, w), dtype=bool)
+        glyph[64:84, 64:84] = True
+        mask, _ = kl.compose(base, top, [[glyph], [], [], []], [[], [], [], []], np.zeros((h, w), np.uint8))
+        # Outer white halo edge at x=58..61 (3px outside r+1 glyph mask at x=61) must be absorbed
+        self.assertTrue((mask[66:82, 58:61] == 255).all())
+        # Surrounding unchanged screentone remains completely untouched
+        self.assertEqual(int(np.count_nonzero(mask[20:45, 20:140] >= 128)), 0)
+
 
 if __name__ == '__main__':
     unittest.main()

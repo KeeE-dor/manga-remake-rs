@@ -636,6 +636,25 @@ def _prune_zero_strong_fragments(active_mask, plain_cover, strong):
     return pruned
 
 
+def _absorb_white_halo_rim(non_plain_cover, plain_cover, base_gray, top_gray, valid_top, diff):
+    if not non_plain_cover.any():
+        return non_plain_cover
+    ring = grow(non_plain_cover, 3) & (~non_plain_cover) & (~plain_cover) & valid_top
+    if not ring.any():
+        return non_plain_cover
+    b3 = cv2.blur(base_gray, (3, 3)).astype(np.int16)
+    t3 = cv2.blur(top_gray, (3, 3)).astype(np.int16)
+    cand = ring & (((b3 > 185) & ((b3 - t3) > 40)) | ((t3 > 185) & ((t3 - b3) > 40)))
+    if not cand.any():
+        return non_plain_cover
+    n_lbl, lbl = cv2.connectedComponents(cand.astype(np.uint8), connectivity=8)
+    hit = np.zeros(n_lbl, dtype=bool)
+    hit[np.unique(lbl[cand & grow(non_plain_cover, 1)])] = True
+    hit[0] = False
+    added = grow(hit[lbl], 1) & ring & (diff > 25)
+    return non_plain_cover | added
+
+
 def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_gray, top_gray, r, valid_top):
     h, w = base_gray.shape[:2]
     diff, strong = _strong_ink_mask(base_gray, top_gray)
@@ -710,9 +729,10 @@ def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_g
     if non_plain_cover.any():
         close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
         non_plain_cover = cv2.morphologyEx(non_plain_cover.astype(np.uint8), cv2.MORPH_CLOSE, close_k) > 0
+        non_plain_cover = _absorb_white_halo_rim(non_plain_cover, plain_cover, base_gray, top_gray, valid_top, diff)
     plain_cover &= valid_top
     non_plain_cover &= valid_top
-    text &= valid_top
+    text = (text | non_plain_cover) & valid_top
     cover = plain_cover | non_plain_cover
     return cover, plain_cover, text, active_plain_cores, strong
 
