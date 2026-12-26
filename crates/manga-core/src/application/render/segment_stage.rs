@@ -57,6 +57,61 @@ fn dilate_gray_mask(src: &GrayImage, radius: u32) -> GrayImage {
     out
 }
 
+fn ctd_direct_output(
+    ctd_prior: GrayImage,
+    processed_top: RgbImage,
+    page_id: &PageId,
+    elapsed_ms: u128,
+) -> SegmentStageOutput {
+    let mask = dilate_gray_mask(&ctd_prior, CTD_FALLBACK_DILATE_RADIUS);
+    let report = StageReport {
+        page_id: page_id.clone(),
+        stage: PipelineStage::Segment,
+        requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
+        actual_algorithm: "ctd_dual".into(),
+        device: "ctd".into(),
+        elapsed_ms,
+        warning_codes: Vec::new(),
+        fallback_reason: None,
+        align_metrics: None,
+        alignment_metrics: None,
+        details: Some("ctd_dual".into()),
+    };
+    SegmentStageOutput {
+        raw_mask_opt: Some(mask),
+        processed_top,
+        review_text: Some(ctd_prior),
+        report,
+    }
+}
+
+pub(super) fn is_permanent_layout_error(err: &EngineError) -> bool {
+    if err.code == ErrorCode::MissingModel {
+        return true;
+    }
+    let msg = &err.message;
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("缺少 models/")
+        || msg.contains("缺少 scripts/")
+        || msg.contains("环境预检")
+        || msg.contains("依赖预检")
+        || msg.contains("启动 Python 推理进程失败")
+        || msg.contains("未找到可用的 Python 解释器")
+        || msg.contains("未找到通过依赖预检的 Python 解释器")
+        || (msg.contains("MANGA_LAYOUT_PYTHON") && msg.contains("不存在"))
+        || lower.contains("missing koharu")
+        || lower.contains("missing script")
+        || lower.contains("missing python")
+        || lower.contains("missing_deps")
+        || lower.contains("no module named")
+        || lower.contains("modulenotfounderror")
+        || (lower.contains("missing")
+            && (lower.contains(".safetensors")
+                || lower.contains(".pt")
+                || lower.contains(".py")
+                || lower.contains("model")))
+}
+
 fn ctd_fallback_output(
     ctd_prior: GrayImage,
     processed_top: RgbImage,
@@ -217,12 +272,43 @@ impl<'a> RenderEngine<'a> {
             .map_err(|e| EngineError::from(e).with_page_id(page_id.clone()))?;
         let ctd_prior = crate::segment::union_gray_masks(&dual.base_text, &dual.top_text);
 
+        self.run_layout_with_prior(
+            base,
+            processed_top,
+            ctd_prior,
+            page_id,
+            config,
+            ctx,
+            seg_start.elapsed().as_millis(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_layout_with_prior(
+        &mut self,
+        base: &RgbImage,
+        processed_top: RgbImage,
+        ctd_prior: GrayImage,
+        page_id: &PageId,
+        config: &ConfigV2,
+        ctx: &RunContext,
+        elapsed_ms: u128,
+    ) -> Result<SegmentStageOutput, EngineError> {
+        if !config.mask.koharu_layout {
+            return Ok(ctd_direct_output(
+                ctd_prior,
+                processed_top,
+                page_id,
+                elapsed_ms,
+            ));
+        }
+
         if let Some(reason) = self.layout_fallback_reason.clone() {
             return Ok(ctd_fallback_output(
                 ctd_prior,
                 processed_top,
                 page_id,
-                seg_start.elapsed().as_millis(),
+                elapsed_ms,
                 reason,
             ));
         }
@@ -241,11 +327,11 @@ impl<'a> RenderEngine<'a> {
             processed_top,
             page_id,
             config,
-            seg_start.elapsed().as_millis(),
+            elapsed_ms,
         )
     }
 
-    fn finalize_koharu_result(
+    pub(super) fn finalize_koharu_result(
         &mut self,
         sidecar_res: Result<Detection, EngineError>,
         ctd_prior: GrayImage,
@@ -258,11 +344,18 @@ impl<'a> RenderEngine<'a> {
             Ok(layout) => layout,
             Err(err) if err.code == ErrorCode::Cancelled => return Err(err),
             Err(err) => {
+                let permanent = is_permanent_layout_error(&err);
                 let reason = err.message;
-                eprintln!(
-                    "[segment] Koharu sidecar unavailable, falling back to local CTD mask: {reason}"
-                );
-                self.layout_fallback_reason = Some(reason.clone());
+                if permanent {
+                    eprintln!(
+                        "[segment] Koharu sidecar permanently unavailable, falling back to local CTD mask: {reason}"
+                    );
+                    self.layout_fallback_reason = Some(reason.clone());
+                } else {
+                    eprintln!(
+                        "[segment] Koharu per-page inference failed, falling back to local CTD mask for this page only: {reason}"
+                    );
+                }
                 return Ok(ctd_fallback_output(
                     ctd_prior,
                     processed_top,
@@ -316,14 +409,6 @@ impl<'a> RenderEngine<'a> {
         ctx: &RunContext,
     ) -> Result<Detection, EngineError> {
         ctx.check_cancelled(PipelineStage::Segment)?;
-        let failure = |e: std::io::Error| {
-            EngineError::new(
-                PipelineStage::Segment,
-                ErrorCode::Other,
-                format!("Koharu 推理失败，请检查模型和 Python 环境：{e}"),
-            )
-            .with_page_id(page_id.clone())
-        };
         let want_gpu = config.resource.use_gpu_directml;
         if self.layout.as_ref().is_some_and(|w| w.uses_gpu() != want_gpu) {
             self.layout = None;
@@ -333,7 +418,20 @@ impl<'a> RenderEngine<'a> {
                 want_gpu,
                 self.user_models_dir.as_deref(),
             )
-            .map_err(failure)?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                let code = if msg.contains("缺少 models/") || msg.contains("缺少 scripts/") {
+                    ErrorCode::MissingModel
+                } else {
+                    ErrorCode::ExternalToolFailed
+                };
+                EngineError::new(
+                    PipelineStage::Segment,
+                    code,
+                    format!("Koharu 环境预检/启动失败：{msg}"),
+                )
+                .with_page_id(page_id.clone())
+            })?;
             self.layout = Some(worker);
         }
         let result = self.layout.as_mut().unwrap().run_with_cancel(
@@ -356,7 +454,12 @@ impl<'a> RenderEngine<'a> {
                 )
                 .with_page_id(page_id.clone()))
             }
-            Err(e) => Err(failure(e)),
+            Err(e) => Err(EngineError::new(
+                PipelineStage::Segment,
+                ErrorCode::ExternalToolFailed,
+                format!("Koharu 单页推理失败：{e}"),
+            )
+            .with_page_id(page_id.clone())),
         }
     }
 }

@@ -30,6 +30,32 @@ fn classify_alignment_grade(
     (grade, hard_poor, over_threshold)
 }
 
+fn build_alignment_reasons(
+    mae_after: f32,
+    review_threshold: f32,
+    hard_poor: bool,
+    over_threshold: bool,
+    fallback_reason: Option<&str>,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if hard_poor {
+        reasons.push(format!("对齐后 MAE ({mae_after:.2}) 超过硬上限 32.0"));
+        if let Some(fb) = fallback_reason {
+            reasons.push(fb.to_string());
+        }
+    } else if over_threshold || fallback_reason.is_some() {
+        if over_threshold {
+            reasons.push(format!(
+                "对齐后 MAE ({mae_after:.2}) 超过复核阈值 {review_threshold:.2}"
+            ));
+        }
+        if let Some(fb) = fallback_reason {
+            reasons.push(fb.to_string());
+        }
+    }
+    reasons
+}
+
 pub(super) fn align_and_refine_stage(
     aligner: &mut dyn Aligner,
     base: &RgbImage,
@@ -63,7 +89,7 @@ pub(super) fn align_and_refine_stage(
 
     let mut processed_top = aligned.image;
     let mut poor_alignment = false;
-    let prev_metrics = aligned.report.alignment_metrics.clone();
+    let mut prev_metrics = aligned.report.alignment_metrics.clone();
 
     let uses_patch_reg = !no_mask
         && !matches!(
@@ -93,18 +119,25 @@ pub(super) fn align_and_refine_stage(
             }
         }
 
-        if config.align.algorithm_id != ids::ALIGN_DIRECT_RESIZE && mae(&processed_top) > 20. {
+        if config.align.algorithm_id != ids::ALIGN_DIRECT_RESIZE
+            && aligned.report.fallback_reason.is_none()
+            && mae(&processed_top) > 20.
+        {
             let candidate = DirectResizeAligner.align(base, top, ctx)?.image;
             let alt_res = crate::registration::register_with_metrics(base, &candidate);
             let alternative = alt_res.as_ref().map(|r| r.image.clone()).unwrap_or(candidate);
             if mae(&alternative) + 2. < mae(&processed_top) {
                 processed_top = alternative;
-                aligned.report.actual_algorithm = "resize+patch_check".into();
+                aligned.report.actual_algorithm = if alt_res.is_some() {
+                    "resize+patch_check".into()
+                } else {
+                    "direct_resize".into()
+                };
                 aligned.report.fallback_reason =
                     Some("XFeat 校正误差偏高，已改用局部配准".into());
-                if alt_res.is_some() {
-                    patch_res = alt_res;
-                }
+                prev_metrics = None;
+                aligned.report.align_metrics = None;
+                patch_res = alt_res;
             }
         }
 
@@ -117,19 +150,13 @@ pub(super) fn align_and_refine_stage(
         );
         poor_alignment = hard_poor;
 
-        let mut reasons = Vec::new();
-        if hard_poor {
-            reasons.push(format!("对齐后 MAE ({mae_after:.2}) 超过硬上限 32.0"));
-        } else if over_threshold || aligned.report.fallback_reason.is_some() {
-            if over_threshold {
-                reasons.push(format!(
-                    "对齐后 MAE ({mae_after:.2}) 超过复核阈值 {review_threshold:.2}"
-                ));
-            }
-            if let Some(ref fb) = aligned.report.fallback_reason {
-                reasons.push(fb.clone());
-            }
-        }
+        let reasons = build_alignment_reasons(
+            mae_after,
+            review_threshold,
+            hard_poor,
+            over_threshold,
+            aligned.report.fallback_reason.as_deref(),
+        );
 
         let existing_am = aligned.report.align_metrics.as_ref();
         let inliers = patch_res
@@ -203,6 +230,23 @@ pub(super) fn align_and_refine_stage(
                     .push(WARN_ALIGN_NEEDS_REVIEW.to_string());
             }
             aligned.report.warning_codes.push("对齐需复核".into());
+        }
+    } else if let Some(ref mut am) = aligned.report.alignment_metrics {
+        let review_threshold = config.align.align_review_mae_threshold;
+        if (review_threshold - 28.0).abs() > f32::EPSILON {
+            let (grade, hard_poor, over_threshold) = classify_alignment_grade(
+                am.mae_after,
+                review_threshold,
+                aligned.report.fallback_reason.is_some(),
+            );
+            am.quality_grade = grade;
+            am.reasons = build_alignment_reasons(
+                am.mae_after,
+                review_threshold,
+                hard_poor,
+                over_threshold,
+                aligned.report.fallback_reason.as_deref(),
+            );
         }
     }
 

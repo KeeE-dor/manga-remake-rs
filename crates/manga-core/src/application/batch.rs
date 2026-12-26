@@ -1,7 +1,7 @@
 
 use crate::domain::{
-    ConfigV2, EngineError, ErrorCode, JobPlan, PageId, PageOutcome, PageOutcomeStatus, PagePlan,
-    PipelineStage, StageReport,
+    warning_requires_review, ConfigV2, EngineError, ErrorCode, JobPlan, PageId, PageOutcome,
+    PageOutcomeStatus, PagePlan, PageRecord, PipelineStage, StageReport,
 };
 use crate::ports::RunContext;
 use crate::split::CropRegion;
@@ -274,16 +274,30 @@ pub fn page_plan_fingerprint_key(page_id: &PageId) -> String {
     )
 }
 
-pub fn resolve_page_input_fingerprint(plan: &JobPlan, page_plan: &PagePlan) -> Option<String> {
-    if let Some(ref fp) = page_plan.raw.content_fingerprint {
+fn resolve_record_fingerprint(plan: &JobPlan, rec: &PageRecord) -> Option<String> {
+    if let Some(ref fp) = rec.content_fingerprint {
         return Some(fp.clone());
     }
-    let key = page_plan_fingerprint_key(&page_plan.raw.page_id());
+    let key = page_plan_fingerprint_key(&rec.page_id());
     if let Some(fp) = plan.input_fingerprints.get(&key) {
         return Some(fp.clone());
     }
-    let rel_key = page_plan.raw.relative_path.to_string_lossy().to_string();
+    let rel_key = rec.relative_path.to_string_lossy().to_string();
     plan.input_fingerprints.get(&rel_key).cloned()
+}
+
+pub fn resolve_page_input_fingerprint(plan: &JobPlan, page_plan: &PagePlan) -> Option<String> {
+    let raw_fp = resolve_record_fingerprint(plan, &page_plan.raw)?;
+    let mut fp = format!("raw={raw_fp}|no_mask={}", page_plan.no_mask);
+    if let Some(ref matched) = page_plan.matched {
+        let m_key = page_plan_fingerprint_key(&matched.page_id());
+        if let Some(mfp) = resolve_record_fingerprint(plan, matched) {
+            fp.push_str(&format!("|matched={m_key}:{mfp}"));
+        } else {
+            fp.push_str(&format!("|matched={m_key}"));
+        }
+    }
+    Some(fp)
 }
 
 pub fn compute_algorithm_signature(
@@ -345,7 +359,10 @@ pub fn filter_pages_for_resume(
     };
 
     let expected_sig = compute_algorithm_signature(&plan.config_snapshot, &plan.resolved_models);
-    if record.algorithm_signature != expected_sig {
+    let expected_cfg_fp = compute_config_fingerprint(&plan.config_snapshot);
+    if record.algorithm_signature != expected_sig
+        || (!record.config_fingerprint.is_empty() && record.config_fingerprint != expected_cfg_fp)
+    {
         return ResumeSplit {
             skipped_verified: Vec::new(),
             to_run: plan.pages.clone(),
@@ -359,14 +376,16 @@ pub fn filter_pages_for_resume(
         let pid = page_plan.raw.page_id();
         let expected_fp = resolve_page_input_fingerprint(plan, page_plan);
         let matched_entry = record.pages.iter().find(|e| e.page_id == pid);
-        let can_skip = match matched_entry {
-            Some(entry) => {
-                matches!(entry.outcome.status,PageOutcomeStatus::Succeeded | PageOutcomeStatus::NeedsReview)
-                    && entry.input_fingerprint == expected_fp
+        let can_skip = match (matched_entry, expected_fp.as_ref()) {
+            (Some(entry), Some(fp)) => {
+                matches!(
+                    entry.outcome.status,
+                    PageOutcomeStatus::Succeeded | PageOutcomeStatus::NeedsReview
+                ) && entry.input_fingerprint.as_deref() == Some(fp.as_str())
                     && !entry.output_paths.is_empty()
                     && entry.output_paths.iter().all(|p| p.exists())
             }
-            None => false,
+            _ => false,
         };
         if can_skip {
             if let Some(entry) = matched_entry {
@@ -413,12 +432,18 @@ where
     let split = filter_pages_for_resume(plan, existing.as_ref());
     let skipped_count = split.skipped_verified.len();
 
+    let expected_sig = compute_algorithm_signature(&plan.config_snapshot, &plan.resolved_models);
+    let expected_cfg_fp = compute_config_fingerprint(&plan.config_snapshot);
     let mut record = match existing {
         Some(mut r)
-            if r.algorithm_signature
-                == compute_algorithm_signature(&plan.config_snapshot, &plan.resolved_models) =>
+            if r.algorithm_signature == expected_sig
+                && (r.config_fingerprint.is_empty()
+                    || r.config_fingerprint == expected_cfg_fp) =>
         {
             r.job_id = plan.job_id.clone();
+            if r.config_fingerprint.is_empty() {
+                r.config_fingerprint = expected_cfg_fp;
+            }
             r
         }
         _ => PersistedJobRecord::from_plan(plan),
@@ -452,9 +477,19 @@ where
         match run_page(page_plan, ctx) {
             Ok((output_paths, stage_reports)) => {
                 let elapsed_ms = start.elapsed().as_millis();
-                let outcome = PageOutcome {
+                let needs_review = stage_reports.iter().any(|r| {
+                    r.fallback_reason.is_some()
+                        || r.warning_codes
+                            .iter()
+                            .any(|code| warning_requires_review(code))
+                });
+                let mut outcome = PageOutcome {
                     page_id: pid.clone(),
-                    status: PageOutcomeStatus::Succeeded,
+                    status: if needs_review {
+                        PageOutcomeStatus::NeedsReview
+                    } else {
+                        PageOutcomeStatus::Succeeded
+                    },
                     output_paths: output_paths.clone(),
                     error_code: None,
                     message: None,
@@ -469,7 +504,12 @@ where
                     output_paths,
                 });
                 if let Some(p) = persisted_path {
-                    let _ = save_persisted_job_record(p, &record);
+                    if let Err(e) = save_persisted_job_record(p, &record) {
+                        let warn = format!("保存断点记录失败: {e}");
+                        eprintln!("[batch] {warn} ({})", p.display());
+                        ctx.record_diagnostic(warn.clone());
+                        outcome.message = Some(warn);
+                    }
                 }
                 reports_by_page.push((pid, stage_reports));
                 outcomes.push(outcome);
@@ -490,7 +530,7 @@ where
                     continue;
                 }
                 let fatal = is_fatal_batch_error(&err);
-                let outcome = PageOutcome {
+                let mut outcome = PageOutcome {
                     page_id: pid.clone(),
                     status: PageOutcomeStatus::Failed,
                     output_paths: Vec::new(),
@@ -507,7 +547,15 @@ where
                     output_paths: Vec::new(),
                 });
                 if let Some(p) = persisted_path {
-                    let _ = save_persisted_job_record(p, &record);
+                    if let Err(save_err) = save_persisted_job_record(p, &record) {
+                        let warn = format!("保存断点记录失败: {save_err}");
+                        eprintln!("[batch] {warn} ({})", p.display());
+                        ctx.record_diagnostic(warn.clone());
+                        outcome.message = Some(match outcome.message {
+                            Some(m) => format!("{m}; {warn}"),
+                            None => warn,
+                        });
+                    }
                 }
                 outcomes.push(outcome);
                 has_failed = true;
@@ -734,7 +782,7 @@ pub fn deserialize_persisted_job_record(input: &str) -> Result<PersistedJobRecor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ConflictPolicy, PageRecord};
+    use crate::domain::{ConflictPolicy, WARN_ALIGN_NEEDS_REVIEW};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -1032,5 +1080,154 @@ mod tests {
         assert!(report.fatal_error.is_some());
         assert_eq!(report.outcomes.len(), 1);
         assert!(!report.outcomes[0].retryable);
+    }
+
+    #[test]
+    fn test_resume_invalidates_on_config_fingerprint_mismatch() {
+        let tmp = TempTestDir::new("t10_cfg_fp");
+        let mut plan = make_plan(&tmp.0, 2);
+        let out_dir = tmp.0.join("out");
+        fs::create_dir_all(&out_dir).expect("mkdir");
+
+        let mut record = PersistedJobRecord::from_plan(&plan);
+        for pp in &plan.pages {
+            let out = out_dir.join(&pp.raw.display_name);
+            fs::write(&out, "ok").expect("write");
+            let pid = pp.raw.page_id();
+            record.upsert_page(PersistedPageEntry {
+                reports_json: None,
+                page_id: pid.clone(),
+                input_fingerprint: resolve_page_input_fingerprint(&plan, pp),
+                outcome: PageOutcome {
+                    page_id: pid,
+                    status: PageOutcomeStatus::Succeeded,
+                    output_paths: vec![out.clone()],
+                    error_code: None,
+                    message: None,
+                    retryable: false,
+                    elapsed_ms: 5,
+                },
+                output_paths: vec![out],
+            });
+        }
+
+        // Same algorithm_signature, but koharu_layout changed -> config_fingerprint differs.
+        plan.config_snapshot.mask.koharu_layout = !plan.config_snapshot.mask.koharu_layout;
+        let split = filter_pages_for_resume(&plan, Some(&record));
+        assert!(split.skipped_verified.is_empty());
+        assert_eq!(split.to_run.len(), 2);
+
+        // Legacy empty config_fingerprint still skips when algorithm_signature matches.
+        record.config_fingerprint.clear();
+        let split_legacy = filter_pages_for_resume(&plan, Some(&record));
+        assert_eq!(split_legacy.skipped_verified.len(), 2);
+        assert!(split_legacy.to_run.is_empty());
+    }
+
+    #[test]
+    fn test_resume_invalidates_matched_and_no_mask_and_rejects_none_fingerprint() {
+        let tmp = TempTestDir::new("t10_fp_fields");
+        let mut plan = make_plan(&tmp.0, 2);
+        let out_dir = tmp.0.join("out");
+        fs::create_dir_all(&out_dir).expect("mkdir");
+
+        plan.pages[0].matched = Some(PageRecord {
+            path: tmp.0.join("cand_01.png"),
+            region: CropRegion::Full,
+            display_name: "cand_01.png".to_string(),
+            source_root_id: "cand".to_string(),
+            relative_path: PathBuf::from("cand_01.png"),
+            content_fingerprint: Some("cand_fp_1".to_string()),
+        });
+        // Page 1 has no fingerprint at all (None).
+        plan.pages[1].raw.content_fingerprint = None;
+        plan.input_fingerprints.clear();
+
+        let mut record = PersistedJobRecord::from_plan(&plan);
+        for (idx, pp) in plan.pages.iter().enumerate() {
+            let out = out_dir.join(&pp.raw.display_name);
+            fs::write(&out, format!("out_{idx}")).expect("write");
+            let pid = pp.raw.page_id();
+            record.upsert_page(PersistedPageEntry {
+                reports_json: None,
+                page_id: pid.clone(),
+                input_fingerprint: resolve_page_input_fingerprint(&plan, pp),
+                outcome: PageOutcome {
+                    page_id: pid,
+                    status: PageOutcomeStatus::Succeeded,
+                    output_paths: vec![out.clone()],
+                    error_code: None,
+                    message: None,
+                    retryable: false,
+                    elapsed_ms: 5,
+                },
+                output_paths: vec![out],
+            });
+        }
+
+        // Page 0 has valid fingerprint -> skipped. Page 1 has None == None -> MUST NOT skip!
+        let split = filter_pages_for_resume(&plan, Some(&record));
+        assert_eq!(split.skipped_verified.len(), 1);
+        assert_eq!(split.to_run.len(), 1);
+        assert_eq!(split.to_run[0].raw.display_name, "page_02.png");
+
+        // Mutating matched content_fingerprint invalidates page 0.
+        plan.pages[0]
+            .matched
+            .as_mut()
+            .expect("matched")
+            .content_fingerprint = Some("cand_fp_1_modified".to_string());
+        let split_matched = filter_pages_for_resume(&plan, Some(&record));
+        assert!(split_matched.skipped_verified.is_empty());
+        assert_eq!(split_matched.to_run.len(), 2);
+
+        // Restore matched fingerprint, mutate no_mask -> still invalidates page 0.
+        plan.pages[0]
+            .matched
+            .as_mut()
+            .expect("matched")
+            .content_fingerprint = Some("cand_fp_1".to_string());
+        plan.pages[0].no_mask = true;
+        let split_no_mask = filter_pages_for_resume(&plan, Some(&record));
+        assert!(split_no_mask.skipped_verified.is_empty());
+        assert_eq!(split_no_mask.to_run.len(), 2);
+    }
+
+    #[test]
+    fn test_execute_resumable_batch_propagates_needs_review_from_stage_reports() {
+        let tmp = TempTestDir::new("t10_needs_review");
+        let state_file = tmp.0.join("batch_state.json");
+        let plan = make_plan(&tmp.0, 2);
+        let ctx = RunContext::new();
+
+        let report = execute_resumable_batch(&plan, Some(&state_file), &ctx, |pp, _| {
+            let pid = pp.raw.page_id();
+            let out = tmp.0.join("out").join(&pp.raw.display_name);
+            fs::create_dir_all(out.parent().expect("parent")).expect("mkdir");
+            fs::write(&out, "ok").expect("write");
+            let reports = if pp.raw.display_name == "page_01.png" {
+                vec![StageReport {
+                    page_id: pid,
+                    stage: PipelineStage::Align,
+                    requested_algorithm: "align.xfeat_homography".to_string(),
+                    actual_algorithm: "align.direct_resize".to_string(),
+                    device: "cpu".to_string(),
+                    elapsed_ms: 1,
+                    warning_codes: vec![WARN_ALIGN_NEEDS_REVIEW.to_string()],
+                    fallback_reason: Some("low inliers".to_string()),
+                    align_metrics: None,
+                    alignment_metrics: None,
+                    details: None,
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok((vec![out], reports))
+        });
+
+        assert_eq!(report.final_state, BatchLifecycleState::Completed);
+        assert_eq!(report.outcomes.len(), 2);
+        assert_eq!(report.outcomes[0].status, PageOutcomeStatus::NeedsReview);
+        assert_eq!(report.outcomes[1].status, PageOutcomeStatus::Succeeded);
     }
 }

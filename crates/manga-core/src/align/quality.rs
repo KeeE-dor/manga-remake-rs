@@ -421,16 +421,42 @@ pub(super) fn build_alignment_metrics(
     max_displacement_px: Option<f32>,
     fallback_reason: Option<&str>,
 ) -> AlignmentMetrics {
+    build_alignment_metrics_with_threshold(
+        mode_used,
+        mae_before,
+        mae_after,
+        metrics,
+        p95_reproj_error_px,
+        max_displacement_px,
+        fallback_reason,
+        28.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_alignment_metrics_with_threshold(
+    mode_used: &str,
+    mae_before: f32,
+    mae_after: f32,
+    metrics: &AlignMetrics,
+    p95_reproj_error_px: Option<f32>,
+    max_displacement_px: Option<f32>,
+    fallback_reason: Option<&str>,
+    mae_review_threshold: f64,
+) -> AlignmentMetrics {
     let mut reasons = Vec::new();
-    let quality_grade = if mae_after > 32.0 {
+    let mae_after_f64 = f64::from(mae_after);
+    let quality_grade = if mae_after_f64 > 32.0 {
         reasons.push(format!("对齐后 MAE ({mae_after:.2}) 超过硬上限 32.0"));
         if let Some(fb) = fallback_reason {
             reasons.push(fb.to_string());
         }
         AlignmentQualityGrade::Poor
-    } else if mae_after > 28.0 || fallback_reason.is_some() {
-        if mae_after > 28.0 {
-            reasons.push(format!("对齐后 MAE ({mae_after:.2}) 超过复核阈值 28.00"));
+    } else if mae_after_f64 > mae_review_threshold || fallback_reason.is_some() {
+        if mae_after_f64 > mae_review_threshold {
+            reasons.push(format!(
+                "对齐后 MAE ({mae_after:.2}) 超过复核阈值 {mae_review_threshold:.2}"
+            ));
         }
         if let Some(fb) = fallback_reason {
             reasons.push(fb.to_string());
@@ -452,6 +478,40 @@ pub(super) fn build_alignment_metrics(
         max_displacement_px,
         quality_grade,
         reasons,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_alignment_metrics_with_threshold_respects_custom_threshold() {
+        let metrics = AlignMetrics {
+            keypoints_base: 100,
+            keypoints_top: 100,
+            matches: 50,
+            inliers: 40,
+            inlier_ratio: 0.8,
+            median_reproj_error_px: Some(1.2),
+        };
+        let default_am =
+            build_alignment_metrics("align.xfeat_homography", 30.0, 20.0, &metrics, None, None, None);
+        assert_eq!(default_am.quality_grade, AlignmentQualityGrade::Good);
+        assert!(default_am.reasons.is_empty());
+
+        let strict_am = build_alignment_metrics_with_threshold(
+            "align.xfeat_homography",
+            30.0,
+            20.0,
+            &metrics,
+            None,
+            None,
+            None,
+            15.0,
+        );
+        assert_eq!(strict_am.quality_grade, AlignmentQualityGrade::Warning);
+        assert_eq!(strict_am.reasons.len(), 1);
     }
 }
 

@@ -329,7 +329,15 @@ pub fn ransac_homography(
 
 pub(super) fn sample_bilinear_rgb(img: &RgbImage, x: f64, y: f64) -> Rgb<u8> {
     let (w, h) = img.dimensions();
-    if x < 0.0 || y < 0.0 || x > (w.saturating_sub(1)) as f64 || y > (h.saturating_sub(1)) as f64 {
+    if w == 0
+        || h == 0
+        || !x.is_finite()
+        || !y.is_finite()
+        || x < 0.0
+        || y < 0.0
+        || x > (w - 1) as f64
+        || y > (h - 1) as f64
+    {
         return Rgb([255, 255, 255]);
     }
     let x0 = x.floor() as u32;
@@ -359,6 +367,9 @@ pub(super) fn sample_bilinear_rgb(img: &RgbImage, x: f64, y: f64) -> Rgb<u8> {
 
 /// Parallel inverse bilinear warp using homography H (mapping src -> dst).
 pub fn warp_perspective(src: &RgbImage, h: &Matrix3<f64>, out_w: u32, out_h: u32) -> Option<RgbImage> {
+    if out_w == 0 || out_h == 0 {
+        return Some(RgbImage::new(out_w, out_h));
+    }
     let h_inv = h.try_inverse()?;
     let row_len = (out_w * 3) as usize;
     let mut out_buf = vec![255u8; row_len * out_h as usize];
@@ -381,4 +392,35 @@ pub fn warp_perspective(src: &RgbImage, h: &Matrix3<f64>, out_w: u32, out_h: u32
         });
 
     RgbImage::from_raw(out_w, out_h, out_buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_bilinear_and_warp_perspective_handle_zero_dims_and_nan() {
+        let empty = RgbImage::new(0, 0);
+        assert_eq!(sample_bilinear_rgb(&empty, 0.0, 0.0), Rgb([255, 255, 255]));
+
+        let img = RgbImage::from_pixel(4, 4, Rgb([10, 20, 30]));
+        assert_eq!(
+            sample_bilinear_rgb(&img, f64::NAN, 1.0),
+            Rgb([255, 255, 255])
+        );
+        assert_eq!(
+            sample_bilinear_rgb(&img, 1.0, f64::INFINITY),
+            Rgb([255, 255, 255])
+        );
+
+        let eye = Matrix3::identity();
+        assert_eq!(
+            warp_perspective(&img, &eye, 0, 4).expect("zero w").dimensions(),
+            (0, 4)
+        );
+        assert_eq!(
+            warp_perspective(&img, &eye, 4, 0).expect("zero h").dimensions(),
+            (4, 0)
+        );
+    }
 }

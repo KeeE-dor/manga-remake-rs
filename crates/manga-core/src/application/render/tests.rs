@@ -552,3 +552,220 @@
             "poor alignment must preserve 100% of original base image"
         );
     }
+
+    #[test]
+    fn koharu_layout_false_uses_ctd_directly_without_fallback_or_caching() {
+        let mut engine = RenderEngine::with_direct_resize();
+        let mut cfg = make_base_config();
+        cfg.mask.koharu_layout = false;
+        let page_id = make_record("raw", PathBuf::from("01.png")).page_id();
+
+        let base = RgbImage::from_pixel(16, 16, Rgb([20, 20, 20]));
+        let top = RgbImage::from_pixel(16, 16, Rgb([30, 30, 30]));
+        let mut prior = GrayImage::new(16, 16);
+        prior.put_pixel(8, 8, Luma([200]));
+
+        let out = engine
+            .run_layout_with_prior(&base, top, prior, &page_id, &cfg, &RunContext::new(), 5)
+            .expect("koharu_layout=false must succeed with local CTD");
+
+        assert_eq!(out.report.actual_algorithm, "ctd_dual");
+        assert_eq!(out.report.device, "ctd");
+        assert!(out.report.fallback_reason.is_none());
+        assert!(out.report.warning_codes.is_empty());
+        assert!(engine.layout_fallback_reason.is_none());
+        let mask = out.raw_mask_opt.expect("ctd mask present");
+        assert_eq!(mask.get_pixel(8, 8)[0], 255);
+    }
+
+    #[test]
+    fn koharu_transient_errors_do_not_stick_while_permanent_errors_cache() {
+        let mut engine = RenderEngine::with_direct_resize();
+        let cfg = make_base_config();
+        let page_id = make_record("raw", PathBuf::from("01.png")).page_id();
+
+        let transient_cases = [
+            "Koharu 单页推理失败：Koharu 推理超时（>300s）",
+            "Koharu 单页推理失败：CUDA out of memory",
+            "Koharu 单页推理失败：MPS backend out of memory",
+            "Koharu 单页推理失败：BrokenPipe",
+            "Koharu 单页推理失败：UnexpectedEof",
+            "Koharu 单页推理失败：nonfinite prediction",
+        ];
+        for msg in transient_cases {
+            let err = EngineError::new(PipelineStage::Segment, ErrorCode::ExternalToolFailed, msg);
+            let out = engine
+                .finalize_koharu_result(
+                    Err(err),
+                    GrayImage::new(8, 8),
+                    RgbImage::new(8, 8),
+                    &page_id,
+                    &cfg,
+                    3,
+                )
+                .expect("transient error falls back for this page");
+            assert_eq!(out.report.actual_algorithm, "ctd_fallback");
+            assert_eq!(out.report.fallback_reason.as_deref(), Some(msg));
+            assert!(
+                engine.layout_fallback_reason.is_none(),
+                "transient error must not cache sticky fallback: {msg}"
+            );
+        }
+
+        let missing_model_err = EngineError::new(
+            PipelineStage::Segment,
+            ErrorCode::MissingModel,
+            "缺少 models/koharu.safetensors",
+        );
+        let out_perm1 = engine
+            .finalize_koharu_result(
+                Err(missing_model_err),
+                GrayImage::new(8, 8),
+                RgbImage::new(8, 8),
+                &page_id,
+                &cfg,
+                3,
+            )
+            .expect("missing model falls back");
+        assert!(out_perm1.report.fallback_reason.is_some());
+        assert!(engine.layout_fallback_reason.is_some());
+
+        engine.layout_fallback_reason = None;
+        let preflight_err = EngineError::new(
+            PipelineStage::Segment,
+            ErrorCode::ExternalToolFailed,
+            "Koharu 环境预检/启动失败：Python 依赖预检失败：MISSING_DEPS: torch",
+        );
+        let _ = engine
+            .finalize_koharu_result(
+                Err(preflight_err),
+                GrayImage::new(8, 8),
+                RgbImage::new(8, 8),
+                &page_id,
+                &cfg,
+                3,
+            )
+            .expect("preflight failure falls back");
+        assert!(engine.layout_fallback_reason.is_some());
+    }
+
+    struct BadXFeatMockAligner {
+        warped: RgbImage,
+        mae_after: f32,
+    }
+
+    impl Aligner for BadXFeatMockAligner {
+        fn id(&self) -> &str {
+            ids::ALIGN_XFEAT_HOMOGRAPHY
+        }
+
+        fn align(
+            &mut self,
+            _base: &RgbImage,
+            _top: &RgbImage,
+            _ctx: &RunContext,
+        ) -> Result<AlignedPage, EngineError> {
+            use crate::domain::{AlignMetrics, AlignmentMetrics};
+            Ok(AlignedPage {
+                image: self.warped.clone(),
+                report: StageReport {
+                    page_id: make_record("raw", PathBuf::from("01.png")).page_id(),
+                    stage: PipelineStage::Align,
+                    requested_algorithm: ids::ALIGN_XFEAT_HOMOGRAPHY.to_string(),
+                    actual_algorithm: ids::ALIGN_XFEAT_HOMOGRAPHY.to_string(),
+                    device: "cpu".to_string(),
+                    elapsed_ms: 1,
+                    warning_codes: Vec::new(),
+                    fallback_reason: None,
+                    align_metrics: Some(AlignMetrics {
+                        keypoints_base: 50,
+                        keypoints_top: 50,
+                        matches: 20,
+                        inliers: 15,
+                        inlier_ratio: 0.75,
+                        median_reproj_error_px: Some(2.5),
+                    }),
+                    alignment_metrics: Some(AlignmentMetrics {
+                        mode_used: ids::ALIGN_XFEAT_HOMOGRAPHY.to_string(),
+                        mae_before: Some(10.0),
+                        mae_after: self.mae_after,
+                        inliers: Some(15),
+                        total_matches: Some(20),
+                        inlier_ratio: Some(0.75),
+                        median_reproj_error_px: Some(2.5),
+                        p95_reproj_error_px: Some(4.0),
+                        max_displacement_px: Some(12.0),
+                        quality_grade: AlignmentQualityGrade::Good,
+                        reasons: Vec::new(),
+                    }),
+                    details: None,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn align_stage_direct_resize_fallback_isolates_metrics_and_no_mask_uses_threshold() {
+        let base = RgbImage::from_pixel(64, 64, Rgb([10, 10, 10]));
+        let top = RgbImage::from_pixel(64, 64, Rgb([10, 10, 10]));
+        let bad_warped = RgbImage::from_pixel(64, 64, Rgb([200, 200, 200]));
+        let page_id = make_record("raw", PathBuf::from("01.png")).page_id();
+        let ctx = RunContext::new();
+
+        let mut cfg = make_base_config();
+        cfg.align.algorithm_id = ids::ALIGN_XFEAT_HOMOGRAPHY.to_string();
+
+        let mut mock = BadXFeatMockAligner {
+            warped: bad_warped.clone(),
+            mae_after: 190.0,
+        };
+        let out = align_stage::align_and_refine_stage(
+            &mut mock,
+            &base,
+            &top,
+            &page_id,
+            false,
+            &cfg,
+            &ctx,
+        )
+        .expect("fallback succeeds");
+
+        assert_eq!(out.report.actual_algorithm, "direct_resize");
+        assert!(out.report.fallback_reason.is_some());
+        assert!(out.report.align_metrics.is_none());
+        let am = out
+            .report
+            .alignment_metrics
+            .expect("alignment_metrics present");
+        assert!(am.inliers.is_none());
+        assert!(am.total_matches.is_none());
+        assert!(am.inlier_ratio.is_none());
+        assert!(am.median_reproj_error_px.is_none());
+        assert!(am.p95_reproj_error_px.is_none());
+        assert!(am.max_displacement_px.is_none());
+
+        // When uses_patch_reg == false (no_mask = true), custom align_review_mae_threshold is applied.
+        let mut cfg_strict = make_base_config();
+        cfg_strict.align.algorithm_id = ids::ALIGN_XFEAT_HOMOGRAPHY.to_string();
+        cfg_strict.align.align_review_mae_threshold = 10.0;
+        let mut mock_no_mask = BadXFeatMockAligner {
+            warped: bad_warped,
+            mae_after: 15.0,
+        };
+        let out_no_mask = align_stage::align_and_refine_stage(
+            &mut mock_no_mask,
+            &base,
+            &top,
+            &page_id,
+            true,
+            &cfg_strict,
+            &ctx,
+        )
+        .expect("no_mask align succeeds");
+        let am_no_mask = out_no_mask
+            .report
+            .alignment_metrics
+            .expect("alignment_metrics present");
+        assert_eq!(am_no_mask.quality_grade, AlignmentQualityGrade::Warning);
+        assert!(am_no_mask.reasons.iter().any(|r| r.contains("10.00")));
+    }
