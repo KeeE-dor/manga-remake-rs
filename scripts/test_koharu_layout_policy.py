@@ -400,6 +400,64 @@ class ComposeGeometryTests(unittest.TestCase):
         # Unchanged background far from stroke stays untouched
         self.assertEqual(int(mask[60, 35]), 0)
 
+    def test_shifted_unchanged_art_blocks_false_ctd_but_keeps_real_text(self):
+        h, w = 180, 180
+        base = np.full((h, w, 3), 245, dtype=np.uint8)
+        top = np.full((h, w, 3), 245, dtype=np.uint8)
+        # Region 1 (top-left): curved eyelash artwork shifted by (-6, -5) in top (version diff)
+        kl.cv2.ellipse(base, (55, 55), (26, 10), -15, 190, 350, (15, 15, 15), 5)
+        kl.cv2.ellipse(top, (49, 50), (26, 10), -15, 190, 350, (15, 15, 15), 5)
+        # Region 2 (bottom-right): real text replaced (JP vertical bar -> CN cross)
+        kl.cv2.rectangle(base, (120, 115), (128, 155), (15, 15, 15), -1)
+        kl.cv2.rectangle(top, (112, 130), (152, 138), (15, 15, 15), -1)
+
+        prior = np.zeros((h, w), dtype=np.uint8)
+        prior[36:66, 28:82] = 255   # false CTD on eyelash
+        prior[110:160, 108:156] = 255  # true CTD on text
+        raw = [[], [], [], []]
+        translated = [[], [], [], []]
+
+        mask, _text = kl.compose(base, top, raw, translated, prior)
+        # Shifted eyelash must be rejected (0 covered), while real text is preserved
+        self.assertEqual(int(np.count_nonzero(mask[36:66, 28:82] >= 128)), 0)
+        self.assertTrue((mask[115:155, 120:128] == 255).all())
+
+    def test_apply_roma_warp_fixes_global_scale_and_validates_homography(self):
+        h, w = 240, 200
+        base = np.full((h, w, 3), 240, dtype=np.uint8)
+        # Draw structured manga-like grid & shapes so MAE reflects geometric alignment clearly
+        for y in range(20, h - 20, 32):
+            kl.cv2.line(base, (16, y), (w - 16, y), (25, 25, 25), 3)
+        for x in range(20, w - 20, 32):
+            kl.cv2.line(base, (x, 16), (x, h - 16), (25, 25, 25), 3)
+        # Create `top` by scaling base by 1.02x around center and shifting by (+2, -2)
+        cx, cy = w * 0.5, h * 0.5
+        M_true = np.float32([
+            [1.02, 0.0, cx * (1.0 - 1.02) + 2.0],
+            [0.0, 1.02, cy * (1.0 - 1.02) - 2.0],
+        ])
+        top = kl.cv2.warpAffine(base, M_true, (w, h), flags=kl.cv2.INTER_CUBIC, borderMode=kl.cv2.BORDER_REPLICATE)
+
+        # Build exact RoMa warp_AB grid mapping base coords -> top coords in [-1, 1]
+        ph, pw = 60, 50
+        yy, xx = np.mgrid[:ph, :pw]
+        bx = (xx + 0.5) / pw * w
+        by = (yy + 0.5) / ph * h
+        tx = M_true[0, 0] * bx + M_true[0, 1] * by + M_true[0, 2]
+        ty = M_true[1, 0] * bx + M_true[1, 1] * by + M_true[1, 2]
+        warp = np.stack([tx / w * 2.0 - 1.0, ty / h * 2.0 - 1.0], axis=-1).astype(np.float32)
+        conf = np.full((ph, pw), 0.95, dtype=np.float32)
+
+        raw = [[], [], [], []]
+        aligned = kl._apply_roma_warp(base, top, raw, warp, conf)
+        mae_before = float(np.mean(np.abs(base.astype(np.int16) - top.astype(np.int16))))
+        mae_after = float(np.mean(np.abs(base.astype(np.int16) - aligned.astype(np.int16))))
+        self.assertLess(mae_after, mae_before * 0.35)
+
+        # Extreme homography must be rejected by guard
+        bad_H = np.float32([[1.4, 0.0, 0.0], [0.0, 1.4, 0.0], [0.0, 0.0, 1.0]])
+        self.assertFalse(kl._is_valid_homography(bad_H, w, h))
+
 
 if __name__ == '__main__':
     unittest.main()

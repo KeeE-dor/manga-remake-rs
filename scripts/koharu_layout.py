@@ -462,7 +462,35 @@ def _find_owner_room(region, reg_bbox, room_parents):
     return best_idx, best_ov
 
 
-def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, active_room_indices, r):
+def _is_shifted_unchanged_art(mask_sub, bbox, base_gray, top_gray, strong_zero, pad=12):
+    y0, y1, x0, x1 = bbox
+    bh, bw = y1 - y0, x1 - x0
+    h, w = base_gray.shape[:2]
+    if bh < 8 or bw < 8 or bh * bw > int(h * w * 0.25):
+        return False
+    sy0, sy1 = max(0, y0 - pad), min(h, y1 + pad)
+    sx0, sx1 = max(0, x0 - pad), min(w, x1 + pad)
+    b_tpl = base_gray[y0:y1, x0:x1]
+    t_win = top_gray[sy0:sy1, sx0:sx1]
+    if t_win.shape[0] < bh or t_win.shape[1] < bw or float(b_tpl.std()) < 8.0:
+        return False
+    res = cv2.matchTemplate(t_win, b_tpl, cv2.TM_CCOEFF_NORMED)
+    _, ncc, _, loc = cv2.minMaxLoc(res)
+    dx = (sx0 + loc[0]) - x0
+    dy = (sy0 + loc[1]) - y0
+    if ncc < 0.80 or float(np.hypot(dx, dy)) < 2.0:
+        return False
+    t_zero = top_gray[y0:y1, x0:x1]
+    t_best = t_win[loc[1]:loc[1] + bh, loc[0]:loc[0] + bw]
+    mae0 = float(np.mean(np.abs(b_tpl.astype(np.int16) - t_zero.astype(np.int16))[mask_sub]))
+    mae1 = float(np.mean(np.abs(b_tpl.astype(np.int16) - t_best.astype(np.int16))[mask_sub]))
+    if mae0 <= 1.0 or mae1 >= mae0 * 0.72:
+        return False
+    _, st_best = _strong_ink_mask(b_tpl, t_best)
+    return int(np.count_nonzero(st_best & mask_sub)) <= strong_zero * 0.30
+
+
+def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, base_gray, top_gray, active_room_indices, r):
     h, w = strong.shape[:2]
     prior_bin = (prior >= 128) & (~active_bubble_union)
     recovered_out = np.zeros((h, w), dtype=bool)
@@ -480,7 +508,8 @@ def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, act
             int(stats[i, cv2.CC_STAT_HEIGHT]),
         )
         sub_comp = labels[y:y + rh, x:x + rw] == i
-        if np.count_nonzero(strong[y:y + rh, x:x + rw] & sub_comp) < max(3, area * 0.012):
+        strong_cnt = int(np.count_nonzero(strong[y:y + rh, x:x + rw] & sub_comp))
+        if strong_cnt < max(3, area * 0.012):
             continue
         comp_bbox = (y, y + rh, x, x + rw)
         best_idx, best_ov = None, 0
@@ -492,7 +521,7 @@ def _collect_changed_prior(prior, room_parents, active_bubble_union, strong, act
                 best_idx, best_ov = idx, ov
         if best_idx is not None and best_ov >= 0.35 * area:
             active_room_indices.add(best_idx)
-        else:
+        elif not _is_shifted_unchanged_art(sub_comp, comp_bbox, base_gray, top_gray, strong_cnt):
             recovered_out[y:y + rh, x:x + rw] |= sub_comp
     if not recovered_out.any():
         return recovered_out
@@ -520,8 +549,13 @@ def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_g
                 inside = owner_idx is not None and ov >= 0.40 * n
                 sl = _bbox_slices(g_bbox, r + 2, h, w)
                 nearby_s = grow(glyph[sl], r)
-                if np.count_nonzero(strong[sl] & nearby_s) < max(3, n * (0.012 if inside or kind == TEXT else 0.06)):
+                strong_cnt = int(np.count_nonzero(strong[sl] & nearby_s))
+                if strong_cnt < max(3, n * (0.012 if inside or kind == TEXT else 0.06)):
                     continue
+                if not inside:
+                    sl_bbox = (sl[0].start, sl[0].stop, sl[1].start, sl[1].stop)
+                    if _is_shifted_unchanged_art(nearby_s, sl_bbox, base_gray, top_gray, strong_cnt):
+                        continue
                 text[sl] |= nearby_s
                 outline_s = edge_hi[sl] & nearby_s
                 if inside:
@@ -539,7 +573,9 @@ def _collect_changed_regions(raw, translated, rooms, room_parents, prior, base_g
     active_bubble_union = np.zeros((h, w), dtype=bool)
     for idx in active_room_indices:
         active_bubble_union |= room_parents[idx][0]
-    prior_pad = _collect_changed_prior(prior, room_parents, active_bubble_union, strong, active_room_indices, r)
+    prior_pad = _collect_changed_prior(
+        prior, room_parents, active_bubble_union, strong, base_gray, top_gray, active_room_indices, r
+    )
     if prior_pad.any():
         non_plain_cover |= prior_pad
         text |= prior_pad
@@ -676,6 +712,99 @@ def _solidify_panel_mask(panel, atomic_regions):
     return paste
 
 
+def _sample_roma_correspondences(sel, warp, h, w, max_pts):
+    ph, pw = sel.shape[:2]
+    ys, xs = np.where(sel)
+    if xs.size == 0:
+        return None, None
+    step = max(1, xs.size // max_pts)
+    ys, xs = ys[::step], xs[::step]
+    p_base = np.stack([(xs + 0.5) / pw * w, (ys + 0.5) / ph * h], axis=1).astype(np.float32)
+    p_top = np.stack([(warp[ys, xs, 0] + 1.0) * 0.5 * w, (warp[ys, xs, 1] + 1.0) * 0.5 * h], axis=1).astype(np.float32)
+    return p_base, p_top
+
+
+def _is_valid_homography(H, w, h):
+    if H is None or not np.isfinite(H).all():
+        return False
+    corners = np.float32([[[0, 0]], [[w, 0]], [[w, h]], [[0, h]]])
+    mapped = cv2.perspectiveTransform(corners, H).reshape(4, 2)
+    if not cv2.isContourConvex(mapped.astype(np.float32)):
+        return False
+    area_ratio = cv2.contourArea(mapped) / max(1.0, float(w * h))
+    if not (0.85 <= area_ratio <= 1.15):
+        return False
+    max_shift = float(np.max(np.hypot(mapped[:, 0] - corners[:, 0, 0], mapped[:, 1] - corners[:, 0, 1])))
+    return max_shift <= min(w, h) * 0.08
+
+
+def _fit_panel_transform(sel, paste_mask, warp, dx, dy, h, w):
+    p_base, p_top = _sample_roma_correspondences(sel, warp, h, w, 4000)
+    p_bbox = _mask_bbox(paste_mask)
+    if p_base is not None and len(p_base) >= 128 and p_bbox is not None:
+        pw_box = max(1, p_bbox[3] - p_bbox[2])
+        ph_box = max(1, p_bbox[1] - p_bbox[0])
+        span_x = float(p_base[:, 0].max() - p_base[:, 0].min())
+        span_y = float(p_base[:, 1].max() - p_base[:, 1].min())
+        # Require points to span the panel before fitting 6-DOF affine to avoid corner leverage drift.
+        if span_x >= 0.30 * pw_box and span_y >= 0.30 * ph_box:
+            M, inl = cv2.estimateAffine2D(p_top, p_base, method=cv2.RANSAC, ransacReprojThreshold=1.5)
+            if M is not None and inl is not None and int(inl.sum()) >= 64:
+                sv = np.linalg.svd(M[:, :2], compute_uv=False)
+                if 0.95 <= float(sv[1]) and float(sv[0]) <= 1.05:
+                    return M.astype(np.float32)
+    tx, ty = float(np.median(dx[sel])), float(np.median(dy[sel]))
+    if float(np.hypot(tx, ty)) < 0.4:
+        return None
+    return np.float32([[1.0, 0.0, -tx], [0.0, 1.0, -ty]])
+
+
+def _apply_roma_warp(base, top, raw, warp, confidence):
+    h, w = base.shape[:2]
+    ph, pw = confidence.shape
+    y, x = np.mgrid[:ph, :pw]
+    dx = ((warp[:, :, 0] + 1.0) * 0.5 - (x + 0.5) / pw) * w
+    dy = ((warp[:, :, 1] + 1.0) * 0.5 - (y + 0.5) / ph) * h
+    valid = (confidence > 0.65) & (np.hypot(dx, dy) < min(w, h) * 0.04)
+    for glyph in raw[TEXT] + raw[EFFECT]:
+        valid &= ~cv2.resize(glyph.astype(np.uint8), (pw, ph)).astype(bool)
+    if int(valid.sum()) < 128:
+        return top.copy()
+    a_gray = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
+    b_gray = cv2.cvtColor(top, cv2.COLOR_RGB2GRAY)
+    valid_full = cv2.resize(valid.astype(np.uint8), (w, h)) > 0
+    result = top.copy()
+    # Tier 1: global RANSAC homography to remove residual page-wide scale/rotation and cover border bubbles.
+    p_base, p_top = _sample_roma_correspondences(valid, warp, h, w, 8000)
+    if p_base is not None and len(p_base) >= 128:
+        H, inl = cv2.findHomography(p_top, p_base, cv2.RANSAC, 1.5)
+        if inl is not None and int(inl.sum()) >= 64 and _is_valid_homography(H, w, h):
+            cand = cv2.warpPerspective(top, H, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+            if cv2.absdiff(a_gray, cv2.cvtColor(cand, cv2.COLOR_RGB2GRAY))[valid_full].mean() + 0.02 < cv2.absdiff(a_gray, b_gray)[valid_full].mean():
+                result = cand
+    # Tier 2: per-panel RANSAC affine (with translation fallback) warped directly from `top` (single resample).
+    panels = raw[PANEL]
+    atomic_regions = _build_atomic_text_regions(raw, h, w) if panels else []
+    cur_gray = cv2.cvtColor(result, cv2.COLOR_RGB2GRAY)
+    for panel in panels or [np.ones((h, w), bool)]:
+        paste_mask = _solidify_panel_mask(panel, atomic_regions) if panels else panel
+        sel = valid & (cv2.resize(paste_mask.astype(np.uint8), (pw, ph)) > 0)
+        if int(sel.sum()) < 128:
+            continue
+        matrix = _fit_panel_transform(sel, paste_mask, warp, dx, dy, h, w)
+        if matrix is None:
+            continue
+        candidate = cv2.warpAffine(top, matrix, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        keep = paste_mask & valid_full
+        if not keep.any():
+            continue
+        cand_gray = cv2.cvtColor(candidate, cv2.COLOR_RGB2GRAY)
+        if cv2.absdiff(a_gray, cand_gray)[keep].mean() + 0.12 < cv2.absdiff(a_gray, cur_gray)[keep].mean():
+            result[paste_mask] = candidate[paste_mask]
+            cur_gray[paste_mask] = cand_gray[paste_mask]
+    return result
+
+
 @torch.inference_mode()
 def refine(base,top,raw,root,detector=None):
     global _KEEP_BOTH_OOM_DISABLED, _ROMA_DEVICE
@@ -728,33 +857,7 @@ def refine(base,top,raw,root,detector=None):
             _release_cuda()
     if warp.ndim!=3 or warp.shape[-1]!=2 or confidence.shape!=warp.shape[:2]:
         raise ValueError('unexpected RoMa shape')
-    # Exclude lettering. A coherent residual translation per panel preserves strokes.
-    ph,pw=confidence.shape
-    y,x=np.mgrid[:ph,:pw]
-    dx=((warp[:,:,0]+1)*.5-(x+.5)/pw)*w
-    dy=((warp[:,:,1]+1)*.5-(y+.5)/ph)*h
-    valid=(confidence>.65)&(np.hypot(dx,dy)<min(w,h)*.025)
-    for glyph in raw[TEXT]+raw[EFFECT]:
-        valid&=~cv2.resize(glyph.astype(np.uint8),(pw,ph)).astype(bool)
-    a=cv2.cvtColor(base,cv2.COLOR_RGB2GRAY)
-    b=cv2.cvtColor(top,cv2.COLOR_RGB2GRAY)
-    result=top.copy()
-    panels = raw[PANEL]
-    atomic_regions = _build_atomic_text_regions(raw, h, w) if panels else []
-    for panel in panels or [np.ones((h,w),bool)]:
-        paste_mask = _solidify_panel_mask(panel, atomic_regions) if panels else panel
-        sel=valid & (cv2.resize(paste_mask.astype(np.uint8),(pw,ph))>0)
-        if sel.sum()<128: continue
-        tx,ty=np.median(dx[sel]),np.median(dy[sel])
-        if np.hypot(tx,ty)<.4: continue
-        matrix=np.float32([[1,0,-tx],[0,1,-ty]])
-        candidate=cv2.warpAffine(top,matrix,(w,h),flags=cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
-        keep=paste_mask & (cv2.resize(valid.astype(np.uint8),(w,h))>0)
-        err=cv2.absdiff(a,b)[keep]
-        alt=cv2.absdiff(a,cv2.cvtColor(candidate,cv2.COLOR_RGB2GRAY))[keep]
-        if err.size and alt.mean()+.25<err.mean():
-            result[paste_mask]=candidate[paste_mask]
-    return result
+    return _apply_roma_warp(base, top, raw, warp, confidence)
 
 def read_bytes(stream,n):
     data=stream.read(n)
