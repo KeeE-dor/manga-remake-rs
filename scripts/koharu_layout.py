@@ -967,12 +967,15 @@ def refine(base,top,raw,root,detector=None):
     keep_both = use_cuda and _should_keep_both_on_cuda()
     if not keep_both and detector is not None and detector.device in ('cuda', 'mps'):
         detector.move_to('cpu')
-    model=load_roma(root)
+    model = None
     try:
         if use_cuda:
             torch.set_float32_matmul_precision("highest")
         def _run_match():
+            nonlocal model
             global _ROMA_DEVICE
+            if model is None:
+                model = load_roma(root)
             if _ROMA_DEVICE != target_device:
                 model.to(target_device)
                 _ROMA_DEVICE = target_device
@@ -995,7 +998,8 @@ def refine(base,top,raw,root,detector=None):
                 raise
             if detector is not None and detector.device == 'mps':
                 detector.move_to('cpu')
-            model.to('cpu')
+            if model is not None:
+                model.to('cpu')
             _set_roma_device('cpu')
             _ROMA_DEVICE = 'cpu'
             _release_cuda()
@@ -1006,7 +1010,8 @@ def refine(base,top,raw,root,detector=None):
         del pred
     finally:
         if use_gpu and not keep_both:
-            model.to('cpu')
+            if model is not None:
+                model.to('cpu')
             _set_roma_device('cpu')
             _ROMA_DEVICE = 'cpu'
             _release_cuda()

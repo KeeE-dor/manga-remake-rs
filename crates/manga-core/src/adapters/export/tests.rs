@@ -154,6 +154,42 @@
     }
 
     #[test]
+    fn test_image_exporter_allows_ctd_dual_empty_mask() {
+        let dir = make_temp_dir("ctd_dual_empty");
+        let mut layers = make_sample_layers();
+        layers.mask = Some(GrayImage::new(16, 16));
+        layers.reports.push(StageReport {
+            page_id: make_page_id("03.png"),
+            stage: PipelineStage::Segment,
+            requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
+            actual_algorithm: "ctd_dual".to_string(),
+            device: "ctd".to_string(),
+            elapsed_ms: 1,
+            warning_codes: Vec::new(),
+            fallback_reason: None,
+            align_metrics: None,
+            alignment_metrics: None,
+            details: Some("ctd_dual".to_string()),
+        });
+        assert!(!is_blank_project(&layers));
+        let exporter = ImageExporter::new();
+        let plan = OutputPlan {
+            page_id: make_page_id("03.png"),
+            output_root: dir.clone(),
+            relative_path: PathBuf::from("03.png"),
+            format_ext: "png".to_string(),
+            jpeg_quality: 95,
+            conflict_policy: ConflictPolicy::FailOnConflict,
+        };
+        let manifest = exporter
+            .export(&layers, &plan, &RunContext::new())
+            .expect("ctd_dual empty mask should export");
+        assert_eq!(manifest.written_files.len(), 1);
+        assert!(manifest.written_files[0].is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_layered_dir_exporter_preserves_unblended_top_and_legacy_bg_compat() {
         let dir = make_temp_dir("layered");
         let layers = make_sample_layers();
@@ -335,5 +371,99 @@
 
         // Outside sentinel untouched
         assert_eq!(fs::read(&outside_file).expect("read sentinel"), b"KEEP_RAW");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_image_exporter_allows_ctd_fallback_empty_mask_and_blocks_skipped_or_blank() {
+        let dir = make_temp_dir("ctd_fallback_empty");
+        let exporter = ImageExporter::new();
+        let ctx = RunContext::new();
+        let mk_plan = |name: &str| OutputPlan {
+            page_id: make_page_id(name),
+            output_root: dir.clone(),
+            relative_path: PathBuf::from(name),
+            format_ext: "png".to_string(),
+            jpeg_quality: 95,
+            conflict_policy: ConflictPolicy::FailOnConflict,
+        };
+
+        // 1. ctd_fallback with fallback_reason + all-zero mask is a valid textless page.
+        let mut fallback_layers = make_sample_layers();
+        fallback_layers.mask = Some(GrayImage::new(16, 16));
+        fallback_layers.reports.push(StageReport {
+            page_id: make_page_id("fallback.png"),
+            stage: PipelineStage::Segment,
+            requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
+            actual_algorithm: "ctd_fallback".to_string(),
+            device: "ctd".to_string(),
+            elapsed_ms: 2,
+            warning_codes: vec!["segment.koharu_fallback_ctd".to_string()],
+            fallback_reason: Some("koharu unavailable".to_string()),
+            align_metrics: None,
+            alignment_metrics: None,
+            details: None,
+        });
+        assert!(!is_blank_project(&fallback_layers));
+        let manifest = exporter
+            .export(&fallback_layers, &mk_plan("fallback.png"), &ctx)
+            .expect("ctd_fallback empty mask should export");
+        assert_eq!(manifest.written_files.len(), 1);
+        assert!(manifest.written_files[0].is_file());
+
+        // 2. poor_alignment skipped prediction + all-zero mask must still be blocked.
+        let mut poor_align_layers = make_sample_layers();
+        poor_align_layers.mask = Some(GrayImage::new(16, 16));
+        poor_align_layers.reports.push(StageReport {
+            page_id: make_page_id("poor.png"),
+            stage: PipelineStage::Segment,
+            requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
+            actual_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
+            device: "cpu".to_string(),
+            elapsed_ms: 1,
+            warning_codes: vec!["overlay.poor_alignment".to_string()],
+            fallback_reason: None,
+            align_metrics: None,
+            alignment_metrics: None,
+            details: Some("poor_alignment".to_string()),
+        });
+        assert!(is_blank_project(&poor_align_layers));
+        let err = exporter
+            .export(&poor_align_layers, &mk_plan("poor.png"), &ctx)
+            .expect_err("poor_alignment empty mask must be blocked");
+        assert_eq!(err.code, ErrorCode::InvalidConfig);
+
+        // 3. MASK_BLANK_PROJECT + all-zero mask must still be blocked.
+        let mut blank_layers = make_sample_layers();
+        blank_layers.mask = Some(GrayImage::new(16, 16));
+        blank_layers.reports.push(StageReport {
+            page_id: make_page_id("blank.png"),
+            stage: PipelineStage::Segment,
+            requested_algorithm: ids::MASK_BLANK_PROJECT.to_string(),
+            actual_algorithm: ids::MASK_BLANK_PROJECT.to_string(),
+            device: "cpu".to_string(),
+            elapsed_ms: 0,
+            warning_codes: Vec::new(),
+            fallback_reason: None,
+            align_metrics: None,
+            alignment_metrics: None,
+            details: None,
+        });
+        assert!(is_blank_project(&blank_layers));
+        let err = exporter
+            .export(&blank_layers, &mk_plan("blank.png"), &ctx)
+            .expect_err("MASK_BLANK_PROJECT must be blocked");
+        assert_eq!(err.code, ErrorCode::InvalidConfig);
+
+        // 4. Empty reports + all-zero mask must still be blocked.
+        let mut empty_reports_layers = make_sample_layers();
+        empty_reports_layers.mask = Some(GrayImage::new(16, 16));
+        empty_reports_layers.reports.clear();
+        assert!(is_blank_project(&empty_reports_layers));
+        let err = exporter
+            .export(&empty_reports_layers, &mk_plan("empty.png"), &ctx)
+            .expect_err("empty reports with all-zero mask must be blocked");
+        assert_eq!(err.code, ErrorCode::InvalidConfig);
+
         let _ = fs::remove_dir_all(&dir);
     }

@@ -248,6 +248,18 @@ pub(super) fn align_and_refine_stage(
                 aligned.report.fallback_reason.as_deref(),
             );
         }
+        if am.quality_grade != AlignmentQualityGrade::Good
+            && !aligned
+                .report
+                .warning_codes
+                .iter()
+                .any(|w| w == WARN_ALIGN_NEEDS_REVIEW)
+        {
+            aligned
+                .report
+                .warning_codes
+                .push(WARN_ALIGN_NEEDS_REVIEW.to_string());
+        }
     }
 
     Ok(AlignStageOutput {

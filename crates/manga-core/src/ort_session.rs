@@ -101,15 +101,13 @@ pub fn build_session_with_device(
     }
 
     let env = shared_env()?;
+    let _ = error_on_ep_failure;
 
     #[cfg(any(windows, target_os = "macos"))]
     if prefer_gpu {
         match try_gpu_session(&env, model_path) {
             Ok((session, kind)) => return Ok((session, kind, None)),
             Err(gpu_err) => {
-                if error_on_ep_failure {
-                    return Err(CoreError::Ort(format!("GPU EP 初始化失败: {gpu_err}")));
-                }
                 let cpu_session = build_cpu_session(&env, model_path).map_err(|cpu_err| {
                     CoreError::Ort(format!("{gpu_err}; CPU fallback: {cpu_err}"))
                 })?;
@@ -121,7 +119,7 @@ pub fn build_session_with_device(
     }
 
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let _ = (prefer_gpu, error_on_ep_failure);
+    let _ = prefer_gpu;
 
     let session = build_cpu_session(&env, model_path).map_err(CoreError::Ort)?;
     Ok((session, DeviceKind::Cpu, None))

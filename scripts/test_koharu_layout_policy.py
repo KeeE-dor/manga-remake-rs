@@ -260,6 +260,35 @@ class KeepBothOnCudaPolicyTests(unittest.TestCase):
         with mock.patch.object(kl.torch.cuda, 'is_available', return_value=True):
             self.assertFalse(kl._should_keep_both_on_cuda())
 
+    def test_refine_load_roma_cuda_oom_triggers_downgrade_and_retry(self):
+        os.environ['MANGA_LAYOUT_KEEP_BOTH_ON_CUDA'] = '1'
+        detector = _FakeDetector(device='cuda')
+        roma = _FakeRoMa(fail_first_oom=False)
+        base = np.zeros((4, 4, 3), dtype=np.uint8)
+        top = np.zeros((4, 4, 3), dtype=np.uint8)
+        raw = [[], [], [], []]
+
+        with mock.patch.object(
+            kl,
+            'load_roma',
+            side_effect=[kl.torch.cuda.OutOfMemoryError('CUDA out of memory'), roma],
+        ) as load_mock, \
+             mock.patch.object(kl, '_resolve_device', return_value='cuda'), \
+             mock.patch.object(kl, '_release_cuda') as release_mock, \
+             mock.patch.object(kl.torch.cuda, 'is_available', return_value=True), \
+             mock.patch.object(kl.torch.cuda, 'is_bf16_supported', return_value=False), \
+             mock.patch.object(kl.torch, 'set_float32_matmul_precision'), \
+             mock.patch.object(kl.torch, 'autocast', return_value=contextlib.nullcontext()):
+            out = kl.refine(base, top, raw, Path('.'), detector=detector)
+
+        self.assertEqual(out.shape, top.shape)
+        self.assertTrue(kl._KEEP_BOTH_OOM_DISABLED)
+        self.assertEqual(load_mock.call_count, 2)
+        self.assertEqual(roma.match_calls, 1)
+        self.assertEqual(detector.moves, ['cpu'])
+        self.assertEqual(kl._ROMA_DEVICE, 'cpu')
+        self.assertGreaterEqual(release_mock.call_count, 2)
+
     def test_refine_keeps_both_on_cuda_when_no_oom(self):
         os.environ['MANGA_LAYOUT_KEEP_BOTH_ON_CUDA'] = '1'
         detector = _FakeDetector(device='cuda')

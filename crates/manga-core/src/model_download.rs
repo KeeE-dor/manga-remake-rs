@@ -4,6 +4,9 @@ use crate::adapters::onnx::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DOWNLOAD_BAK_NONCE: AtomicU64 = AtomicU64::new(0);
 
 pub const DEFAULT_REQUIRED_MODELS: &[&str] = &[
     "matcher_resnet50.onnx",
@@ -169,7 +172,8 @@ fn replace_file_atomically(src: &Path, dest: &Path) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("model");
-    let backup = dest.with_file_name(format!(".{name}.{}.bak", std::process::id()));
+    let nonce = DOWNLOAD_BAK_NONCE.fetch_add(1, Ordering::Relaxed);
+    let backup = dest.with_file_name(format!(".{name}.{}.{nonce}.bak", std::process::id()));
     if backup.exists() {
         let _ = std::fs::remove_file(&backup);
     }

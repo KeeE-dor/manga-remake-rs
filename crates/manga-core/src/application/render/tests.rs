@@ -647,6 +647,23 @@
             )
             .expect("preflight failure falls back");
         assert!(engine.layout_fallback_reason.is_some());
+
+        for perm_msg in [
+            "环境体检未通过：模型不可用",
+            "模型 koharu.safetensors 文件大小不符",
+            "模型 koharu.safetensors SHA-256 校验失败",
+            "脚本缺失或不存在",
+        ] {
+            let err = EngineError::new(
+                PipelineStage::Segment,
+                ErrorCode::ExternalToolFailed,
+                perm_msg,
+            );
+            assert!(
+                segment_stage::is_permanent_layout_error(&err),
+                "expected permanent layout error for: {perm_msg}"
+            );
+        }
     }
 
     struct BadXFeatMockAligner {
@@ -768,4 +785,9 @@
             .expect("alignment_metrics present");
         assert_eq!(am_no_mask.quality_grade, AlignmentQualityGrade::Warning);
         assert!(am_no_mask.reasons.iter().any(|r| r.contains("10.00")));
+        assert!(out_no_mask
+            .report
+            .warning_codes
+            .iter()
+            .any(|w| w == WARN_ALIGN_NEEDS_REVIEW));
     }

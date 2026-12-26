@@ -137,7 +137,9 @@ class Descriptor:
 class VGG(nn.Module):
     def forward(self, x):
         x = imagenet(x)
-        with torch.autocast(device_type="cuda", enabled=True, dtype=torch.bfloat16):
+        with torch.autocast(
+            device_type=device.type, enabled=(device.type == "cuda"), dtype=torch.bfloat16
+        ):
             feats = {}
             scale = 1
             for layer in self.layers:

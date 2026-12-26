@@ -325,10 +325,12 @@ fn is_blank_project(layers: &PageLayers) -> bool {
             && matches!(
                 r.actual_algorithm.as_str(),
                 "koharu_highres+hybrid"
+                    | "ctd_dual"
+                    | "ctd_fallback"
                     | ids::MASK_COMIC_TEXT_DETECTOR
                     | ids::MASK_HYBRID_TEXT_BUBBLE
             )
-            && r.fallback_reason.is_none()
+            && r.details.as_deref() != Some("poor_alignment")
     }) {
         return false;
     }
