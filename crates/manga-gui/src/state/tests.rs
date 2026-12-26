@@ -655,6 +655,7 @@
             preview: None,
             preview_open: false,
             preview_loading: false,
+            preview_owns_running: false,
             show_mask_overlay: false,
             show_issue_overlay: false,
             editor_stage_layer: crate::editor::EditorStageLayer::Output,
@@ -2652,6 +2653,7 @@
         // 1. open_editor_row_if_remade (!has_mrp) clears preview_loading & run_state.is_running.
         st.preview_loading = true;
         st.run_state.is_running = true;
+        st.preview_owns_running = true;
         st.open_editor_row_if_remade(0);
         assert!(!st.preview_loading);
         assert!(!st.run_state.is_running);
@@ -2659,6 +2661,7 @@
         // 2. close_editor clears preview_loading & run_state.is_running.
         st.preview_loading = true;
         st.run_state.is_running = true;
+        st.preview_owns_running = true;
         st.close_editor();
         assert!(!st.preview_loading);
         assert!(!st.run_state.is_running);
@@ -2667,6 +2670,7 @@
         st.selected_row = Some(0);
         st.preview_loading = true;
         st.run_state.is_running = true;
+        st.preview_owns_running = true;
         let session = EditorSession::new(
             0,
             raw_page,
@@ -2945,9 +2949,11 @@
         st.editor_save_in_flight = 1;
 
         let _ = st.runtime.event_tx.send(WorkerEvent::EditorPageSaved {
+            save_seq: 1,
             match_epoch: 3,
             row_idx: 0,
             png_path: PathBuf::from("01.png"),
+            mrp_path: PathBuf::from("01.mrp"),
             issue_pixel_count: 10,
             result: Err("disk full".to_string()),
         });
@@ -2962,9 +2968,11 @@
         // Stale match_epoch must NOT pollute editor_issue_pixels or editor_last_saved_path.
         st.editor_save_in_flight = 1;
         let _ = st.runtime.event_tx.send(WorkerEvent::EditorPageSaved {
+            save_seq: 1,
             match_epoch: 2,
             row_idx: 0,
             png_path: PathBuf::from("stale.png"),
+            mrp_path: PathBuf::from("stale.mrp"),
             issue_pixel_count: 999,
             result: Ok(()),
         });
@@ -3171,4 +3179,598 @@
         let ed2 = st.preview.as_ref().unwrap().editor.as_ref().unwrap();
         assert!(ed2.top_image.is_some());
         assert!(ed2.issue_image.is_some());
+    }
+
+    #[test]
+    fn test_preview_owns_running_protects_non_batch_job() {
+        let mut st = make_test_state();
+        // Simulate a non-batch job (e.g. match/rename) owning run_state.is_running.
+        st.run_state.is_running = true;
+        st.preview_loading = true;
+        st.preview_owns_running = false;
+        st.clear_preview_loading_state();
+        assert!(!st.preview_loading);
+        assert!(st.run_state.is_running);
+
+        // PreviewFinished must not clear is_running when preview_owns_running is false.
+        st.preview_seq = 1;
+        st.preview_loading = true;
+        st.preview_owns_running = false;
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
+            seq: 1,
+            data: PreviewData {
+                title: "01".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 8,
+                height: 8,
+                warning: None,
+                elapsed_ms: 5,
+                page_reports: Vec::new(),
+                editor: None,
+            },
+        });
+        assert!(st.poll_channels());
+        assert!(st.run_state.is_running);
+
+        // Preview JobError must also preserve is_running when preview_owns_running is false.
+        st.preview_seq = 2;
+        st.preview_loading = true;
+        st.preview_owns_running = false;
+        let _ = st.runtime.event_tx.send(WorkerEvent::JobError {
+            job_id: None,
+            preview_seq: Some(2),
+            message: "preview err".to_string(),
+            fatal: false,
+        });
+        assert!(st.poll_channels());
+        assert!(st.run_state.is_running);
+
+        // When preview owns is_running, clear_preview_loading_state resets it cleanly.
+        st.preview_loading = true;
+        st.preview_owns_running = true;
+        st.clear_preview_loading_state();
+        assert!(!st.run_state.is_running);
+        assert!(!st.preview_owns_running);
+    }
+
+    #[test]
+    fn test_editor_save_and_remake_mutual_exclusion_and_resume() {
+        let mut st = make_test_state();
+        let raw_page = PageRef {
+            path: PathBuf::from("raw/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        st.config.match_to_dir = PathBuf::from("raw");
+        st.match_items.push(MatchItem {
+            raw_page: raw_page.clone(),
+            match_page: Some(raw_page.clone()),
+            similarity: Some(0.9),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        let session = EditorSession::new(
+            0,
+            raw_page.clone(),
+            Some(raw_page.clone()),
+            RgbImage::new(8, 8),
+            RgbImage::new(8, 8),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        st.preview = Some(PreviewData {
+            title: "01".to_string(),
+            raw_image: None,
+            out_image: None,
+            mask_image: None,
+            width: 8,
+            height: 8,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(session),
+        });
+
+        // Active or queued remake blocks manual save.
+        st.editor_remake_active_row = Some(0);
+        assert!(st.save_current_editor_page_async().is_err());
+        st.editor_remake_active_row = None;
+        st.editor_remake_queue.push_back(0);
+        assert!(st.save_current_editor_page_async().is_err());
+
+        // Pending save defers dispatch_next_editor_remake until cleared.
+        let mrp_path = resolve_existing_project_path(&st.config.match_to_dir, &raw_page);
+        st.runtime.editor_pending_saves.lock().unwrap().insert(
+            mrp_path.clone(),
+            PendingSaveSnapshot {
+                save_seq: 1,
+                save_failed: false,
+                meta: ProjectMeta {
+                    version: 1,
+                    raw_path: raw_page.path.clone(),
+                    raw_region: raw_page.region,
+                    top_path: None,
+                    width: 8,
+                    height: 8,
+                    saved_png_path: None,
+                    edited: true,
+                    issue_pixel_count: Some(0),
+                },
+                base: Arc::new(RgbImage::new(8, 8)),
+                top: Arc::new(RgbImage::new(8, 8)),
+                mask: GrayImage::new(8, 8),
+                review_text: None,
+            },
+        );
+        st.dispatch_next_editor_remake();
+        assert_eq!(st.editor_remake_active_row, None);
+        assert_eq!(st.editor_remake_queue.front().copied(), Some(0));
+
+        // Once pending save finishes and EditorPageSaved arrives, queued remake resumes.
+        let (remake_tx, remake_rx) = flume::unbounded::<EditorRemakeRequest>();
+        st.runtime.editor_remake_tx = Some(remake_tx);
+        let cfg_v2 = ConfigV2::from_legacy(&st.config);
+        st.runtime.editor_remake_cfg_key = Some(format!("{cfg_v2:?}:{}", st.blank_patch()));
+        st.runtime.editor_pending_saves.lock().unwrap().remove(&mrp_path);
+        st.editor_save_in_flight = 1;
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorPageSaved {
+            save_seq: 1,
+            match_epoch: st.match_epoch,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            mrp_path,
+            issue_pixel_count: 0,
+            result: Ok(()),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.editor_remake_active_row, Some(0));
+        assert!(remake_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn test_batch_page_finished_evicts_prefetch_and_clean_preview() {
+        let mut st = make_test_state();
+        let raw_page = PageRef {
+            path: PathBuf::from("raw/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        let mk_preview = |dirty: bool| {
+            let mut session = EditorSession::new(
+                0,
+                raw_page.clone(),
+                None,
+                RgbImage::new(8, 8),
+                RgbImage::new(8, 8),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            session.dirty = dirty;
+            PreviewData {
+                title: "01".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 8,
+                height: 8,
+                warning: None,
+                elapsed_ms: 1,
+                page_reports: Vec::new(),
+                editor: Some(session),
+            }
+        };
+        st.active_job_id = 42;
+        st.active_tab = ActiveTab::Remake;
+        st.editor_prefetch_gen = 5;
+        st.editor_prefetch_cache.push_back((0, mk_preview(false)));
+        st.preview = Some(mk_preview(false));
+        st.preview_open = true;
+
+        let outcome = PageOutcome {
+            page_id: page_id_from_ref(&raw_page),
+            status: PageOutcomeStatus::Succeeded,
+            output_paths: Vec::new(),
+            error_code: None,
+            message: None,
+            retryable: false,
+            elapsed_ms: 10,
+        };
+        let _ = st.runtime.event_tx.send(WorkerEvent::BatchPageFinished {
+            job_id: 42,
+            row_idx: 0,
+            outcome: outcome.clone(),
+            reports: Vec::new(),
+            mrp_saved: true,
+            issue_pixel_count: Some(0),
+        });
+        assert!(st.poll_channels());
+        assert_eq!(st.editor_prefetch_gen, 6);
+        assert!(st.editor_prefetch_cache.is_empty());
+        assert!(st.preview.is_none());
+
+        // Dirty current preview must NOT be discarded by BatchPageFinished.
+        st.preview = Some(mk_preview(true));
+        let _ = st.runtime.event_tx.send(WorkerEvent::BatchPageFinished {
+            job_id: 42,
+            row_idx: 0,
+            outcome,
+            reports: Vec::new(),
+            mrp_saved: true,
+            issue_pixel_count: Some(0),
+        });
+        assert!(st.poll_channels());
+        assert!(st.preview.is_some());
+    }
+
+    #[test]
+    fn test_editor_page_saved_seq_ordering_and_failed_pending_snapshot() {
+        let mut st = make_test_state();
+        let raw_page = PageRef {
+            path: PathBuf::from("raw/01.png"),
+            region: CropRegion::Full,
+            display_name: "01".to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from("01.png"),
+            content_fingerprint: None,
+        };
+        let mut session = EditorSession::new(
+            0,
+            raw_page.clone(),
+            None,
+            RgbImage::new(8, 8),
+            RgbImage::new(8, 8),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        session.last_save_seq = 5;
+        session.dirty = false;
+        st.preview = Some(PreviewData {
+            title: "01".to_string(),
+            raw_image: None,
+            out_image: None,
+            mask_image: None,
+            width: 8,
+            height: 8,
+            warning: None,
+            elapsed_ms: 1,
+            page_reports: Vec::new(),
+            editor: Some(session),
+        });
+        st.match_epoch = 2;
+        st.editor_saved_rows.insert(0);
+        let missing_mrp = PathBuf::from("nonexistent_test_01.mrp");
+        st.runtime.editor_pending_saves.lock().unwrap().insert(
+            missing_mrp.clone(),
+            PendingSaveSnapshot {
+                save_seq: 5,
+                save_failed: true,
+                meta: ProjectMeta {
+                    version: 1,
+                    raw_path: raw_page.path.clone(),
+                    raw_region: raw_page.region,
+                    top_path: None,
+                    width: 8,
+                    height: 8,
+                    saved_png_path: None,
+                    edited: true,
+                    issue_pixel_count: Some(0),
+                },
+                base: Arc::new(RgbImage::new(8, 8)),
+                top: Arc::new(RgbImage::new(8, 8)),
+                mask: GrayImage::new(8, 8),
+                review_text: None,
+            },
+        );
+
+        // Older save_seq (3 < 5) error must NOT dirty the newer saved session,
+        // while missing mrp_path is removed from editor_saved_rows.
+        st.editor_save_in_flight = 1;
+        let _ = st.runtime.event_tx.send(WorkerEvent::EditorPageSaved {
+            save_seq: 3,
+            match_epoch: 2,
+            row_idx: 0,
+            png_path: PathBuf::from("01.png"),
+            mrp_path: missing_mrp.clone(),
+            issue_pixel_count: 0,
+            result: Err("old write err".to_string()),
+        });
+        assert!(st.poll_channels());
+        assert!(!st.preview.as_ref().unwrap().editor.as_ref().unwrap().dirty);
+        assert!(!st.editor_saved_rows.contains(&0));
+        // Failed pending snapshot stays in map until folder changes.
+        assert!(st
+            .runtime
+            .editor_pending_saves
+            .lock()
+            .unwrap()
+            .get(&missing_mrp)
+            .is_some_and(|s| s.save_failed));
+        st.change_folder(PathBuf::from("other_raw"), true);
+        assert!(st.runtime.editor_pending_saves.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_failed_pending_save_snapshot_does_not_block_or_deadlock_editor_remake() {
+        let mut st = make_test_state();
+        st.runtime.capabilities = CapabilityRegistry::default();
+        st.config.match_to_dir = PathBuf::from("raw");
+        let mk_page = |name: &str| PageRef {
+            path: PathBuf::from(format!("raw/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let p0 = mk_page("01");
+        let p1 = mk_page("02");
+        st.match_items.push(MatchItem {
+            raw_page: p0.clone(),
+            match_page: Some(p0.clone()),
+            similarity: Some(0.95),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        st.match_items.push(MatchItem {
+            raw_page: p1.clone(),
+            match_page: Some(p1.clone()),
+            similarity: Some(0.95),
+            source: MatchSource::Auto,
+            decision: None,
+        });
+        let (remake_tx, remake_rx) = flume::unbounded::<EditorRemakeRequest>();
+        st.runtime.editor_remake_tx = Some(remake_tx);
+        let cfg_v2 = ConfigV2::from_legacy(&st.config);
+        st.runtime.editor_remake_cfg_key = Some(format!("{cfg_v2:?}:{}", st.blank_patch()));
+
+        let mk_snap = |raw_page: &PageRef, save_seq: u64, save_failed: bool| PendingSaveSnapshot {
+            save_seq,
+            save_failed,
+            meta: ProjectMeta {
+                version: 1,
+                raw_path: raw_page.path.clone(),
+                raw_region: raw_page.region,
+                top_path: None,
+                width: 8,
+                height: 8,
+                saved_png_path: None,
+                edited: true,
+                issue_pixel_count: Some(0),
+            },
+            base: Arc::new(RgbImage::new(8, 8)),
+            top: Arc::new(RgbImage::new(8, 8)),
+            mask: GrayImage::new(8, 8),
+            review_text: None,
+        };
+
+        // 1. A failed snapshot (save_failed == true) must NOT block remake_current_editor_page.
+        let mrp0 = resolve_existing_project_path(&st.config.match_to_dir, &p0);
+        st.editor_save_seq = 4;
+        st.runtime
+            .editor_pending_saves
+            .lock()
+            .unwrap()
+            .insert(mrp0.clone(), mk_snap(&p0, 4, true));
+        st.selected_row = Some(0);
+        st.remake_current_editor_page();
+        assert_eq!(st.editor_remake_active_row, Some(0));
+        assert!(st.error_message.is_none());
+        let req0 = remake_rx.try_recv().expect("row 0 remake must dispatch");
+        assert_eq!(req0.row_idx, 0);
+        assert!(req0.max_save_seq >= 4);
+
+        // 2. A failed snapshot on a queued row must NOT deadlock dispatch_next_editor_remake.
+        let mrp1 = resolve_existing_project_path(&st.config.match_to_dir, &p1);
+        st.runtime
+            .editor_pending_saves
+            .lock()
+            .unwrap()
+            .insert(mrp1, mk_snap(&p1, 5, true));
+        st.editor_save_seq = 5;
+        st.editor_remake_active_row = None;
+        st.editor_remake_queue.push_back(1);
+        st.dispatch_next_editor_remake();
+        assert_eq!(st.editor_remake_active_row, Some(1));
+        assert!(st.editor_remake_queue.is_empty());
+        let req1 = remake_rx.try_recv().expect("row 1 queued remake must dispatch");
+        assert_eq!(req1.row_idx, 1);
+        assert!(req1.max_save_seq >= 5);
+
+        // 3. An in-flight snapshot (save_failed == false) still blocks remake_current_editor_page.
+        st.editor_remake_active_row = None;
+        st.runtime
+            .editor_pending_saves
+            .lock()
+            .unwrap()
+            .insert(mrp0, mk_snap(&p0, 6, false));
+        st.selected_row = Some(0);
+        st.remake_current_editor_page();
+        assert_eq!(st.editor_remake_active_row, None);
+        assert!(st.error_message.is_some());
+        assert!(remake_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn test_consecutive_previews_during_non_batch_job_preserve_running_state() {
+        let mut st = make_test_state();
+        st.runtime.capabilities = CapabilityRegistry::default();
+        st.config.match_to_dir = PathBuf::from("raw");
+        let mk_page = |name: &str| PageRef {
+            path: PathBuf::from(format!("raw/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        for (idx, name) in ["01", "02"].iter().enumerate() {
+            let p = mk_page(name);
+            st.match_items.push(MatchItem {
+                raw_page: p.clone(),
+                match_page: Some(p),
+                similarity: Some(0.95),
+                source: MatchSource::Auto,
+                decision: None,
+            });
+            st.editor_saved_rows.insert(idx);
+        }
+        let (worker_tx, worker_rx) = flume::unbounded();
+        st.runtime.editor_worker_tx = Some(worker_tx);
+        let cfg_v2 = ConfigV2::from_legacy(&st.config);
+        st.runtime.editor_worker_cfg_key = Some(format!("{cfg_v2:?}:{}", st.blank_patch()));
+
+        // Simulate a non-batch job (e.g. match/rename) running.
+        st.batch_lifecycle = BatchLifecycleState::Idle;
+        st.run_state.is_running = true;
+        st.preview_owns_running = false;
+        st.selected_row = Some(0);
+
+        // Trigger two consecutive .mrp preview loads while the non-batch job is active.
+        st.open_editor_row_if_remade(0);
+        assert!(st.preview_loading);
+        assert!(!st.preview_owns_running);
+        assert!(st.run_state.is_running);
+        assert!(st.has_non_preview_running_job());
+        assert!(!st.can_remake_current_editor_page());
+
+        st.open_editor_row_if_remade(1);
+        assert!(st.preview_loading);
+        assert!(!st.preview_owns_running);
+        assert!(st.run_state.is_running);
+        assert!(st.has_non_preview_running_job());
+        assert!(!st.can_remake_current_editor_page());
+        assert!(worker_rx.try_recv().is_ok());
+        assert!(worker_rx.try_recv().is_ok());
+
+        // editor_navigate_to must remain blocked while the non-batch job owns is_running.
+        st.editor_navigate_to(1, false);
+        assert_eq!(st.selected_row, Some(0));
+
+        // Preview completion must not clear run_state.is_running.
+        let seq = st.preview_seq;
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
+            seq,
+            data: PreviewData {
+                title: "02".to_string(),
+                raw_image: None,
+                out_image: None,
+                mask_image: None,
+                width: 8,
+                height: 8,
+                warning: None,
+                elapsed_ms: 3,
+                page_reports: Vec::new(),
+                editor: None,
+            },
+        });
+        assert!(st.poll_channels());
+        assert!(!st.preview_loading);
+        assert!(!st.preview_owns_running);
+        assert!(st.run_state.is_running);
+        assert!(st.has_non_preview_running_job());
+        assert!(!st.can_remake_current_editor_page());
+    }
+
+    #[test]
+    fn test_batch_page_finished_clears_failed_pending_save_snapshot_only() {
+        let mut st = make_test_state();
+        st.config.match_to_dir = PathBuf::from("raw");
+        st.active_job_id = 77;
+        let mk_page = |name: &str| PageRef {
+            path: PathBuf::from(format!("raw/{name}.png")),
+            region: CropRegion::Full,
+            display_name: name.to_string(),
+            source_root_id: "raw".to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let p0 = mk_page("01");
+        let p1 = mk_page("02");
+        for p in [&p0, &p1] {
+            st.match_items.push(MatchItem {
+                raw_page: p.clone(),
+                match_page: Some(p.clone()),
+                similarity: Some(0.95),
+                source: MatchSource::Auto,
+                decision: None,
+            });
+        }
+        let mk_snap = |page: &PageRef, save_seq: u64, save_failed: bool| PendingSaveSnapshot {
+            save_seq,
+            save_failed,
+            meta: ProjectMeta {
+                version: 1,
+                raw_path: page.path.clone(),
+                raw_region: page.region,
+                top_path: None,
+                width: 8,
+                height: 8,
+                saved_png_path: None,
+                edited: true,
+                issue_pixel_count: Some(0),
+            },
+            base: Arc::new(RgbImage::new(8, 8)),
+            top: Arc::new(RgbImage::new(8, 8)),
+            mask: GrayImage::new(8, 8),
+            review_text: None,
+        };
+
+        let mrp0 = resolve_existing_project_path(&st.config.match_to_dir, &p0);
+        let mrp1 = resolve_existing_project_path(&st.config.match_to_dir, &p1);
+        {
+            let mut pending = st.runtime.editor_pending_saves.lock().unwrap();
+            pending.insert(mrp0.clone(), mk_snap(&p0, 1, true));
+            pending.insert(mrp1.clone(), mk_snap(&p1, 2, false));
+        }
+
+        let mk_outcome = |page: &PageRef| PageOutcome {
+            page_id: page_id_from_ref(page),
+            status: PageOutcomeStatus::Succeeded,
+            output_paths: Vec::new(),
+            error_code: None,
+            message: None,
+            retryable: false,
+            elapsed_ms: 10,
+        };
+        let _ = st.runtime.event_tx.send(WorkerEvent::BatchPageFinished {
+            job_id: 77,
+            row_idx: 0,
+            outcome: mk_outcome(&p0),
+            reports: Vec::new(),
+            mrp_saved: true,
+            issue_pixel_count: Some(0),
+        });
+        let _ = st.runtime.event_tx.send(WorkerEvent::BatchPageFinished {
+            job_id: 77,
+            row_idx: 1,
+            outcome: mk_outcome(&p1),
+            reports: Vec::new(),
+            mrp_saved: true,
+            issue_pixel_count: Some(0),
+        });
+        assert!(st.poll_channels());
+
+        let pending = st.runtime.editor_pending_saves.lock().unwrap();
+        assert!(
+            !pending.contains_key(&mrp0),
+            "failed snapshot for batch-saved page must be evicted"
+        );
+        assert!(
+            pending.get(&mrp1).is_some_and(|s| !s.save_failed),
+            "in-flight non-failed save snapshot must not be evicted"
+        );
     }

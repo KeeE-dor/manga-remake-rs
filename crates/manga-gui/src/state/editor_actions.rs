@@ -50,9 +50,19 @@ impl AppState {
         "重嵌当前页"
     }
 
+    pub(crate) fn has_non_preview_running_job(&self) -> bool {
+        self.run_state.is_running && !self.preview_owns_running
+    }
+
+    fn has_in_flight_save_for(&self, mrp_path: &std::path::Path) -> bool {
+        self.runtime
+            .editor_pending_saves
+            .lock()
+            .is_ok_and(|pending| pending.get(mrp_path).is_some_and(|s| !s.save_failed))
+    }
+
     pub fn can_remake_current_editor_page(&self) -> bool {
-        if self.batch_lifecycle.is_active() || (self.run_state.is_running && !self.preview_loading)
-        {
+        if self.batch_lifecycle.is_active() || self.has_non_preview_running_job() {
             return false;
         }
         let Some(row_idx) = self.editor_active_row() else {
@@ -77,9 +87,10 @@ impl AppState {
     pub(crate) fn clear_preview_loading_state(&mut self) {
         if self.preview_loading {
             self.preview_loading = false;
-            if !self.batch_lifecycle.is_active() {
+            if self.preview_owns_running && !self.batch_lifecycle.is_active() {
                 self.run_state.is_running = false;
             }
+            self.preview_owns_running = false;
         }
     }
 
@@ -143,12 +154,7 @@ impl AppState {
             return;
         };
         let mrp_path = resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page);
-        if self
-            .runtime
-            .editor_pending_saves
-            .lock()
-            .is_ok_and(|pending| pending.contains_key(&mrp_path))
-        {
+        if self.has_in_flight_save_for(&mrp_path) {
             let msg = "当前页后台保存进行中，请稍候再点重嵌".to_string();
             self.error_message = Some(msg.clone());
             self.status_message = msg;
@@ -204,15 +210,21 @@ impl AppState {
             return;
         }
         while let Some(next_row) = self.editor_remake_queue.pop_front() {
-            let valid = self
-                .match_items
-                .get(next_row)
-                .is_some_and(|item| item.match_page.is_some());
-            if valid {
-                self.editor_remake_active_row = Some(next_row);
-                self.dispatch_editor_remake(next_row);
+            let Some(item) = self.match_items.get(next_row) else {
+                continue;
+            };
+            if item.match_page.is_none() {
+                continue;
+            }
+            let mrp_path =
+                resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page);
+            if self.has_in_flight_save_for(&mrp_path) {
+                self.editor_remake_queue.push_front(next_row);
                 return;
             }
+            self.editor_remake_active_row = Some(next_row);
+            self.dispatch_editor_remake(next_row);
+            return;
         }
     }
 
@@ -364,8 +376,15 @@ impl AppState {
                             .map_err(|e| format!("保存轻量化工程 (.mrp) 失败: {e}"))?;
                             Ok(())
                         })();
-                        if let Ok(mut pending) = pending_saves.lock() {
-                            pending.remove(&mrp_path);
+                        if save_res.is_ok() {
+                            if let Ok(mut pending) = pending_saves.lock() {
+                                if pending
+                                    .get(&mrp_path)
+                                    .is_some_and(|s| s.save_seq <= req.max_save_seq)
+                                {
+                                    pending.remove(&mrp_path);
+                                }
+                            }
                         }
                         if let Err(err) = save_res {
                             let _ = worker_tx.send(WorkerEvent::EditorRemakePageFinished {
@@ -444,6 +463,7 @@ impl AppState {
         if let Some(worker) = &self.runtime.editor_remake_tx {
             let _ = worker.send(EditorRemakeRequest {
                 gen: self.editor_remake_gen,
+                max_save_seq: self.editor_save_seq,
                 row_idx,
                 raw_page: item.raw_page,
                 top_page: Some(matched),
@@ -484,7 +504,8 @@ impl AppState {
         prefer_project: bool,
     ) {
         let batch_active = self.batch_lifecycle.is_active();
-        if !allow_during_batch && self.run_state.is_running && !self.preview_loading {
+        let other_job_running = self.has_non_preview_running_job();
+        if !allow_during_batch && other_job_running {
             return;
         }
         let Some(item) = self.match_items.get(row_idx).cloned() else {
@@ -539,8 +560,9 @@ impl AppState {
         let seq = self.preview_seq;
         self.latest_preview_seq.store(seq, Ordering::Relaxed);
         self.preview_loading = true;
-        if !batch_active {
+        if !batch_active && !other_job_running {
             self.run_state.is_running = true;
+            self.preview_owns_running = true;
             self.run_state.current_name = item.raw_page.display_name.clone();
             self.status_message = format!("正在加载：{}", item.raw_page.display_name);
         }
@@ -586,7 +608,7 @@ impl AppState {
                             let raw_rgba = rgb_to_rgba(&base);
                             let raw_image = image::RgbaImage::from_raw(w, h, raw_rgba)
                                 .map(crate::thumbs::rgba_to_render_image);
-                            let session = match EditorSession::new(
+                            let mut session = match EditorSession::new(
                                 req.row_idx,
                                 req.raw_page.clone(),
                                 req.top_page.clone(),
@@ -609,6 +631,9 @@ impl AppState {
                                     continue;
                                 }
                             };
+                            if snap.save_failed {
+                                session.mark_dirty_after_save_error();
+                            }
                             let data = PreviewData {
                                 title: req.raw_page.display_name,
                                 raw_image,
@@ -1202,12 +1227,26 @@ impl AppState {
 
     pub fn save_current_editor_page_async(&mut self) -> Result<PathBuf, String> {
         let raw_root = self.config.match_to_dir.clone();
-        let Some(preview) = self.preview.as_mut() else {
-            return Err("当前没有打开编辑中的页面".to_string());
+        let Some(row_idx) = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.editor.as_ref())
+            .map(|e| e.row_idx)
+        else {
+            return if self.preview.is_none() {
+                Err("当前没有打开编辑中的页面".to_string())
+            } else {
+                Err("当前预览不支持编辑保存".to_string())
+            };
         };
-        let Some(editor) = preview.editor.as_mut() else {
-            return Err("当前预览不支持编辑保存".to_string());
-        };
+        if self.is_editor_row_remaking(row_idx) || self.is_editor_row_queued_for_remake(row_idx) {
+            return Err("当前页正在重嵌或排队重嵌中，请等待完成后再保存".to_string());
+        }
+        let editor = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.editor.as_ref())
+            .expect("editor checked above");
         let png_path = editor
             .saved_output_path
             .clone()
@@ -1235,34 +1274,10 @@ impl AppState {
         let top = Arc::clone(&editor.top);
         let mask = editor.mask.clone();
         let review_text = editor.review_text.clone();
-        let row_idx = editor.row_idx;
-
-        editor.mark_saved();
-        editor.saved_output_path = Some(png_path.clone());
-        self.bump_prefetch_gen();
-        self.evict_editor_prefetch_row(row_idx);
-        if !recompute_issue_pixels {
-            self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
-        }
-        self.editor_saved_rows.insert(row_idx);
-        self.error_message = None;
 
         self.editor_save_seq = self.editor_save_seq.wrapping_add(1);
         let save_seq = self.editor_save_seq;
         let match_epoch = self.match_epoch;
-        if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
-            pending.insert(
-                mrp_path.clone(),
-                PendingSaveSnapshot {
-                    save_seq,
-                    meta: meta.clone(),
-                    base: Arc::clone(&base),
-                    top: Arc::clone(&top),
-                    mask: mask.clone(),
-                    review_text: review_text.clone(),
-                },
-            );
-        }
 
         if self.runtime.editor_save_tx.is_none() {
             let (save_tx, save_rx) = flume::unbounded::<EditorSaveRequest>();
@@ -1312,17 +1327,22 @@ impl AppState {
                             Ok(())
                         })();
                         if let Ok(mut pending) = pending_saves.lock() {
-                            if pending
-                                .get(&req.mrp_path)
-                                .is_some_and(|s| s.save_seq == req.save_seq)
-                            {
-                                pending.remove(&req.mrp_path);
+                            if let Some(entry) = pending.get_mut(&req.mrp_path) {
+                                if entry.save_seq == req.save_seq {
+                                    if res.is_ok() {
+                                        pending.remove(&req.mrp_path);
+                                    } else {
+                                        entry.save_failed = true;
+                                    }
+                                }
                             }
                         }
                         let _ = worker_tx.send(WorkerEvent::EditorPageSaved {
+                            save_seq: req.save_seq,
                             match_epoch: req.match_epoch,
                             row_idx: req.row_idx,
                             png_path: req.png_path,
+                            mrp_path: req.mrp_path,
                             issue_pixel_count,
                             result: res,
                         });
@@ -1332,29 +1352,70 @@ impl AppState {
             self.runtime.editor_save_tx = Some(save_tx);
         }
 
+        if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
+            pending.insert(
+                mrp_path.clone(),
+                PendingSaveSnapshot {
+                    save_seq,
+                    save_failed: false,
+                    meta: meta.clone(),
+                    base: Arc::clone(&base),
+                    top: Arc::clone(&top),
+                    mask: mask.clone(),
+                    review_text: review_text.clone(),
+                },
+            );
+        }
+
         let req = EditorSaveRequest {
             save_seq,
             match_epoch,
             row_idx,
             recompute_issue_pixels,
             png_path: png_path.clone(),
-            mrp_path,
+            mrp_path: mrp_path.clone(),
             meta,
             base,
             top,
             mask,
             review_text,
         };
-        if let Some(tx) = &self.runtime.editor_save_tx {
-            tx.send(req)
-                .map_err(|e| format!("提交后台导出任务失败: {e}"))?;
-            self.editor_save_in_flight += 1;
+        let tx = self
+            .runtime
+            .editor_save_tx
+            .as_ref()
+            .ok_or_else(|| "后台导出通道未初始化".to_string())?;
+        if let Err(e) = tx.send(req) {
+            if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
+                if pending
+                    .get(&mrp_path)
+                    .is_some_and(|s| s.save_seq == save_seq)
+                {
+                    pending.remove(&mrp_path);
+                }
+            }
+            return Err(format!("提交后台导出任务失败: {e}"));
         }
+        self.editor_save_in_flight += 1;
+        if let Some(editor) = self.preview.as_mut().and_then(|p| p.editor.as_mut()) {
+            if editor.row_idx == row_idx {
+                editor.mark_saved();
+                editor.last_save_seq = save_seq;
+                editor.saved_output_path = Some(png_path.clone());
+            }
+        }
+        self.bump_prefetch_gen();
+        self.evict_editor_prefetch_row(row_idx);
+        if !recompute_issue_pixels {
+            self.editor_issue_pixels.insert(row_idx, issue_pixel_count);
+        }
+        self.editor_saved_rows.insert(row_idx);
+        self.error_message = None;
         Ok(png_path)
     }
 
     pub fn editor_navigate_to(&mut self, target_row: usize, auto_save: bool) {
-        if self.run_state.is_running && !self.preview_loading && !self.batch_lifecycle.is_active() {
+        if self.has_non_preview_running_job() && !self.batch_lifecycle.is_active() {
             return;
         }
         if auto_save && self.has_saveable_dirty_editor() {

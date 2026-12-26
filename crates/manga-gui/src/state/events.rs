@@ -306,18 +306,50 @@ impl AppState {
                     if !reports.is_empty() {
                         self.page_reports.insert(row_idx, reports);
                     }
-                    if mrp_saved {
-                        self.editor_saved_rows.insert(row_idx);
-                    }
                     if let Some(px) = issue_pixel_count {
                         self.editor_issue_pixels.insert(row_idx, px);
                     }
-                    if mrp_saved
-                        && self.active_tab == ActiveTab::Editor
-                        && self.preview.is_none()
-                        && (self.selected_row == Some(row_idx) || self.selected_row.is_none())
-                    {
-                        self.open_editor_row_if_remade(row_idx);
+                    if mrp_saved {
+                        if let Some(item) = self.match_items.get(row_idx) {
+                            let mrp_existing = resolve_existing_project_path(
+                                &self.config.match_to_dir,
+                                &item.raw_page,
+                            );
+                            let mrp_canonical =
+                                project_path_for_page(&self.config.match_to_dir, &item.raw_page);
+                            if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
+                                if pending.get(&mrp_existing).is_some_and(|s| s.save_failed) {
+                                    pending.remove(&mrp_existing);
+                                }
+                                if mrp_canonical != mrp_existing
+                                    && pending.get(&mrp_canonical).is_some_and(|s| s.save_failed)
+                                {
+                                    pending.remove(&mrp_canonical);
+                                }
+                            }
+                        }
+                        self.editor_saved_rows.insert(row_idx);
+                        self.bump_prefetch_gen();
+                        self.evict_editor_prefetch_row(row_idx);
+                        let stale_clean_preview = self
+                            .preview
+                            .as_ref()
+                            .and_then(|p| p.editor.as_ref())
+                            .is_some_and(|ed| ed.row_idx == row_idx && !ed.dirty);
+                        if stale_clean_preview {
+                            if let Some(old) = self.preview.take() {
+                                self.queue_drop_preview(old);
+                            }
+                            self.preview_open = false;
+                            if self.active_tab == ActiveTab::Editor {
+                                self.open_editor_row_if_remade(row_idx);
+                            }
+                        } else if self.active_tab == ActiveTab::Editor
+                            && self.preview.is_none()
+                            && (self.selected_row == Some(row_idx) || self.selected_row.is_none())
+                        {
+                            self.open_editor_row_if_remade(row_idx);
+                        }
                     }
                 }
                 WorkerEvent::BatchCancelled { job_id, elapsed_ms } => {
@@ -408,7 +440,9 @@ impl AppState {
                     self.preview_loading = false;
                     let title = data.title.clone();
                     let elapsed_ms = data.elapsed_ms;
-                    if !self.batch_lifecycle.is_active() {
+                    let preview_owned = self.preview_owns_running;
+                    self.preview_owns_running = false;
+                    if preview_owned && !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
                         self.run_state.elapsed_ms = elapsed_ms;
                         self.status_message = format!("预览就绪：{title}（{elapsed_ms} ms）");
@@ -483,9 +517,11 @@ impl AppState {
                     }
                 }
                 WorkerEvent::EditorPageSaved {
+                    save_seq,
                     match_epoch,
                     row_idx,
                     png_path,
+                    mrp_path,
                     issue_pixel_count,
                     result,
                 } => {
@@ -511,15 +547,19 @@ impl AppState {
                                 if let Some(ed) =
                                     self.preview.as_mut().and_then(|p| p.editor.as_mut())
                                 {
-                                    if ed.row_idx == row_idx {
+                                    if ed.row_idx == row_idx && save_seq >= ed.last_save_seq {
                                         ed.mark_dirty_after_save_error();
                                     }
+                                }
+                                if !mrp_path.is_file() {
+                                    self.editor_saved_rows.remove(&row_idx);
                                 }
                             }
                             self.error_message = Some(err.clone());
                             self.status_message = format!("导出失败：{err}");
                         }
                     }
+                    self.dispatch_next_editor_remake();
                 }
                 WorkerEvent::EditorRemakePageFinished {
                     gen,
@@ -696,8 +736,14 @@ impl AppState {
                     let is_batch_error = job_id == Some(self.active_job_id)
                         || (fatal && job_id.is_none() && preview_seq.is_none());
                     changed = true;
+                    let preview_owned = self.preview_owns_running;
                     self.preview_loading = false;
-                    if !self.batch_lifecycle.is_active() || is_batch_error {
+                    self.preview_owns_running = false;
+                    if preview_seq.is_some() {
+                        if preview_owned && !self.batch_lifecycle.is_active() {
+                            self.run_state.is_running = false;
+                        }
+                    } else if !self.batch_lifecycle.is_active() || is_batch_error {
                         self.run_state.is_running = false;
                     }
                     if is_batch_error {
@@ -714,6 +760,7 @@ impl AppState {
                 WorkerEvent::Error(msg) => {
                     changed = true;
                     self.preview_loading = false;
+                    self.preview_owns_running = false;
                     if !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
                     }
@@ -766,6 +813,9 @@ impl AppState {
         self.editor_saved_rows.clear();
         self.runtime.editor_worker_tx = None;
         self.runtime.editor_worker_cfg_key = None;
+        if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
+            pending.clear();
+        }
         self.clear_prefetch_cache();
         self.status_message = "目录已变更，请重新匹配".into();
         self.env_health_status_active = false;

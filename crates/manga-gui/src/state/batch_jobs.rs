@@ -387,6 +387,8 @@ impl AppState {
                 plan_for_worker.output_root.clone(),
                 cfg.match_to_dir.clone(),
                 !cfg.overwrite_existing_remake && !is_retry,
+                cfg.output_mode,
+                cfg.output_format,
                 cancel.clone(),
                 pause.clone(),
                 pause_notify.clone(),
@@ -784,6 +786,8 @@ fn spawn_decode_thread(
     root: PathBuf,
     decode_raw_root: PathBuf,
     skip_existing_mrp: bool,
+    output_mode: OutputMode,
+    output_format: OutputFormat,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     decode_pause_notify: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
@@ -802,21 +806,27 @@ fn spawn_decode_thread(
                     if prior.pages.iter().any(|e| reusable(&page, &root, e)) {
                         return Ok(None);
                     }
-                    let raw_ref = PageRef {
-                        path: page.raw.path.clone(),
-                        region: page.raw.region,
-                        display_name: page.raw.display_name.clone(),
-                        source_root_id: page.raw.source_root_id.clone(),
-                        relative_path: page
-                            .raw
-                            .path
-                            .strip_prefix(&decode_raw_root)
-                            .map(Path::to_path_buf)
-                            .unwrap_or_else(|_| PathBuf::from(&page.raw.display_name)),
-                        content_fingerprint: page.raw.content_fingerprint.clone(),
-                    };
-                    if resolve_existing_project_path(&decode_raw_root, &raw_ref).is_file() {
-                        return Ok(None);
+                    if matches!(output_mode, OutputMode::DirectImage)
+                        && matches!(output_format, OutputFormat::Png)
+                    {
+                        let raw_ref = PageRef {
+                            path: page.raw.path.clone(),
+                            region: page.raw.region,
+                            display_name: page.raw.display_name.clone(),
+                            source_root_id: page.raw.source_root_id.clone(),
+                            relative_path: page
+                                .raw
+                                .path
+                                .strip_prefix(&decode_raw_root)
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(|_| PathBuf::from(&page.raw.display_name)),
+                            content_fingerprint: page.raw.content_fingerprint.clone(),
+                        };
+                        if resolve_existing_project_path(&decode_raw_root, &raw_ref).is_file()
+                            && output_png_path_for_page(&decode_raw_root, &raw_ref).is_file()
+                        {
+                            return Ok(None);
+                        }
                     }
                 }
                 manga_core::application::render::decode_pair(&page, &decode_ctx).map(Some)

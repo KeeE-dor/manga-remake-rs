@@ -121,6 +121,7 @@ pub struct EditorSession {
     pub active_brush: Option<BrushStrokeMode>,
     pub last_img_pos: Option<(f32, f32)>,
     pub dirty: bool,
+    pub last_save_seq: u64,
     pub saved_output_path: Option<std::path::PathBuf>,
 }
 
@@ -218,6 +219,7 @@ impl EditorSession {
             active_brush: None,
             last_img_pos: None,
             dirty: false,
+            last_save_seq: 0,
             saved_output_path,
         })
     }
@@ -574,6 +576,11 @@ impl EditorSession {
         sync_mask_overlay: bool,
         sync_issue_overlay: bool,
     ) -> (bool, Vec<Arc<gpui::RenderImage>>) {
+        if self.active_brush.is_some() {
+            self.active_brush = None;
+            self.last_img_pos = None;
+            let _ = self.commit_stroke_patch();
+        }
         let Some(patch) = self.undo_stack.pop() else {
             return (false, Vec::new());
         };
@@ -1304,5 +1311,36 @@ mod tests {
             None,
         )
         .is_err());
+    }
+
+    #[test]
+    fn undo_during_active_stroke_commits_and_reverts_in_progress_stroke() {
+        let base = RgbImage::from_pixel(40, 40, Rgb([10, 20, 30]));
+        let top = RgbImage::from_pixel(40, 40, Rgb([210, 220, 230]));
+        let mut session = EditorSession::new(
+            0,
+            dummy_ref("p1"),
+            Some(dummy_ref("t1")),
+            base,
+            top,
+            None,
+            None,
+            None,
+        )
+        .expect("matching dimensions should succeed");
+        let before = session.mask.clone();
+
+        let (changed, _) =
+            session.begin_stroke(BrushStrokeMode::RevealTop, 12.0, 12.0, 6, 1.0, false);
+        assert!(changed);
+        assert!(session.active_brush.is_some());
+        assert_ne!(session.mask, before);
+
+        // Pressing Ctrl+Z while still holding the mouse button reverts the active stroke.
+        let (undone, _) = session.undo(false, false);
+        assert!(undone);
+        assert!(session.active_brush.is_none());
+        assert_eq!(session.mask, before);
+        assert!(!session.dirty);
     }
 }

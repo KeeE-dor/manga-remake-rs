@@ -463,7 +463,7 @@ impl Render for MangaRemakeApp {
                             )
                         },
                     )
-                    .when((self.state.run_state.is_running && !self.state.preview_loading) || self.state.batch_lifecycle.is_active(), |el| {
+                    .when(self.state.has_non_preview_running_job() || self.state.batch_lifecycle.is_active(), |el| {
                         let ent = entity.clone();
                         el.child(
                             div()

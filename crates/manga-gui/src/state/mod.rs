@@ -118,6 +118,7 @@ pub(crate) struct EditorRenderRequest {
 
 pub(crate) struct EditorRemakeRequest {
     gen: u64,
+    max_save_seq: u64,
     row_idx: usize,
     raw_page: PageRef,
     top_page: Option<PageRef>,
@@ -131,6 +132,7 @@ pub(crate) struct EditorRemakeRequest {
 #[derive(Clone)]
 pub(super) struct PendingSaveSnapshot {
     pub(super) save_seq: u64,
+    pub(super) save_failed: bool,
     pub(super) meta: ProjectMeta,
     pub(super) base: Arc<image::RgbImage>,
     pub(super) top: Arc<image::RgbImage>,
@@ -231,9 +233,11 @@ pub enum WorkerEvent {
         data: PreviewData,
     },
     EditorPageSaved {
+        save_seq: u64,
         match_epoch: u64,
         row_idx: usize,
         png_path: PathBuf,
+        mrp_path: PathBuf,
         issue_pixel_count: usize,
         result: Result<(), String>,
     },
@@ -366,6 +370,7 @@ pub struct AppState {
     pub preview: Option<PreviewData>,
     pub preview_open: bool,
     pub preview_loading: bool,
+    pub preview_owns_running: bool,
     pub show_mask_overlay: bool,
     pub show_issue_overlay: bool,
     pub editor_stage_layer: EditorStageLayer,
@@ -462,6 +467,7 @@ impl AppState {
             preview: None,
             preview_open: false,
             preview_loading: false,
+            preview_owns_running: false,
             show_mask_overlay: false,
             show_issue_overlay: false,
             editor_stage_layer: EditorStageLayer::Output,
