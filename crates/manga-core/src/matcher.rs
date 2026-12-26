@@ -1011,16 +1011,19 @@ pub fn normalize_filename_key(s: &str) -> String {
 }
 
 fn page_name_stem_key(page: &PageRef) -> String {
-    let stem = page
+    let base = if let Some(stem) = page
         .path
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or(&page.display_name);
-    let base = match page.region {
-        crate::split::CropRegion::Full => stem.to_string(),
-        crate::split::CropRegion::RightHalf => format!("{stem}_1"),
-        crate::split::CropRegion::LeftHalf => format!("{stem}_2"),
+    {
+        match page.region {
+            crate::split::CropRegion::Full => stem.to_string(),
+            crate::split::CropRegion::RightHalf => format!("{stem}_1"),
+            crate::split::CropRegion::LeftHalf => format!("{stem}_2"),
+        }
+    } else {
+        page.display_name.clone()
     };
     normalize_filename_key(&base)
 }
@@ -1068,7 +1071,12 @@ pub fn match_by_name(
                 .iter()
                 .copied()
                 .find(|&idx| page_relative_parent_key(&candidate_pages[idx]) == raw_parent)
-                .or_else(|| indices.first().copied())
+                .or_else(|| {
+                    indices.iter().copied().find(|&idx| {
+                        raw_parent.is_empty()
+                            || page_relative_parent_key(&candidate_pages[idx]).is_empty()
+                    })
+                })
         });
 
         if let Some(cand_idx) = chosen {
@@ -1504,5 +1512,37 @@ mod tests {
             normalize_filename_key("カ\u{3099}は\u{309A}ウ\u{3099}_AB"),
             normalize_filename_key("ガぱヴ_ab")
         );
+    }
+
+    #[test]
+    fn test_match_by_name_no_double_suffix_and_no_cross_chapter_pairing() {
+        let virtual_spread = PageRef {
+            path: std::path::PathBuf::new(),
+            relative_path: std::path::PathBuf::from("001_1.png"),
+            region: crate::split::CropRegion::RightHalf,
+            display_name: "001_1".to_string(),
+            content_fingerprint: None,
+            source_root_id: String::new(),
+        };
+        assert_eq!(page_name_stem_key(&virtual_spread), "001_1");
+
+        let make_sub = |rel: &str| PageRef {
+            path: std::path::PathBuf::from(rel),
+            relative_path: std::path::PathBuf::from(rel),
+            region: crate::split::CropRegion::Full,
+            display_name: "001".to_string(),
+            content_fingerprint: None,
+            source_root_id: String::new(),
+        };
+        // Distinct non-empty chapters (ch01 vs ch02) must NOT cross-pair
+        let raws = vec![make_sub("ch01/001.png")];
+        let cands_other_chapter = vec![make_sub("ch02/001.png")];
+        let cross = match_by_name(&raws, &cands_other_chapter).expect("match_by_name");
+        assert!(cross[0].match_page.is_none());
+
+        // Chapter raw vs flat candidate still falls back safely
+        let cands_flat = vec![make_sub("001.png")];
+        let flat_fallback = match_by_name(&raws, &cands_flat).expect("match_by_name flat");
+        assert!(flat_fallback[0].match_page.is_some());
     }
 }

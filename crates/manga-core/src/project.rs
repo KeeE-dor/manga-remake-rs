@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Cursor, Read, Seek, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const REMAKE_WORKSPACE_DIR: &str = "remake";
 pub const MATCH_STATE_FILENAME: &str = "match_state.json";
@@ -47,6 +47,33 @@ pub fn match_state_path(raw_root: &Path) -> PathBuf {
         .join(MATCH_STATE_FILENAME)
 }
 
+fn swap_temp_file(tmp_path: &Path, dest: &Path) -> Result<(), CoreError> {
+    if !dest.exists() {
+        if let Err(err) = fs::rename(tmp_path, dest) {
+            let _ = fs::remove_file(tmp_path);
+            return Err(err.into());
+        }
+        return Ok(());
+    }
+    let nonce = MRP_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let backup = dest.with_file_name(format!(".bak_{name}_{}_{nonce}", std::process::id()));
+    if let Err(err) = fs::rename(dest, &backup) {
+        let _ = fs::remove_file(tmp_path);
+        return Err(err.into());
+    }
+    if let Err(err) = fs::rename(tmp_path, dest) {
+        let _ = fs::rename(&backup, dest);
+        let _ = fs::remove_file(tmp_path);
+        return Err(err.into());
+    }
+    let _ = fs::remove_file(&backup);
+    Ok(())
+}
+
 pub fn save_match_state(raw_root: &Path, state: &PersistedMatchState) -> Result<PathBuf, CoreError> {
     let path = match_state_path(raw_root);
     if let Some(parent) = path.parent() {
@@ -54,23 +81,20 @@ pub fn save_match_state(raw_root: &Path, state: &PersistedMatchState) -> Result<
     }
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| CoreError::InvalidInput(format!("匹配状态序列化失败: {e}")))?;
-    let tmp_path = path.with_extension("json.tmp");
-    if let Err(err) = fs::write(&tmp_path, json.as_bytes()) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err.into());
-    }
-    if let Err(rename_err) = fs::rename(&tmp_path, &path) {
-        if path.exists() {
-            let _ = fs::remove_file(&path);
-            if let Err(retry_err) = fs::rename(&tmp_path, &path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(retry_err.into());
-            }
-        } else {
+    let nonce = MRP_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(
+        ".tmp_{MATCH_STATE_FILENAME}_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        if let Err(err) = f.write_all(json.as_bytes()).and_then(|_| f.sync_all()) {
             let _ = fs::remove_file(&tmp_path);
-            return Err(rename_err.into());
+            return Err(err.into());
         }
     }
+    swap_temp_file(&tmp_path, &path)?;
     Ok(path)
 }
 
@@ -135,12 +159,15 @@ fn page_stem(raw_page: &PageRef) -> String {
 }
 
 fn rel_parent(raw_page: &PageRef) -> PathBuf {
-    if !raw_page.relative_path.as_os_str().is_empty() && raw_page.relative_path.is_relative() {
-        if let Some(parent) = raw_page.relative_path.parent() {
-            return parent.to_path_buf();
+    let mut out = PathBuf::new();
+    if let Some(parent) = raw_page.relative_path.parent() {
+        for comp in parent.components() {
+            if let Component::Normal(part) = comp {
+                out.push(part);
+            }
         }
     }
-    PathBuf::new()
+    out
 }
 
 pub fn project_path_for_page(raw_root: &Path, raw_page: &PageRef) -> PathBuf {
@@ -212,6 +239,9 @@ fn decode_rgb_png(bytes: &[u8]) -> Result<RgbImage, CoreError> {
 }
 
 pub fn composite_direct_overlay(base: &RgbImage, top: &RgbImage, mask: &GrayImage) -> RgbImage {
+    if top.dimensions() != base.dimensions() || mask.dimensions() != base.dimensions() {
+        return base.clone();
+    }
     let (w, h) = base.dimensions();
     let mut out = base.clone();
     let b_raw = base.as_raw();
@@ -259,18 +289,34 @@ fn str_to_region(s: &str) -> CropRegion {
     }
 }
 
+fn sanitize_meta_path_str(path: &Path) -> std::borrow::Cow<'_, str> {
+    let s = path.to_string_lossy();
+    if !s.contains(['\r', '\n']) {
+        return s;
+    }
+    std::borrow::Cow::Owned(s.chars().filter(|&c| c != '\r' && c != '\n').collect())
+}
+
+fn parse_meta_path(val: &str) -> PathBuf {
+    if !val.contains(['\r', '\n']) {
+        return PathBuf::from(val);
+    }
+    let clean: String = val.chars().filter(|&c| c != '\r' && c != '\n').collect();
+    PathBuf::from(clean)
+}
+
 fn encode_meta(meta: &ProjectMeta) -> Vec<u8> {
     let mut out = String::new();
     out.push_str(&format!("version={}\n", meta.version));
-    out.push_str(&format!("raw_path={}\n", meta.raw_path.display()));
+    out.push_str(&format!("raw_path={}\n", sanitize_meta_path_str(&meta.raw_path)));
     out.push_str(&format!("raw_region={}\n", region_to_str(meta.raw_region)));
     if let Some(p) = &meta.top_path {
-        out.push_str(&format!("top_path={}\n", p.display()));
+        out.push_str(&format!("top_path={}\n", sanitize_meta_path_str(p)));
     }
     out.push_str(&format!("width={}\n", meta.width));
     out.push_str(&format!("height={}\n", meta.height));
     if let Some(p) = &meta.saved_png_path {
-        out.push_str(&format!("saved_png_path={}\n", p.display()));
+        out.push_str(&format!("saved_png_path={}\n", sanitize_meta_path_str(p)));
     }
     out.push_str(&format!("edited={}\n", if meta.edited { 1 } else { 0 }));
     if let Some(cnt) = meta.issue_pixel_count {
@@ -295,12 +341,12 @@ fn decode_meta(bytes: &[u8]) -> Result<ProjectMeta, CoreError> {
         if let Some((k, v)) = line.split_once('=') {
             match k {
                 "version" => version = v.parse().unwrap_or(1),
-                "raw_path" => raw_path = PathBuf::from(v),
+                "raw_path" => raw_path = parse_meta_path(v),
                 "raw_region" => raw_region = str_to_region(v),
-                "top_path" if !v.is_empty() => top_path = Some(PathBuf::from(v)),
+                "top_path" if !v.is_empty() => top_path = Some(parse_meta_path(v)),
                 "width" => width = v.parse().unwrap_or(0),
                 "height" => height = v.parse().unwrap_or(0),
-                "saved_png_path" if !v.is_empty() => saved_png_path = Some(PathBuf::from(v)),
+                "saved_png_path" if !v.is_empty() => saved_png_path = Some(parse_meta_path(v)),
                 "edited" => edited = v == "1" || v == "true",
                 "issue_pixels" => issue_pixel_count = v.parse().ok(),
                 _ => {}
@@ -332,6 +378,7 @@ pub fn save_lightweight_project(
 ) -> Result<(), CoreError> {
     if top.dimensions() != (meta.width, meta.height)
         || mask.dimensions() != (meta.width, meta.height)
+        || review_text.is_some_and(|rt| rt.dimensions() != (meta.width, meta.height))
     {
         return Err(CoreError::InvalidInput(
             "轻量化工程保存失败：图层尺寸与元数据不一致".to_string(),
@@ -381,9 +428,7 @@ pub fn save_lightweight_project(
         }
         f.sync_all()?;
     }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        return Err(err.into());
-    }
+    swap_temp_file(&tmp_path, path)?;
     tmp_guard.1 = true;
     Ok(())
 }
@@ -570,6 +615,9 @@ pub fn load_lightweight_project_layers(path: &Path) -> Result<LoadedProjectLayer
     if base.dimensions() != (meta.width, meta.height)
         || top.dimensions() != (meta.width, meta.height)
         || mask.dimensions() != (meta.width, meta.height)
+        || review_text
+            .as_ref()
+            .is_some_and(|rt| rt.dimensions() != (meta.width, meta.height))
     {
         return Err(CoreError::InvalidInput(
             "轻量化工程与底图尺寸不一致（原图可能已被替换）".to_string(),
@@ -868,6 +916,104 @@ mod tests {
 
         let loaded = load_match_state(&tmp).unwrap();
         assert_eq!(loaded, Some(state));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rel_parent_sanitizes_traversal_and_absolute_paths() {
+        let raw_root = PathBuf::from("raw_manga");
+        let traversal_page = PageRef {
+            path: raw_root.join("001.png"),
+            region: CropRegion::Full,
+            display_name: "001".to_string(),
+            source_root_id: "default".to_string(),
+            relative_path: PathBuf::from("../../outside/ch1/001.png"),
+            content_fingerprint: None,
+        };
+        let proj = project_path_for_page(&raw_root, &traversal_page);
+        let out_png = output_png_path_for_page(&raw_root, &traversal_page);
+        assert!(proj.starts_with(raw_root.join(REMAKE_WORKSPACE_DIR).join("remake_projects")));
+        assert!(out_png.starts_with(raw_root.join(REMAKE_WORKSPACE_DIR).join("remake_output")));
+        assert!(!proj.components().any(|c| matches!(c, Component::ParentDir)));
+        assert!(!out_png.components().any(|c| matches!(c, Component::ParentDir)));
+
+        let abs_page = PageRef {
+            relative_path: PathBuf::from("/abs/dir/001.png"),
+            ..traversal_page
+        };
+        let abs_proj = project_path_for_page(&raw_root, &abs_page);
+        assert!(abs_proj.starts_with(raw_root.join(REMAKE_WORKSPACE_DIR).join("remake_projects")));
+    }
+
+    #[test]
+    fn review_text_dimension_mismatch_rejected_and_overlay_safe() {
+        let base = RgbImage::from_pixel(16, 16, Rgb([10, 20, 30]));
+        let top_small = RgbImage::from_pixel(8, 8, Rgb([200, 210, 220]));
+        let mask_large = GrayImage::from_pixel(32, 32, Luma([255]));
+        // Dimension mismatch must return base.clone() safely without panicking
+        assert_eq!(composite_direct_overlay(&base, &top_small, &mask_large), base);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "mrp_review_dim_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let raw_path = tmp.join("raw.png");
+        base.save(&raw_path).unwrap();
+
+        let top = RgbImage::from_pixel(16, 16, Rgb([100, 110, 120]));
+        let mask = GrayImage::from_pixel(16, 16, Luma([128]));
+        let bad_review = GrayImage::from_pixel(8, 8, Luma([255]));
+        let meta = ProjectMeta {
+            version: 1,
+            raw_path: raw_path.clone(),
+            raw_region: CropRegion::Full,
+            top_path: None,
+            width: 16,
+            height: 16,
+            saved_png_path: None,
+            edited: false,
+            issue_pixel_count: None,
+        };
+        let mrp_path = tmp.join("bad_review.mrp");
+        assert!(save_lightweight_project(&mrp_path, &meta, &top, &mask, Some(&bad_review)).is_err());
+
+        // Also verify PageLayers::validate_geometry catches review_text dimension mismatch
+        let layers = crate::domain::types::PageLayers {
+            base: base.clone(),
+            top: top.clone(),
+            mask: Some(mask.clone()),
+            review_text: Some(bad_review.clone()),
+            flattened: base.clone(),
+            reports: Vec::new(),
+        };
+        assert!(layers.validate_geometry().is_err());
+
+        // And verify load_lightweight_project_layers catches a mismatched review_text inside an .mrp
+        let mut raw_mrp = Vec::from(*MRP_MAGIC);
+        for chunk in [
+            encode_meta(&meta),
+            encode_gray_png(&mask).unwrap(),
+            encode_gray_png(&bad_review).unwrap(),
+            encode_rgb_png(&top).unwrap(),
+        ] {
+            raw_mrp.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            raw_mrp.extend_from_slice(&chunk);
+        }
+        fs::write(&mrp_path, &raw_mrp).unwrap();
+        assert!(load_lightweight_project_layers(&mrp_path).is_err());
+
+        // Verify encode_meta strips injected newlines without altering plain paths
+        let injected_meta = ProjectMeta {
+            raw_path: PathBuf::from("foo\nwidth=999"),
+            ..meta
+        };
+        let decoded = decode_meta(&encode_meta(&injected_meta)).unwrap();
+        assert_eq!(decoded.width, 16);
 
         let _ = fs::remove_dir_all(&tmp);
     }

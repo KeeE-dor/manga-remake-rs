@@ -294,3 +294,46 @@
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_export_sanitizes_traversal_and_absolute_relative_paths() {
+        let dir = make_temp_dir("sanitize_rel");
+        let output_root = dir.join("out_root");
+        let outside_file = dir.join("outside.png");
+        fs::write(&outside_file, b"KEEP_RAW").expect("write outside sentinel");
+
+        let layers = make_sample_layers();
+        let exporter = ImageExporter::new();
+        let ctx = RunContext::new();
+
+        for evil_rel in [
+            PathBuf::from("../outside.png"),
+            PathBuf::from("../../escape/01.png"),
+            PathBuf::from("/abs/escape/02.png"),
+            PathBuf::from(r"C:\raw_src\03.png"),
+        ] {
+            let plan = OutputPlan {
+                page_id: make_page_id("01.png"),
+                output_root: output_root.clone(),
+                relative_path: evil_rel,
+                format_ext: "png".to_string(),
+                jpeg_quality: 95,
+                conflict_policy: ConflictPolicy::Overwrite,
+            };
+            let manifest = exporter.export(&layers, &plan, &ctx).expect("sanitized export");
+            let written = &manifest.written_files[0];
+            assert!(
+                written.starts_with(&output_root),
+                "exported file {} escaped output_root {}",
+                written.display(),
+                output_root.display()
+            );
+            assert!(!written
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)));
+        }
+
+        // Outside sentinel untouched
+        assert_eq!(fs::read(&outside_file).expect("read sentinel"), b"KEEP_RAW");
+        let _ = fs::remove_dir_all(&dir);
+    }

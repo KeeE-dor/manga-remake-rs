@@ -1,7 +1,7 @@
 use super::*;
 use image::codecs::jpeg::JpegEncoder;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ImageExporter {
@@ -116,6 +116,15 @@ impl Exporter for ImageExporter {
                         .with_page_id(target.page_id.clone())
                         .with_source(e.to_string())
                     })?;
+                writer.flush().map_err(|e| {
+                    EngineError::new(
+                        PipelineStage::Export,
+                        ErrorCode::Io,
+                        format!("刷新 JPEG 缓冲失败: {e}"),
+                    )
+                    .with_page_id(target.page_id.clone())
+                    .with_source(e.to_string())
+                })?;
             }
             _ => unreachable!(),
         }

@@ -252,15 +252,27 @@ fn commit_temp_path(
     Ok(())
 }
 
+fn sanitize_relative_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        if let std::path::Component::Normal(part) = comp {
+            out.push(part);
+        }
+    }
+    out
+}
+
 fn relative_output_stem(target: &OutputPlan) -> PathBuf {
-    let rel = if target.relative_path.as_os_str().is_empty() {
+    let sanitized = sanitize_relative_path(&target.relative_path);
+    let rel = if sanitized.as_os_str().is_empty() {
         PathBuf::from("page")
     } else {
-        target.relative_path.clone()
+        sanitized
     };
     let stem = rel
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "page".to_string());
     let region_suffix = match target.page_id.region {
         CropRegion::Full => "",

@@ -4,7 +4,7 @@ use crate::split::{load_page_rgb, CropRegion, PageRef};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenameReport {
@@ -50,12 +50,46 @@ fn target_stem_for_page(raw: &PageRef) -> String {
 }
 
 fn relative_parent_dir(raw: &PageRef) -> PathBuf {
-    if !raw.relative_path.as_os_str().is_empty() && raw.relative_path.is_relative() {
-        if let Some(parent) = raw.relative_path.parent() {
-            return parent.to_path_buf();
+    let mut out = PathBuf::new();
+    if let Some(parent) = raw.relative_path.parent() {
+        for comp in parent.components() {
+            if let Component::Normal(part) = comp {
+                out.push(part);
+            }
         }
     }
-    PathBuf::new()
+    out
+}
+
+fn is_same_file_path(src: &Path, dst: &Path) -> bool {
+    if src == dst {
+        return true;
+    }
+    match (fs::canonicalize(src), fs::canonicalize(dst)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn relative_parent_under_root(raw_path: &Path, raw_dir: &Path) -> PathBuf {
+    let rel = raw_path
+        .strip_prefix(raw_dir)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let c_raw = fs::canonicalize(raw_path).ok()?;
+            let c_dir = fs::canonicalize(raw_dir).ok()?;
+            c_raw.strip_prefix(&c_dir).ok().map(Path::to_path_buf)
+        });
+    let mut out = PathBuf::new();
+    if let Some(parent) = rel.as_deref().and_then(Path::parent) {
+        for comp in parent.components() {
+            if let Component::Normal(part) = comp {
+                out.push(part);
+            }
+        }
+    }
+    out
 }
 
 fn lowercase_path_key(path: &Path) -> String {
@@ -207,7 +241,9 @@ pub fn execute_rename_pages(
             fs::create_dir_all(parent)?;
         }
         if action.copy_direct {
-            fs::copy(&action.source.path, &action.target_path)?;
+            if !is_same_file_path(&action.source.path, &action.target_path) {
+                fs::copy(&action.source.path, &action.target_path)?;
+            }
         } else {
             let rgb = load_page_rgb(&action.source)?;
             rgb.save(&action.target_path)?;
@@ -275,9 +311,19 @@ pub fn batch_rename(
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("png");
-        let dest_path = output_dir.join(format!("{raw_stem}.{target_ext}"));
+        let rel_parent = relative_parent_under_root(raw_path, raw_dir);
+        let dest_dir = if rel_parent.as_os_str().is_empty() {
+            output_dir.clone()
+        } else {
+            let sub = output_dir.join(&rel_parent);
+            fs::create_dir_all(&sub)?;
+            sub
+        };
+        let dest_path = dest_dir.join(format!("{raw_stem}.{target_ext}"));
 
-        fs::copy(target_path, &dest_path)?;
+        if !is_same_file_path(target_path, &dest_path) {
+            fs::copy(target_path, &dest_path)?;
+        }
         copied_count += 1;
     }
 
@@ -471,6 +517,71 @@ mod tests {
         assert_ne!(versioned[0].target_path, versioned[1].target_path);
         assert_ne!(versioned[2].target_path, versioned[3].target_path);
         assert_ne!(versioned[4].target_path, out_dir.join("existing.png"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_rename_sanitizes_relative_parent_and_guards_same_path_overwrite() {
+        let root = temp_dir("sanitize_and_same_path");
+        let raw_dir = root.join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+        let file_path = raw_dir.join("001.png");
+        fs::write(&file_path, b"ORIGINAL_BYTES").unwrap();
+
+        let evil_item = RenameItem {
+            raw: make_page(&raw_dir, "../../escape/001.png", CropRegion::Full, "001"),
+            matched: Some(make_page(&raw_dir, "001.png", CropRegion::Full, "001")),
+        };
+        let actions = preflight_rename_plan(&[evil_item], &raw_dir, false, ConflictPolicy::Overwrite)
+            .expect("preflight");
+        assert!(actions[0].target_path.starts_with(&raw_dir));
+        assert!(!actions[0]
+            .target_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir)));
+
+        // Overwriting src onto itself must never truncate src to 0 bytes
+        let same_item = RenameItem {
+            raw: make_page(&raw_dir, "001.png", CropRegion::Full, "001"),
+            matched: Some(make_page(&raw_dir, "001.png", CropRegion::Full, "001")),
+        };
+        execute_rename_pages(&[same_item], &raw_dir, false, ConflictPolicy::Overwrite)
+            .expect("same-path overwrite should not fail or truncate");
+        assert_eq!(fs::read(&file_path).unwrap(), b"ORIGINAL_BYTES");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_batch_rename_preserves_chapter_subdirs() {
+        let root = temp_dir("batch_subdirs");
+        let raw_dir = root.join("raw");
+        let cand_dir = root.join("cand");
+        fs::create_dir_all(raw_dir.join("ch01")).unwrap();
+        fs::create_dir_all(raw_dir.join("ch02")).unwrap();
+        fs::create_dir_all(&cand_dir).unwrap();
+
+        let raw1 = raw_dir.join("ch01").join("001.png");
+        let raw2 = raw_dir.join("ch02").join("001.png");
+        let cand1 = cand_dir.join("a.png");
+        let cand2 = cand_dir.join("b.png");
+        fs::write(&raw1, b"r1").unwrap();
+        fs::write(&raw2, b"r2").unwrap();
+        fs::write(&cand1, b"chap1-bytes").unwrap();
+        fs::write(&cand2, b"chap2-bytes").unwrap();
+
+        let report = batch_rename(&[(raw1, cand1), (raw2, cand2)], &raw_dir, false)
+            .expect("batch_rename subdirs");
+        assert_eq!(report.copied_count, 2);
+        assert_eq!(
+            fs::read(report.output_dir.join("ch01").join("001.png")).unwrap(),
+            b"chap1-bytes"
+        );
+        assert_eq!(
+            fs::read(report.output_dir.join("ch02").join("001.png")).unwrap(),
+            b"chap2-bytes"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

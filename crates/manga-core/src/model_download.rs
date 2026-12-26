@@ -25,11 +25,32 @@ const MODELS_RELEASE_BASE: &str =
 const ROMA_RELEASE_URL: &str =
     "https://github.com/Parskatt/RoMaV2/releases/download/v2.0.1/romav2.0.1.pt";
 
-pub fn candidate_urls_for_model(filename: &str) -> Vec<String> {
+fn is_safe_model_filename(filename: &str) -> bool {
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.contains('\0')
+    {
+        return false;
+    }
+    let mut comps = Path::new(filename).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+fn is_valid_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('-')
+        && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
+fn candidate_urls_for_model_with_base(filename: &str, base_url: Option<&str>) -> Vec<String> {
     let mut urls = Vec::new();
-    if let Ok(base) = std::env::var("MANGA_MODEL_BASE_URL") {
+    if let Some(base) = base_url {
         let trimmed = base.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
+        if is_valid_http_url(trimmed) {
             urls.push(format!("{trimmed}/{filename}"));
         }
     }
@@ -64,6 +85,11 @@ pub fn candidate_urls_for_model(filename: &str) -> Vec<String> {
         _ => {}
     }
     urls
+}
+
+pub fn candidate_urls_for_model(filename: &str) -> Vec<String> {
+    let env_base = std::env::var("MANGA_MODEL_BASE_URL").ok();
+    candidate_urls_for_model_with_base(filename, env_base.as_deref())
 }
 
 pub fn default_models_dir() -> PathBuf {
@@ -121,22 +147,87 @@ fn should_remove_part_on_curl_failure(
     part_len: Option<u64>,
     expected_size: Option<u64>,
 ) -> bool {
-    if exit_code == Some(33) {
+    if matches!(exit_code, Some(33) | Some(22)) {
         return true;
     }
     if let (Some(len), Some(exp)) = (part_len, expected_size) {
-        if len > exp {
+        if len >= exp {
             return true;
         }
     }
     false
 }
 
+fn replace_file_atomically(src: &Path, dest: &Path) -> Result<(), String> {
+    if !dest.exists() {
+        return std::fs::rename(src, dest).map_err(|e| {
+            let _ = std::fs::remove_file(src);
+            format!("移动模型文件到 {} 失败: {e}", dest.display())
+        });
+    }
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("model");
+    let backup = dest.with_file_name(format!(".{name}.{}.bak", std::process::id()));
+    if backup.exists() {
+        let _ = std::fs::remove_file(&backup);
+    }
+    std::fs::rename(dest, &backup).map_err(|e| {
+        let _ = std::fs::remove_file(src);
+        format!("备份现有模型文件 {} 失败: {e}", dest.display())
+    })?;
+    if let Err(e) = std::fs::rename(src, dest) {
+        let _ = std::fs::rename(&backup, dest);
+        let _ = std::fs::remove_file(src);
+        return Err(format!("替换模型文件到 {} 失败: {e}", dest.display()));
+    }
+    let _ = std::fs::remove_file(&backup);
+    Ok(())
+}
+
+fn run_curl_download(part_path: &Path, url: &str) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("curl.exe");
+        c.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("curl");
+
+    cmd.args([
+        "-fL",
+        "--retry",
+        "2",
+        "--connect-timeout",
+        "20",
+        "--speed-limit",
+        "10240",
+        "--speed-time",
+        "60",
+        "--max-time",
+        "1800",
+        "--continue-at",
+        "-",
+        "-o",
+    ])
+    .arg(part_path)
+    .arg("--")
+    .arg(url)
+    .status()
+}
+
 pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBuf, String> {
+    if !is_safe_model_filename(filename) {
+        return Err(format!("非法的模型文件名: {filename}"));
+    }
     let expected_sha = expected_model_sha256(filename)
         .ok_or_else(|| format!("未登记的模型 {filename}，无法校验 SHA-256"))?;
     let expected_size = expected_model_size(filename);
-    let urls = candidate_urls_for_model(filename);
+    let mut urls = candidate_urls_for_model(filename);
+    urls.retain(|u| is_valid_http_url(u));
     if urls.is_empty() {
         return Err(format!("模型 {filename} 没有可用的下载地址"));
     }
@@ -145,50 +236,22 @@ pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBu
 
     let dest = dest_dir.join(filename);
     let mut last_err = String::new();
+    let mut attempted_parts: Vec<PathBuf> = Vec::new();
 
     for url in &urls {
         let part_path = part_path_for_url(dest_dir, filename, url);
-        #[cfg(windows)]
-        let mut cmd = {
-            use std::os::windows::process::CommandExt;
-            let mut c = Command::new("curl.exe");
-            c.creation_flags(0x08000000); // CREATE_NO_WINDOW
-            c
-        };
-        #[cfg(not(windows))]
-        let mut cmd = Command::new("curl");
-
-        let status = cmd
-            .args([
-                "-fL",
-                "--retry",
-                "2",
-                "--connect-timeout",
-                "20",
-                "--speed-limit",
-                "10240",
-                "--speed-time",
-                "60",
-                "--max-time",
-                "1800",
-                "--continue-at",
-                "-",
-                "-o",
-            ])
-            .arg(&part_path)
-            .arg(url)
-            .status();
-
-        match status {
+        if !attempted_parts.contains(&part_path) {
+            attempted_parts.push(part_path.clone());
+        }
+        match run_curl_download(&part_path, url) {
             Ok(s) if s.success() => match sha256_file(&part_path) {
                 Ok(actual_sha) if actual_sha.eq_ignore_ascii_case(&expected_sha) => {
-                    if dest.exists() {
-                        let _ = std::fs::remove_file(&dest);
+                    replace_file_atomically(&part_path, &dest)?;
+                    for stale in &attempted_parts {
+                        if stale != &part_path {
+                            let _ = std::fs::remove_file(stale);
+                        }
                     }
-                    std::fs::rename(&part_path, &dest).map_err(|e| {
-                        let _ = std::fs::remove_file(&part_path);
-                        format!("移动模型文件到 {} 失败: {e}", dest.display())
-                    })?;
                     return Ok(dest);
                 }
                 Ok(actual_sha) => {
@@ -300,12 +363,65 @@ mod tests {
 
     #[test]
     fn test_should_remove_part_on_curl_failure() {
-        // HTTP Range error (exit 33) or oversized file -> remove
+        // HTTP Range error (exit 33), HTTP error (exit 22 / 416), or len >= expected -> remove
         assert!(should_remove_part_on_curl_failure(Some(33), Some(100), Some(1000)));
+        assert!(should_remove_part_on_curl_failure(Some(22), Some(100), Some(1000)));
         assert!(should_remove_part_on_curl_failure(Some(28), Some(1001), Some(1000)));
-        // Normal timeout/interruption -> keep for resume
+        assert!(should_remove_part_on_curl_failure(Some(56), Some(1000), Some(1000)));
+        // Normal timeout/interruption with partial size < expected -> keep for resume
         assert!(!should_remove_part_on_curl_failure(Some(28), Some(500), Some(1000)));
-        assert!(!should_remove_part_on_curl_failure(Some(56), Some(1000), Some(1000)));
         assert!(!should_remove_part_on_curl_failure(None, None, None));
+    }
+
+    #[test]
+    fn test_url_scheme_and_filename_validation() {
+        assert!(is_valid_http_url("https://mirror.example.com/models"));
+        assert!(is_valid_http_url("http://127.0.0.1:8080/models"));
+        assert!(!is_valid_http_url("--output=/tmp/pwn"));
+        assert!(!is_valid_http_url("-K /etc/passwd"));
+        assert!(!is_valid_http_url("file:///etc/passwd"));
+        assert!(!is_valid_http_url("https://evil.example/a b"));
+        assert!(!is_valid_http_url(""));
+
+        let rejected = candidate_urls_for_model_with_base("ctd.onnx", Some("file:///tmp/evil"));
+        assert!(!rejected.iter().any(|u| u.starts_with("file://")));
+        let flag_rejected = candidate_urls_for_model_with_base("ctd.onnx", Some("--config=/tmp/c"));
+        assert!(!flag_rejected.iter().any(|u| u.starts_with('-')));
+        let accepted = candidate_urls_for_model_with_base("ctd.onnx", Some("https://cdn.example.com/"));
+        assert_eq!(accepted[0], "https://cdn.example.com/ctd.onnx");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "manga_dl_filename_test_{}",
+            std::process::id()
+        ));
+        assert!(download_model_verified("../evil.onnx", &tmp).is_err());
+        assert!(download_model_verified("sub/ctd.onnx", &tmp).is_err());
+        assert!(download_model_verified("sub\\ctd.onnx", &tmp).is_err());
+    }
+
+    #[test]
+    fn test_replace_file_atomically_overwrites_and_preserves_on_error() {
+        let tmp = std::env::temp_dir().join(format!(
+            "manga_dl_replace_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let dest = tmp.join("ctd.onnx");
+        let src = tmp.join("ctd.onnx.part");
+        std::fs::write(&dest, b"old-model").unwrap();
+        std::fs::write(&src, b"new-model").unwrap();
+        replace_file_atomically(&src, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-model");
+        assert!(!src.exists());
+        assert!(!tmp.join(format!(".ctd.onnx.{}.bak", std::process::id())).exists());
+
+        // Missing src restores dest from backup
+        let missing_src = tmp.join("missing.part");
+        assert!(replace_file_atomically(&missing_src, &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-model");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

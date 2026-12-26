@@ -85,8 +85,56 @@ fn is_supported_image_ext(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "avif"
+        "jpg" | "jpeg" | "png" | "webp" | "bmp"
     )
+}
+
+fn strip_windows_verbatim(p: &Path) -> PathBuf {
+    if let Some(s) = p.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p.to_path_buf()
+}
+
+fn sanitize_relative_path(rel: &Path, fallback_path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in rel.components() {
+        if let Component::Normal(part) = comp {
+            out.push(part);
+        }
+    }
+    if out.as_os_str().is_empty() {
+        fallback_path
+            .file_name()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("page"))
+    } else {
+        out
+    }
+}
+
+fn safe_relative_path(root: &Path, path: &Path) -> PathBuf {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return sanitize_relative_path(rel, path);
+    }
+    let root_plain = strip_windows_verbatim(root);
+    let path_plain = strip_windows_verbatim(path);
+    if let Ok(rel) = path_plain.strip_prefix(&root_plain) {
+        return sanitize_relative_path(rel, path);
+    }
+    if let (Ok(canon_root), Ok(canon_path)) = (fs::canonicalize(root), fs::canonicalize(path)) {
+        if let Ok(rel) = canon_path.strip_prefix(&canon_root) {
+            return sanitize_relative_path(rel, path);
+        }
+    }
+    path.file_name()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("page"))
 }
 
 fn is_excluded_dir(path: &Path, excluded_lower: &[String]) -> bool {
@@ -235,7 +283,7 @@ fn collect_files(
                 )?;
             }
         } else if path.is_file() && !name.starts_with('.') && is_supported_image_ext(&path) {
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            let rel = safe_relative_path(root, &path);
             out.push((rel, path));
         }
     }
@@ -494,5 +542,25 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["001.png"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_safe_relative_path_never_absolute_and_rejects_avif() {
+        assert!(!is_supported_image_ext(Path::new("001.avif")));
+        assert!(is_supported_image_ext(Path::new("001.webp")));
+
+        let rel_verbatim = safe_relative_path(
+            Path::new(r"\\?\D:\manga\raw"),
+            Path::new(r"D:\manga\raw\ch01\001.png"),
+        );
+        assert_eq!(rel_verbatim, PathBuf::from("ch01").join("001.png"));
+        assert!(rel_verbatim.is_relative());
+
+        let rel_fallback = safe_relative_path(
+            Path::new(r"D:\other_root"),
+            Path::new(r"D:\unrelated\002.png"),
+        );
+        assert_eq!(rel_fallback, PathBuf::from("002.png"));
+        assert!(rel_fallback.is_relative());
     }
 }

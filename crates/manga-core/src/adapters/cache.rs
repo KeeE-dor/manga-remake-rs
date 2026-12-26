@@ -270,15 +270,26 @@ impl FeatureCacheStore {
             .cache_dir
             .join(format!(".tmp_{}_{nonce}_{file_name}", std::process::id()));
 
+        let backup = self
+            .config
+            .cache_dir
+            .join(format!(".bak_{}_{nonce}_{file_name}", std::process::id()));
+
         let write_res = (|| -> std::io::Result<()> {
             let mut file = File::create(&tmp)?;
             file.write_all(&encoded)?;
             file.sync_all()?;
             drop(file);
             if target.exists() {
-                let _ = fs::remove_file(&target);
+                fs::rename(&target, &backup)?;
+                if let Err(e) = fs::rename(&tmp, &target) {
+                    let _ = fs::rename(&backup, &target);
+                    return Err(e);
+                }
+                let _ = fs::remove_file(&backup);
+            } else {
+                fs::rename(&tmp, &target)?;
             }
-            fs::rename(&tmp, &target)?;
             Ok(())
         })();
 

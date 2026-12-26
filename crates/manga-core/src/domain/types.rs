@@ -336,6 +336,19 @@ impl PageLayers {
                 ));
             }
         }
+        if let Some(ref review_text) = self.review_text {
+            if review_text.dimensions() != base_dim {
+                return Err(EngineError::new(
+                    PipelineStage::Segment,
+                    ErrorCode::InvalidShape,
+                    format!(
+                        "review_text dimensions {:?} != base dimensions {:?}",
+                        review_text.dimensions(),
+                        base_dim
+                    ),
+                ));
+            }
+        }
         Ok(())
     }
 }

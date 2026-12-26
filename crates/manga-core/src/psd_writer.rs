@@ -116,28 +116,53 @@ fn build_layer_record_with_opacity(
 ) -> Result<Vec<u8>, CoreError> {
     let mut rec = Vec::new();
     // Bounding rect: top, left, bottom, right
+    let height_i32 = i32::try_from(height).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("PSD layer height {height} exceeds i32::MAX"),
+        )
+    })?;
+    let width_i32 = i32::try_from(width).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("PSD layer width {width} exceeds i32::MAX"),
+        )
+    })?;
     write_i32_be(&mut rec, 0)?;
     write_i32_be(&mut rec, 0)?;
-    write_i32_be(&mut rec, height as i32)?;
-    write_i32_be(&mut rec, width as i32)?;
+    write_i32_be(&mut rec, height_i32)?;
+    write_i32_be(&mut rec, width_i32)?;
 
-    let plane_len = (width * height) as usize;
+    let plane_len = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PSD plane size overflow")
+        })?;
+    let channel_len_u64 = 2u64.checked_add(plane_len).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "PSD channel length overflow")
+    })?;
+    let channel_len = u32::try_from(channel_len_u64).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("PSD channel length {channel_len_u64} exceeds u32::MAX"),
+        )
+    })?;
     let channel_count: u16 = 3 + u16::from(has_alpha) + u16::from(has_mask);
     write_u16_be(&mut rec, channel_count)?;
 
     if has_alpha {
         let alpha_id: i16 = -1;
         rec.extend_from_slice(&alpha_id.to_be_bytes());
-        write_u32_be(&mut rec, (2 + plane_len) as u32)?;
+        write_u32_be(&mut rec, channel_len)?;
     }
     for ch_id in [0i16, 1i16, 2i16] {
         rec.extend_from_slice(&ch_id.to_be_bytes());
-        write_u32_be(&mut rec, (2 + plane_len) as u32)?;
+        write_u32_be(&mut rec, channel_len)?;
     }
     if has_mask {
         let mask_id: i16 = -2;
         rec.extend_from_slice(&mask_id.to_be_bytes());
-        write_u32_be(&mut rec, (2 + plane_len) as u32)?;
+        write_u32_be(&mut rec, channel_len)?;
     }
 
     rec.extend_from_slice(b"8BIM");
@@ -154,13 +179,16 @@ fn build_layer_record_with_opacity(
         let mut mask_data = Vec::with_capacity(20);
         write_i32_be(&mut mask_data, 0)?; // top
         write_i32_be(&mut mask_data, 0)?; // left
-        write_i32_be(&mut mask_data, height as i32)?; // bottom
-        write_i32_be(&mut mask_data, width as i32)?; // right
+        write_i32_be(&mut mask_data, height_i32)?; // bottom
+        write_i32_be(&mut mask_data, width_i32)?; // right
         mask_data.push(0); // default_color
         mask_data.push(0); // flags
         write_u16_be(&mut mask_data, 0)?; // padding (total = 20 bytes)
         debug_assert_eq!(mask_data.len(), 20);
-        write_u32_be(&mut extra, mask_data.len() as u32)?;
+        let mask_data_len = u32::try_from(mask_data.len()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PSD mask_data_len exceeds u32::MAX")
+        })?;
+        write_u32_be(&mut extra, mask_data_len)?;
         extra.extend_from_slice(&mask_data);
     } else {
         write_u32_be(&mut extra, 0)?;
@@ -175,7 +203,13 @@ fn build_layer_record_with_opacity(
     let luni_block = build_luni_block(unicode_name)?;
     extra.extend_from_slice(&luni_block);
 
-    write_u32_be(&mut rec, extra.len() as u32)?;
+    let extra_len = u32::try_from(extra.len()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("PSD layer extra_len {} exceeds u32::MAX", extra.len()),
+        )
+    })?;
+    write_u32_be(&mut rec, extra_len)?;
     rec.extend_from_slice(&extra);
 
     Ok(rec)
@@ -223,9 +257,31 @@ fn write_psd_file(
     layer_info_buf: &[u8],
     comp_planes: &[Vec<u8>; 3],
 ) -> Result<(), CoreError> {
-    let layer_info_len = layer_info_buf.len() as u32;
+    let layer_info_len = u32::try_from(layer_info_buf.len()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "PSD layer_info_len {} exceeds u32::MAX",
+                layer_info_buf.len()
+            ),
+        )
+    })?;
     let global_mask_len: u32 = 0;
-    let layer_and_mask_len: u32 = 4 + layer_info_len + 4;
+    let layer_and_mask_len_u64 = 4u64
+        .checked_add(u64::from(layer_info_len))
+        .and_then(|v| v.checked_add(4))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "PSD layer_and_mask_len overflow",
+            )
+        })?;
+    let layer_and_mask_len = u32::try_from(layer_and_mask_len_u64).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("PSD layer_and_mask_len {layer_and_mask_len_u64} exceeds u32::MAX"),
+        )
+    })?;
 
     let file = File::create(path)?;
     let mut out = BufWriter::new(file);
@@ -624,6 +680,11 @@ pub fn inspect_psd_bytes(bytes: &[u8]) -> Result<PsdInspection, CoreError> {
     let mut layers = Vec::new();
 
     if layer_and_mask_len > 0 {
+        if layer_and_mask_len < 4 {
+            return Err(CoreError::InvalidInput(format!(
+                "PSD layer_and_mask_len too small ({layer_and_mask_len} < 4)"
+            )));
+        }
         layer_info_offset = c.pos;
         layer_info_len = c.read_u32()?;
         if !layer_info_len.is_multiple_of(2) {
@@ -722,8 +783,13 @@ pub fn inspect_psd_bytes(bytes: &[u8]) -> Result<PsdInspection, CoreError> {
                     }
                     if ali_key == b"luni" && ali_len >= 4 {
                         let utf16_len = c.read_u32()? as usize;
-                        let needed_bytes = utf16_len.saturating_mul(2);
-                        if c.pos + needed_bytes > ali_end {
+                        let needed_bytes = utf16_len.checked_mul(2).ok_or_else(|| {
+                            CoreError::InvalidInput(format!("Layer {i}: luni utf16_len overflow"))
+                        })?;
+                        let luni_end = c.pos.checked_add(needed_bytes).ok_or_else(|| {
+                            CoreError::InvalidInput(format!("Layer {i}: luni block overflow"))
+                        })?;
+                        if luni_end > ali_end {
                             return Err(CoreError::InvalidInput(format!(
                                 "Layer {i}: luni block truncated"
                             )));
@@ -834,9 +900,20 @@ pub fn inspect_psd_bytes(bytes: &[u8]) -> Result<PsdInspection, CoreError> {
         c.pos = layer_info_end;
 
         // Global Layer Mask Info
-        if c.pos + 4 <= layer_mask_end {
+        if c.pos.checked_add(4).is_some_and(|end| end <= layer_mask_end) {
             global_mask_offset = c.pos;
             global_mask_len = c.read_u32()?;
+            let global_mask_end = c
+                .pos
+                .checked_add(global_mask_len as usize)
+                .ok_or_else(|| {
+                    CoreError::InvalidInput("PSD global_mask_len overflow".to_string())
+                })?;
+            if global_mask_end > layer_mask_end {
+                return Err(CoreError::InvalidInput(format!(
+                    "PSD global_mask exceeds layer_and_mask section ({global_mask_end} > {layer_mask_end})"
+                )));
+            }
             c.skip(global_mask_len as usize)?;
         }
         c.pos = layer_mask_end;
@@ -1145,5 +1222,40 @@ mod tests {
         assert_eq!(info.preview_image, preview);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_psd_writer_rejects_oversized_dimensions_and_malformed_section_bounds() {
+        // 1. Oversized plane length exceeding u32::MAX must return InvalidInput error, not truncate
+        let err = build_layer_record("Big", "Big", 70_000, 70_000, true, false, false)
+            .expect_err("oversized layer record must error");
+        assert!(matches!(err, CoreError::Io(_)));
+
+        // 2. layer_and_mask_len in 1..=3 must be rejected cleanly before reading layer_info_len
+        let mut minimal = Vec::new();
+        minimal.extend_from_slice(b"8BPS");
+        minimal.extend_from_slice(&1u16.to_be_bytes()); // version
+        minimal.extend_from_slice(&[0u8; 6]); // reserved
+        minimal.extend_from_slice(&3u16.to_be_bytes()); // channels
+        minimal.extend_from_slice(&1u32.to_be_bytes()); // height
+        minimal.extend_from_slice(&1u32.to_be_bytes()); // width
+        minimal.extend_from_slice(&8u16.to_be_bytes()); // depth
+        minimal.extend_from_slice(&3u16.to_be_bytes()); // color_mode = RGB
+        minimal.extend_from_slice(&0u32.to_be_bytes()); // color_mode_len
+        minimal.extend_from_slice(&0u32.to_be_bytes()); // resources_len
+        let mut bad_small_lam = minimal.clone();
+        bad_small_lam.extend_from_slice(&2u32.to_be_bytes()); // layer_and_mask_len = 2 (< 4)
+        bad_small_lam.extend_from_slice(&[0u8; 2]);
+        bad_small_lam.extend_from_slice(&0u16.to_be_bytes()); // img compression
+        bad_small_lam.extend_from_slice(&[0u8; 3]); // 1x1 RGB
+        assert!(inspect_psd_bytes(&bad_small_lam).is_err());
+
+        // 3. global_mask_len exceeding layer_mask_end must be rejected cleanly
+        let mut bad_global_mask = minimal;
+        bad_global_mask.extend_from_slice(&8u32.to_be_bytes()); // layer_and_mask_len = 8
+        bad_global_mask.extend_from_slice(&0u32.to_be_bytes()); // layer_info_len = 0
+        bad_global_mask.extend_from_slice(&100u32.to_be_bytes()); // global_mask_len = 100 > remaining 0
+        bad_global_mask.extend_from_slice(&[0u8; 128]);
+        assert!(inspect_psd_bytes(&bad_global_mask).is_err());
     }
 }
