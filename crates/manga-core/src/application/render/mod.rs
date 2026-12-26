@@ -1,20 +1,20 @@
 use crate::align::align_image;
-use crate::color::{align_image_color, is_gray_map};
 use crate::config::AlignMode;
 use crate::domain::{
-    ids, warning_requires_review, AlignmentMetrics, AlignmentQualityGrade, BatchSummary,
-    ConfigV2, EngineError, ErrorCode, JobPlan, PageId, PageLayers, PageOutcome, PageOutcomeStatus,
-    PagePlan, PipelineStage, StageReport, WARN_ALIGN_FALLBACK, WARN_ALIGN_NEEDS_REVIEW,
+    ids, warning_requires_review, BatchSummary, ConfigV2, EngineError, ErrorCode, JobPlan, PageId,
+    PageLayers, PageOutcome, PageOutcomeStatus, PagePlan, PipelineStage, StageReport,
     WARN_MASK_EMPTY,
-
 };
-use crate::filters::{apply_levels, contract_and_feather_mask, surface_blur, usm_sharpen};
 use crate::poisson::poisson_blend;
 use crate::ports::{AlignedPage, Aligner, BubbleMaskModel, Exporter, OutputPlan, RunContext};
-use crate::segment::extract_non_white_text_alpha;
 use crate::split::load_page_rgb;
-use image::{GrayImage, Luma, Rgb, RgbImage};
+use image::{GrayImage, Luma, RgbImage};
 use std::time::Instant;
+
+mod align_stage;
+mod enhance_stage;
+mod mask_post;
+mod segment_stage;
 
 pub fn decode_pair(plan: &PagePlan, ctx: &RunContext) -> Result<(RgbImage, RgbImage), EngineError> {
     ctx.check_cancelled(PipelineStage::Scan)?;
@@ -109,7 +109,7 @@ pub fn blend_soft_alpha_exact(base: &RgbImage, top: &RgbImage, mask: &GrayImage)
     crate::blend::blend_soft_alpha_opt(base, top, Some(mask))
 }
 
-fn alpha_vec_to_gray(alpha: &[f32], w: u32, h: u32) -> GrayImage {
+pub(super) fn alpha_vec_to_gray(alpha: &[f32], w: u32, h: u32) -> GrayImage {
     let mut mask_img = GrayImage::new(w, h);
     for (i, &a) in alpha.iter().enumerate() {
         let x = (i as u32) % w;
@@ -121,14 +121,69 @@ fn alpha_vec_to_gray(alpha: &[f32], w: u32, h: u32) -> GrayImage {
     mask_img
 }
 
-fn to_uniform_gray_rgb(img: &RgbImage) -> RgbImage {
-    let (w, h) = img.dimensions();
-    let mut out = RgbImage::new(w, h);
-    for (x, y, p) in img.enumerate_pixels() {
-        let g = ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8;
-        out.put_pixel(x, y, Rgb([g, g, g]));
+pub(super) fn append_detail(target: &mut Option<String>, item: &str) {
+    match target.as_mut() {
+        Some(d) if !d.is_empty() => {
+            d.push_str("; ");
+            d.push_str(item);
+        }
+        _ => *target = Some(item.to_string()),
     }
-    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_stage(
+    base: &RgbImage,
+    processed_top: &RgbImage,
+    final_mask: Option<&GrayImage>,
+    effective_mask_mode: &str,
+    effective_highres: bool,
+    page_id: &PageId,
+    config: &ConfigV2,
+    ctx: &RunContext,
+) -> Result<(RgbImage, StageReport), EngineError> {
+    ctx.check_cancelled(PipelineStage::Blend)?;
+    let blend_start = Instant::now();
+    let mut blend_warnings = Vec::new();
+    let (flattened, blend_alg) = match effective_mask_mode {
+        ids::MASK_BLANK_PROJECT => (base.clone(), ids::MASK_BLANK_PROJECT.to_string()),
+        ids::MASK_FULL_TOP => (processed_top.clone(), ids::MASK_FULL_TOP.to_string()),
+        _ => match final_mask {
+            Some(mask_img) => {
+                if mask_img.as_raw().iter().all(|v| *v == 0) {
+                    blend_warnings.push(WARN_MASK_EMPTY.to_string());
+                    blend_warnings.push("自动蒙版为空，保留底图，请人工复核".to_string());
+                }
+                if !effective_highres && config.output.blend_id == ids::BLEND_POISSON {
+                    blend_warnings.push("poisson_non_reconstructible_by_alpha".to_string());
+                    (
+                        poisson_blend(base, processed_top, mask_img, 120),
+                        ids::BLEND_POISSON.to_string(),
+                    )
+                } else {
+                    (
+                        blend_soft_alpha_exact(base, processed_top, mask_img),
+                        ids::BLEND_SOFT_ALPHA.to_string(),
+                    )
+                }
+            }
+            None => (processed_top.clone(), ids::MASK_FULL_TOP.to_string()),
+        },
+    };
+    let report = StageReport {
+        page_id: page_id.clone(),
+        stage: PipelineStage::Blend,
+        requested_algorithm: config.output.blend_id.clone(),
+        actual_algorithm: blend_alg,
+        device: "cpu".to_string(),
+        elapsed_ms: blend_start.elapsed().as_millis(),
+        warning_codes: blend_warnings,
+        fallback_reason: None,
+        align_metrics: None,
+        alignment_metrics: None,
+        details: None,
+    };
+    Ok((flattened, report))
 }
 
 /// Single authoritative rendering engine shared by preview, single-page, and batch pipelines.
@@ -173,10 +228,8 @@ impl<'a> RenderEngine<'a> {
     }
 
     pub fn with_hybrid_warnings(mut self, warnings: Vec<String>) -> Self {
-        {
         self.hybrid_warnings = warnings;
         self
-        }
     }
 
     pub fn with_direct_resize(mask_model: Option<Box<dyn BubbleMaskModel + 'a>>) -> Self {
@@ -204,768 +257,88 @@ impl<'a> RenderEngine<'a> {
         ctx: &RunContext,
     ) -> Result<PageLayers, EngineError> {
         let page_id = plan.raw.page_id();
-        let base_dim = base.dimensions();
         let mut reports: Vec<StageReport> = Vec::new();
-
-        // a) Alignment stage
-        ctx.check_cancelled(PipelineStage::Align)?;
-        let mut aligned = self.aligner.align(base, top, ctx).map_err(|mut e| {
-            if e.page_id.is_none() {
-                e.page_id = Some(page_id.clone());
-            }
-            e
-        })?;
-        if aligned.image.dimensions() != base_dim {
-            return Err(EngineError::new(
-                PipelineStage::Align,
-                ErrorCode::InvalidShape,
-                format!(
-                    "对齐输出尺寸 {:?} 与底图尺寸 {:?} 不一致",
-                    aligned.image.dimensions(),
-                    base_dim
-                ),
-            )
-            .with_page_id(page_id.clone()));
-        }
-        aligned.report.page_id = page_id.clone();
-        let mut processed_top = aligned.image;
-        let mut extra_ink = None;
-        let mut cached_change_support: Option<GrayImage> = None;
-        let mut review_text=None;
-        let highres=!plan.no_mask && config.mask.koharu_layout && config.mask.model_id==ids::MASK_HYBRID_TEXT_BUBBLE;
-        let mut effective_highres = highres;
-        let mut poor_alignment = false;
-        let prev_metrics = aligned.report.alignment_metrics.clone();
-        if !plan.no_mask && matches!(config.mask.model_id.as_str(),ids::MASK_BUBBLE_UNET|ids::MASK_COMIC_TEXT_DETECTOR|ids::MASK_HYBRID_TEXT_BUBBLE) {
-            let mae=|im:&RgbImage| base.pixels().zip(im.pixels()).step_by(13).map(|(a,b)|a[1].abs_diff(b[1]) as u64).sum::<u64>() as f64/(base.len()/3).div_ceil(13).max(1) as f64;
-            let mae_initial = mae(&processed_top) as f32;
-            let mut patch_res: Option<crate::registration::PatchRegistrationResult> = None;
-            if config.align.algorithm_id == ids::ALIGN_DIRECT_RESIZE || aligned.report.fallback_reason.is_some() {
-                if let Some(res) = crate::registration::register_with_metrics(base, &processed_top) {
-                    processed_top = res.image.clone();
-                    aligned.report.actual_algorithm.push_str("+patch_homography");
-                    patch_res = Some(res);
-
-
-                }
-            }
-
-            if config.align.algorithm_id != ids::ALIGN_DIRECT_RESIZE && mae(&processed_top)>20. {
-                let candidate=DirectResizeAligner.align(base,top,ctx)?.image;
-                let alt_res = crate::registration::register_with_metrics(base, &candidate);
-                let alternative = alt_res.as_ref().map(|r| r.image.clone()).unwrap_or(candidate);
-                if mae(&alternative)+2. < mae(&processed_top) {
-                    processed_top=alternative;
-                    aligned.report.actual_algorithm="resize+patch_check".into();
-                    aligned.report.fallback_reason=Some("XFeat 校正误差偏高，已改用局部配准".into());
-                    if alt_res.is_some() { patch_res = alt_res; }
-                }
-            }
-            let mut nonrigid_res: Option<crate::nonrigid::NonRigidRefineResult> = None;
-            if config.align.enable_nonrigid_refine && mae(&processed_top) as f32 <= 32.0 {
-                if let Some(nr) = crate::nonrigid::refine_local_mesh(base, &processed_top) {
-                    processed_top = nr.image.clone();
-                    match aligned.report.details {
-                        Some(ref mut d) if !d.is_empty() => d.push_str("; +nonrigid_mesh"),
-                        _ => aligned.report.details = Some("+nonrigid_mesh".to_string()),
-                    }
-                    nonrigid_res = Some(nr);
-                }
-            }
-            let mae_after = nonrigid_res
-                .as_ref()
-                .map(|nr| nr.mae_after)
-                .unwrap_or_else(|| mae(&processed_top) as f32);
-            let review_threshold = config.align.align_review_mae_threshold;
-            let hard_poor = mae_after > 32.0;
-            let over_threshold = mae_after > review_threshold;
-            poor_alignment = hard_poor;
-            let mut reasons = Vec::new();
-            let quality_grade = if hard_poor {
-                reasons.push(format!("对齐后 MAE ({mae_after:.2}) 超过硬上限 32.0"));
-                AlignmentQualityGrade::Poor
-            } else if over_threshold || aligned.report.fallback_reason.is_some() {
-                if over_threshold {
-                    reasons.push(format!("对齐后 MAE ({mae_after:.2}) 超过复核阈值 {review_threshold:.2}"));
-                }
-                if let Some(ref fb) = aligned.report.fallback_reason {
-                    reasons.push(fb.clone());
-                }
-                AlignmentQualityGrade::Warning
-            } else {
-                AlignmentQualityGrade::Good
-            };
-            if let Some(ref nr) = nonrigid_res {
-                reasons.push(format!(
-                    "局部网格配准改善 MAE {:.2} -> {:.2} (valid_nodes={}/{}, max_disp={:.2}px)",
-                    nr.mae_before, nr.mae_after, nr.valid_nodes, nr.total_nodes, nr.max_local_disp_px
-                ));
-            }
-            let existing_am = aligned.report.align_metrics.as_ref();
-            let inliers = patch_res.as_ref().map(|r| r.inliers).or_else(|| prev_metrics.as_ref().and_then(|m| m.inliers)).or_else(|| existing_am.map(|m| m.inliers));
-            let total_matches = patch_res.as_ref().map(|r| r.total_patches).or_else(|| prev_metrics.as_ref().and_then(|m| m.total_matches)).or_else(|| existing_am.map(|m| m.matches));
-            let inlier_ratio = patch_res.as_ref().map(|r| if r.total_patches == 0 { 0.0 } else { r.inliers as f32 / r.total_patches as f32 }).or_else(|| prev_metrics.as_ref().and_then(|m| m.inlier_ratio)).or_else(|| existing_am.map(|m| m.inlier_ratio));
-            aligned.report.alignment_metrics = Some(AlignmentMetrics {
-                mode_used: aligned.report.actual_algorithm.clone(),
-                mae_before: patch_res.as_ref().map(|r| r.mae_before).or_else(|| prev_metrics.as_ref().and_then(|m| m.mae_before)).or_else(|| nonrigid_res.as_ref().map(|nr| nr.mae_before)).or(Some(mae_initial)),
-                mae_after,
-                inliers,
-                total_matches,
-                inlier_ratio,
-                median_reproj_error_px: prev_metrics.as_ref().and_then(|m| m.median_reproj_error_px).or_else(|| existing_am.and_then(|m| m.median_reproj_error_px)),
-                p95_reproj_error_px: prev_metrics.as_ref().and_then(|m| m.p95_reproj_error_px),
-                max_displacement_px: match (patch_res.as_ref().map(|r| r.max_delta_px).or_else(|| prev_metrics.as_ref().and_then(|m| m.max_displacement_px)), nonrigid_res.as_ref()) { (Some(a), Some(nr)) => Some(a.max(nr.max_local_disp_px)), (None, Some(nr)) => Some(nr.max_local_disp_px), (other, None) => other },
-                quality_grade,
-                reasons,
-            });
-            if aligned.report.fallback_reason.is_some() && !aligned.report.warning_codes.iter().any(|w| w == WARN_ALIGN_FALLBACK) {
-                aligned.report.warning_codes.push(WARN_ALIGN_FALLBACK.to_string());
-            }
-            if over_threshold || hard_poor || aligned.report.fallback_reason.is_some() {
-                if !aligned.report.warning_codes.iter().any(|w| w == WARN_ALIGN_NEEDS_REVIEW) {
-                    aligned.report.warning_codes.push(WARN_ALIGN_NEEDS_REVIEW.to_string());
-                }
-                aligned.report.warning_codes.push("对齐需复核".into());
-
-
-            }
-            if config.mask.extract_non_white_text_alpha && !poor_alignment {
-                extra_ink = crate::registration::changed_ink(base, &processed_top);
-            }
-        }
-        if !plan.no_mask
-            && !matches!(config.mask.model_id.as_str(), ids::MASK_BUBBLE_UNET | ids::MASK_COMIC_TEXT_DETECTOR | ids::MASK_HYBRID_TEXT_BUBBLE)
-            && !poor_alignment
-            && config.align.enable_nonrigid_refine
-        {
-            let pre_poor = prev_metrics
-                .as_ref()
-                .map(|m| m.quality_grade == AlignmentQualityGrade::Poor)
-                .unwrap_or(false);
-            if !pre_poor {
-                if let Some(nr) = crate::nonrigid::refine_local_mesh(base, &processed_top) {
-                    processed_top = nr.image.clone();
-                    match aligned.report.details {
-                        Some(ref mut d) if !d.is_empty() => d.push_str("; +nonrigid_mesh"),
-                        _ => aligned.report.details = Some("+nonrigid_mesh".to_string()),
-                    }
-                    let review_threshold = config.align.align_review_mae_threshold;
-                    let quality_grade = if nr.mae_after > 32.0 {
-                        AlignmentQualityGrade::Poor
-                    } else if nr.mae_after > review_threshold || aligned.report.fallback_reason.is_some() {
-                        AlignmentQualityGrade::Warning
-                    } else {
-                        AlignmentQualityGrade::Good
-                    };
-                    let mut am = aligned.report.alignment_metrics.take().unwrap_or(AlignmentMetrics {
-                        mode_used: aligned.report.actual_algorithm.clone(),
-                        mae_before: Some(nr.mae_before),
-                        mae_after: nr.mae_after,
-                        inliers: aligned.report.align_metrics.as_ref().map(|m| m.inliers),
-                        total_matches: aligned.report.align_metrics.as_ref().map(|m| m.matches),
-                        inlier_ratio: aligned.report.align_metrics.as_ref().map(|m| m.inlier_ratio),
-                        median_reproj_error_px: aligned.report.align_metrics.as_ref().and_then(|m| m.median_reproj_error_px),
-                        p95_reproj_error_px: None,
-                        max_displacement_px: Some(nr.max_local_disp_px),
-                        quality_grade,
-                        reasons: Vec::new(),
-                    });
-                    am.mae_after = nr.mae_after;
-                    am.max_displacement_px = Some(
-                        am.max_displacement_px
-                            .map(|d| d.max(nr.max_local_disp_px))
-                            .unwrap_or(nr.max_local_disp_px),
-                    );
-                    am.quality_grade = quality_grade;
-                    am.reasons.push(format!(
-                        "局部网格配准改善 MAE {:.2} -> {:.2} (valid_nodes={}/{}, max_disp={:.2}px)",
-                        nr.mae_before, nr.mae_after, nr.valid_nodes, nr.total_nodes, nr.max_local_disp_px
-                    ));
-                    aligned.report.alignment_metrics = Some(am);
-                }
-            }
-        }
-        reports.push(aligned.report);
-
-        // b) Mask inference stage (explicitly separates blank_project / full_top / auto modes)
-        ctx.check_cancelled(PipelineStage::Segment)?;
+        let highres = !plan.no_mask
+            && config.mask.koharu_layout
+            && config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE;
         let effective_mask_mode = if plan.no_mask {
             ids::MASK_BLANK_PROJECT
         } else {
             config.mask.model_id.as_str()
         };
 
-        let raw_mask_opt: Option<GrayImage> = match effective_mask_mode {
-            ids::MASK_BLANK_PROJECT => {
-                reports.push(StageReport {
-                    page_id: page_id.clone(),
-                    stage: PipelineStage::Segment,
-                    requested_algorithm: ids::MASK_BLANK_PROJECT.to_string(),
-                    actual_algorithm: ids::MASK_BLANK_PROJECT.to_string(),
-                    device: "cpu".to_string(),
-                    elapsed_ms: 0,
-                    warning_codes: Vec::new(),
-                    fallback_reason: None,
-                    align_metrics: None,
-                alignment_metrics: None,
-                details: None,
-                });
-                Some(GrayImage::new(base_dim.0, base_dim.1))
-            }
-            ids::MASK_FULL_TOP => {
-                reports.push(StageReport {
-                    page_id: page_id.clone(),
-                    stage: PipelineStage::Segment,
-                    requested_algorithm: ids::MASK_FULL_TOP.to_string(),
-                    actual_algorithm: ids::MASK_FULL_TOP.to_string(),
-                    device: "cpu".to_string(),
-                    elapsed_ms: 0,
-                    warning_codes: Vec::new(),
-                    fallback_reason: None,
-                    align_metrics: None,
-                alignment_metrics: None,
-                details: None,
-                });
-                None
-            }
-            ids::MASK_HYBRID_TEXT_BUBBLE => {
-                let seg_start = Instant::now();
-                let legacy_cfg = config.to_legacy();
-                let mut signals = Vec::new();
-                let mut warning_codes = self.hybrid_warnings.clone();
+        // a) Alignment and local refinement stage
+        let aligned = align_stage::align_and_refine_stage(
+            self.aligner.as_mut(),
+            base,
+            top,
+            &page_id,
+            plan.no_mask,
+            config,
+            ctx,
+        )?;
+        reports.push(aligned.report);
 
-                let (base_text, top_text) = if let Some(ctd) = self.ctd_model.as_mut() {
-                    let dual = ctd
-                        .predict_dual(base, &processed_top, &legacy_cfg)
-                        .map_err(|e| EngineError::from(e).with_page_id(page_id.clone()))?;
-                    signals.push("ctd_dual");
-                    (Some(dual.base_text), Some(dual.top_text))
-                } else {
-                    (None, None)
-                };
-
-                let ctd_prior = match (base_text.as_ref(), top_text.as_ref()) {
-                    (Some(bt), Some(tt)) => Some(crate::segment::union_gray_masks(bt, tt)),
-                    (Some(bt), None) => Some(bt.clone()),
-                    (None, Some(tt)) => Some(tt.clone()),
-                    (None, None) => None,
-                };
-                let skip_legacy_hybrid = highres && !poor_alignment && ctd_prior.is_some() && self.layout_fallback_reason.is_none();
-
-                let (mut fused, mut change_support) = if skip_legacy_hybrid {
-                    (GrayImage::new(0, 0), None)
-                } else {
-                    let bubble_mask = if let Some(model) = self.mask_model.as_mut() {
-                        let (bm, _bm_report) = model.predict(base, config, ctx).map_err(|mut e| {
-                            if e.page_id.is_none() {
-                                e.page_id = Some(page_id.clone());
-                            }
-                            e
-                        })?;
-                        if bm.dimensions() != base_dim {
-                            return Err(EngineError::new(
-                                PipelineStage::Segment,
-                                ErrorCode::InvalidShape,
-                                format!(
-                                    "蒙版输出尺寸 {:?} 与底图尺寸 {:?} 不一致",
-                                    bm.dimensions(),
-                                    base_dim
-                                ),
-                            )
-                            .with_page_id(page_id.clone()));
-                        }
-                        signals.push("unet");
-                        Some(bm)
-                    } else {
-                        None
-                    };
-
-                    if base_text.is_none() && bubble_mask.is_none() {
-                        return Err(EngineError::new(
-                            PipelineStage::Segment,
-                            ErrorCode::MissingModel,
-                            "HybridTextBubble 模式缺少 ctd.onnx 与 bubble_unet.onnx，禁止整页覆盖",
-                        )
-                        .with_page_id(page_id.clone()));
-                    }
-
-                    let change_support =
-                        crate::registration::text_change_support(base, &processed_top);
-                    signals.push("diff");
-                    // Reuse the optional change mask computed during alignment.
-                    if extra_ink.is_some() {
-                        signals.push("extra_ink");
-                    }
-
-                    if (base_text.is_none() || bubble_mask.is_none())
-                        && !warning_codes.iter().any(|w| w == "mask.hybrid_degraded")
-                    {
-                        warning_codes.push("mask.hybrid_degraded".to_string());
-                    }
-
-                    let fused = crate::segment::fuse_hybrid_text_bubble_mask(
-                        base,
-                        &processed_top,
-                        base_text.as_ref(),
-                        top_text.as_ref(),
-                        bubble_mask.as_ref(),
-                        &change_support,
-                        extra_ink.as_ref(),
-                    );
-                    (fused, Some(change_support))
-                };
-
-                let mut device="cpu";
-                let mut seg_fallback_reason: Option<String> = None;
-                let has_base_mask = base_text.is_some() || !skip_legacy_hybrid;
-                if highres && !poor_alignment {
-                    if let Some(reason) = self.layout_fallback_reason.clone() {
-                        if has_base_mask {
-                            effective_highres = false;
-                            warning_codes.push("koharu.fallback_hybrid".into());
-                            seg_fallback_reason = Some(format!(
-                                "Koharu 侧车不可用，已降级为普通综合模式：{reason}"
-                            ));
-                        }
-                    }
-                }
-                if effective_highres && !poor_alignment {
-                    'koharu: {
-                    ctx.check_cancelled(PipelineStage::Segment)?;
-                    let failure=|e:std::io::Error| EngineError::new(PipelineStage::Segment,ErrorCode::Other,
-                        format!("Koharu 推理失败，请检查模型和 Python 环境，或选择普通综合模式：{e}")).with_page_id(page_id.clone());
-                    let want_gpu = config.resource.use_gpu_directml;
-                    if self.layout.as_ref().is_some_and(|w| w.uses_gpu() != want_gpu) {
-                        self.layout = None;
-                    }
-                    if self.layout.is_none() {
-                        self.layout = Some(
-                            match crate::layout_worker::Worker::start_with_models_dir(
-                                want_gpu,
-                                self.user_models_dir.as_deref(),
-                            ) {
-                                Ok(w) => w,
-                                Err(e) if has_base_mask => {
-                                    let reason = e.to_string();
-                                    eprintln!("[render] Koharu Python 侧车启动失败，已自动降级为普通综合模式: {reason}");
-                                    self.layout_fallback_reason = Some(reason.clone());
-                                    effective_highres = false;
-                                    warning_codes.push("koharu.fallback_hybrid".into());
-                                    seg_fallback_reason = Some(format!(
-                                        "Koharu 侧车不可用，已降级为普通综合模式：{reason}"
-                                    ));
-                                    break 'koharu;
-                                }
-                                Err(e) => return Err(failure(e)),
-                            },
-                        );
-                    }
-                    let prior_for_layout = if skip_legacy_hybrid {
-                        ctd_prior.as_ref().unwrap()
-                    } else {
-                        ctd_prior.as_ref().unwrap_or(&fused)
-                    };
-                    let result = self.layout.as_mut().unwrap().run_with_cancel(
-                        base,
-                        &processed_top,
-                        prior_for_layout,
-                        config.mask.roma_refine,
-                        Some(ctx.cancel_flag()),
-                    );
-                    if result.is_err(){self.layout=None;}
-                    let layout = match result {
-                        Ok(l) => l,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted || ctx.is_cancelled() => {
-                            return Err(EngineError::new(
-                                PipelineStage::Segment,
-                                ErrorCode::Cancelled,
-                                "任务已取消",
-                            )
-                            .with_page_id(page_id.clone()));
-                        }
-                        Err(e) if has_base_mask => {
-                            let reason = e.to_string();
-                            eprintln!("[render] Koharu 推理运行时失败，已自动降级为普通综合模式: {reason}");
-                            effective_highres = false;
-                            warning_codes.push("koharu.fallback_hybrid".into());
-                            seg_fallback_reason = Some(format!(
-                                "Koharu 运行时失败，已降级为普通综合模式：{reason}"
-                            ));
-                            break 'koharu;
-                        }
-                        Err(e) => return Err(failure(e)),
-                    };
-                    if layout.cuda {device="CUDA";}
-                    if layout.counts.contains(&0){warning_codes.push("overlay.no_layout".into());}
-                    signals.push("koharu_highres");
-                    if config.mask.roma_refine {signals.push("roma_v2");}
-                    processed_top=layout.top;
-                    fused=layout.mask;
-                    review_text=Some(layout.text);
-                    }
-                    if !effective_highres && skip_legacy_hybrid {
-                        let cs = crate::registration::text_change_support(base, &processed_top);
-                        signals.push("diff");
-                        if extra_ink.is_some() {
-                            signals.push("extra_ink");
-                        }
-                        if !warning_codes.iter().any(|w| w == "mask.hybrid_degraded") {
-                            warning_codes.push("mask.hybrid_degraded".to_string());
-                        }
-                        fused = crate::segment::fuse_hybrid_text_bubble_mask(
-                            base,
-                            &processed_top,
-                            base_text.as_ref(),
-                            top_text.as_ref(),
-                            None,
-                            &cs,
-                            extra_ink.as_ref(),
-                        );
-                        change_support = Some(cs);
-                    }
-                } else if highres && poor_alignment {
-                    warning_codes.push("overlay.poor_alignment".into());
-                    fused.fill(0);
-                }
-                reports.push(StageReport {
-                    page_id: page_id.clone(),
-                    stage: PipelineStage::Segment,
-                    requested_algorithm: ids::MASK_HYBRID_TEXT_BUBBLE.to_string(),
-                    actual_algorithm: if review_text.is_some(){"koharu_highres+hybrid".into()}else{ids::MASK_HYBRID_TEXT_BUBBLE.to_string()},
-                    device: device.to_string(),
-                    elapsed_ms: seg_start.elapsed().as_millis(),
-                    warning_codes,
-                    fallback_reason: None,
-                    align_metrics: None,
-                    alignment_metrics: None,
-                    details: Some(format!("hybrid: {}", signals.join("+"))),
-                });
-                if let Some(ref fb) = seg_fallback_reason {
-                    if let Some(r) = reports.last_mut() {
-                        r.fallback_reason = Some(fb.clone());
-                    }
-                }
-                cached_change_support = if (skip_legacy_hybrid && effective_highres) || (effective_highres && config.mask.roma_refine) {
-                    None
-                } else {
-                    change_support
-                };
-                Some(fused)
-            }
-            mode_id => {
-                let model = self.mask_model.as_mut().ok_or_else(|| {
-                    EngineError::new(
-                        PipelineStage::Segment,
-                        ErrorCode::MissingModel,
-                        format!(
-                            "自动蒙版模式 `{mode_id}` 缺少可用的 BubbleMaskModel，禁止整页覆盖；如需空白蒙版工程请显式选择 mask.blank_project"
-                        ),
-                    )
-                    .with_page_id(page_id.clone())
-                })?;
-                let (mask, mut seg_report) =
-                    model.predict(base, config, ctx).map_err(|mut e| {
-                        if e.page_id.is_none() {
-                            e.page_id = Some(page_id.clone());
-                        }
-                        e
-                    })?;
-                if mask.dimensions() != base_dim {
-                    return Err(EngineError::new(
-                        PipelineStage::Segment,
-                        ErrorCode::InvalidShape,
-                        format!(
-                            "蒙版输出尺寸 {:?} 与底图尺寸 {:?} 不一致",
-                            mask.dimensions(),
-                            base_dim
-                        ),
-                    )
-                    .with_page_id(page_id.clone()));
-                }
-                let mask = if mode_id==ids::MASK_COMIC_TEXT_DETECTOR {
-                    let (translated, second)=model.predict(&processed_top,config,ctx)?;
-                    if translated.dimensions()!=base_dim {
-                        return Err(EngineError::new(PipelineStage::Segment,ErrorCode::InvalidShape,"汉化文字蒙版尺寸错误"));
-                    }
-                    seg_report.elapsed_ms+=second.elapsed_ms;
-                    seg_report.actual_algorithm.push_str("+dual");
-                    crate::segment::union_gray_masks(&mask,&translated)
-                } else {mask};
-                seg_report.page_id = page_id.clone();
-                reports.push(seg_report);
-                Some(mask)
-            }
-        };
+        // b) Mask inference stage
+        let segmented = self.run_segment_stage(
+            base,
+            aligned.processed_top,
+            aligned.extra_ink.as_ref(),
+            effective_mask_mode,
+            highres,
+            aligned.poor_alignment,
+            &page_id,
+            config,
+            ctx,
+        )?;
+        reports.push(segmented.report);
 
         // c) Top-layer enhancement stage (base remains strictly read-only)
-        ctx.check_cancelled(PipelineStage::Enhance)?;
-        let enhance_start = Instant::now();
-        let mut enhance_warnings = Vec::new();
-        let mut enhance_ops = Vec::new();
+        let enhanced = enhance_stage::enhance_top_stage(
+            &mut self.upscale,
+            base,
+            segmented.processed_top,
+            segmented.raw_mask_opt.as_ref(),
+            segmented.effective_highres,
+            &page_id,
+            config,
+            ctx,
+        )?;
+        reports.push(enhanced.report);
 
-        if !effective_highres {
-        if config.enhance.auto_gray && is_gray_map(base, 10.0) {
-            processed_top = to_uniform_gray_rgb(&processed_top);
-            enhance_ops.push("auto_gray");
-            enhance_warnings.push("auto_gray_applied".to_string());
-        }
-        if config.enhance.auto_color {
-            processed_top = align_image_color(&processed_top, base);
-            enhance_ops.push("auto_color");
-        }
-        if config.enhance.blur_filter.radius > 0 {
-            processed_top = surface_blur(
-                &processed_top,
-                config.enhance.blur_filter.radius,
-                config.enhance.blur_filter.threshold,
-            );
-            enhance_ops.push("surface_blur");
-        }
-        if config.enhance.color_level.black > 0
-            || config.enhance.color_level.white < 255
-            || (config.enhance.color_level.gray - 1.0).abs() > 1e-4
-        {
-            processed_top = apply_levels(
-                &processed_top,
-                config.enhance.color_level.black,
-                config.enhance.color_level.white,
-                config.enhance.color_level.gray,
-            );
-            enhance_ops.push("levels");
-        }
-        if config.enhance.usm_filter.quantity > 0.0 {
-            processed_top = usm_sharpen(
-                &processed_top,
-                config.enhance.usm_filter.quantity,
-                config.enhance.usm_filter.radius,
-                config.enhance.usm_filter.threshold,
-            );
-            enhance_ops.push("usm_sharpen");
-        }
-        if let (Some(session), Some(mask)) = (&mut self.upscale, &raw_mask_opt) {
-            ctx.check_cancelled(PipelineStage::Enhance)?;
-            processed_top = crate::upscale::upscale_bubble_rois(&processed_top, mask, session, 8)
-                .map_err(|e| EngineError::new(PipelineStage::Enhance, ErrorCode::Other, e.to_string()))?;
-            enhance_ops.push("mangajanai_2x");
-        }
-        }
-        let enhance_alg = if enhance_ops.is_empty() {
-            "none".to_string()
-        } else {
-            enhance_ops.join("+")
-        };
-        reports.push(StageReport {
-            page_id: page_id.clone(),
-            stage: PipelineStage::Enhance,
-            requested_algorithm: enhance_alg.clone(),
-            actual_algorithm: enhance_alg,
-            device: "cpu".to_string(),
-            elapsed_ms: enhance_start.elapsed().as_millis(),
-            warning_codes: enhance_warnings,
-            fallback_reason: None,
-            align_metrics: None,
-                alignment_metrics: None,
-                details: None,
-        });
-
-        // d) Mask post-processing stage
-        let mut final_mask: Option<GrayImage> = match effective_mask_mode {
-            ids::MASK_BLANK_PROJECT => raw_mask_opt,
-            ids::MASK_FULL_TOP => None,
-            _ => match raw_mask_opt {
-                Some(raw_mask) => {
-                    if effective_mask_mode==ids::MASK_COMIC_TEXT_DETECTOR || effective_mask_mode==ids::MASK_HYBRID_TEXT_BUBBLE {Some(raw_mask)} else if config.mask.extract_non_white_text_alpha {
-                        let alpha = extract_non_white_text_alpha(base, &processed_top, &raw_mask);
-                        // Keep detected bubbles if contrast filtering erased every stroke.
-                        if alpha.iter().all(|&a| a == 0.0) {
-                            Some(raw_mask)
-                        } else {
-                            Some(alpha_vec_to_gray(
-                                &alpha,
-                                raw_mask.width(),
-                                raw_mask.height(),
-                            ))
-                        }
-                    } else {
-                        Some(raw_mask)
-                    }
-                }
-                None => None,
-            },
-        };
-
-        if effective_mask_mode != ids::MASK_HYBRID_TEXT_BUBBLE {
-            if let (Some(mask), Some(extra)) = (&mut final_mask, extra_ink) {
-                for (dst, src) in mask.iter_mut().zip(extra.iter()) {
-                    *dst = (*dst).max(*src);
-                }
-            }
-        }
-        if matches!(
+        // d) Mask post-processing and quality audit stage
+        let final_mask = mask_post::postprocess_mask_stage(
+            base,
+            &enhanced.processed_top,
+            segmented.raw_mask_opt,
+            aligned.extra_ink,
+            segmented.cached_change_support,
+            segmented.review_text.as_ref(),
             effective_mask_mode,
-            ids::MASK_BUBBLE_UNET
-                | ids::MASK_COMIC_TEXT_DETECTOR
-                | ids::MASK_HYBRID_TEXT_BUBBLE
-        ) && config.mask.preserve_bubble_border
-            && !poor_alignment
-            && review_text.is_none()
-        {
-            if let Some(mask) = final_mask.as_mut() {
-                let had_foreground = mask.as_raw().iter().any(|&v| v > 0);
-                if had_foreground {
-                    let computed_cs;
-                    let cs_ref = match cached_change_support.as_ref() {
-                        Some(cs) => cs,
-                        None => {
-                            computed_cs =
-                                crate::registration::text_change_support(base, &processed_top);
-                            &computed_cs
-                        }
-                    };
-                    let refined = crate::mask_refine::preserve_shared_lineart_and_borders(
-                        base,
-                        &processed_top,
-                        mask,
-                        Some(cs_ref),
-                    );
-                    let refined_non_empty = refined.as_raw().iter().any(|&v| v > 0);
-                    let seg_report = reports
-                        .iter_mut()
-                        .rev()
-                        .find(|r| r.stage == PipelineStage::Segment);
-                    if refined_non_empty {
-                        *mask = refined;
-                        if let Some(report) = seg_report {
-                            match report.details.as_mut() {
-                                Some(d) if !d.is_empty() => {
-                                    d.push_str("; border_lineart_protected");
-                                }
-                                _ => {
-                                    report.details = Some("border_lineart_protected".to_string());
-                                }
-                            }
-                        }
-                    } else if let Some(report) = seg_report {
-                        report
-                            .warning_codes
-                            .push("mask.border_protect_empty_fallback".to_string());
-                        match report.details.as_mut() {
-                            Some(d) if !d.is_empty() => {
-                                d.push_str("; border_lineart_fallback");
-                            }
-                            _ => {
-                                report.details = Some("border_lineart_fallback".to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(mask) = final_mask {
-            if effective_mask_mode != ids::MASK_BLANK_PROJECT
-                && !effective_highres && (config.mask.selection_contract > 0 || config.mask.selection_feather > 0.0)
-            {
-                let alpha = contract_and_feather_mask(
-                    &mask,
-                    config.mask.selection_contract,
-                    config.mask.selection_feather,
-                );
-                final_mask = Some(alpha_vec_to_gray(&alpha, mask.width(), mask.height()));
-            } else {
-                final_mask = Some(mask);
-            }
-        }
-        if let Some(mask) = final_mask.as_mut() {
-            if effective_highres || review_text.is_some() {
-                for a in mask.iter_mut() {
-                    *a = if *a >= 128 { 255 } else { 0 };
-                }
-            }
-            if let Some(text) = &review_text {
-                if config.mask.fill_anomaly_mask {
-                    let filled = crate::overlay_quality::apply_anomaly_fill(
-                        base,
-                        &processed_top,
-                        mask,
-                        text,
-                    );
-                    if filled > 0 {
-                        if let Some(report) = reports
-                            .iter_mut()
-                            .find(|r| r.stage == PipelineStage::Segment)
-                        {
-                            match report.details.as_mut() {
-                                Some(d) if !d.is_empty() => {
-                                    d.push_str("; anomaly_fill");
-                                }
-                                _ => {
-                                    report.details = Some("anomaly_fill".to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(report) = reports
-                    .iter_mut()
-                    .find(|r| r.stage == PipelineStage::Segment)
-                {
-                    report.warning_codes.extend(crate::overlay_quality::audit(
-                        base,
-                        &processed_top,
-                        mask,
-                        text,
-                    ));
-                }
-            }
-        }
+            segmented.effective_highres,
+            aligned.poor_alignment,
+            config,
+            &mut reports,
+        );
+
         // e) Blending stage -> flattened (processed_top remains untouched in PageLayers.top)
-        ctx.check_cancelled(PipelineStage::Blend)?;
-        let blend_start = Instant::now();
-        let mut blend_warnings = Vec::new();
-        let (flattened, blend_alg) = match effective_mask_mode {
-            ids::MASK_BLANK_PROJECT => (base.clone(), ids::MASK_BLANK_PROJECT.to_string()),
-            ids::MASK_FULL_TOP => (processed_top.clone(), ids::MASK_FULL_TOP.to_string()),
-            _ => match &final_mask {
-                Some(mask_img) => {
-                    if mask_img.as_raw().iter().all(|v| *v == 0) {
-                        blend_warnings.push(WARN_MASK_EMPTY.to_string());
-                        blend_warnings.push("自动蒙版为空，保留底图，请人工复核".to_string());
-                    }
-                    if !effective_highres && config.output.blend_id == ids::BLEND_POISSON {
-                        blend_warnings.push("poisson_non_reconstructible_by_alpha".to_string());
-                        (
-                            poisson_blend(base, &processed_top, mask_img, 120),
-                            ids::BLEND_POISSON.to_string(),
-                        )
-                    } else {
-                        (
-                            blend_soft_alpha_exact(base, &processed_top, mask_img),
-                            ids::BLEND_SOFT_ALPHA.to_string(),
-                        )
-                    }
-                }
-                None => (processed_top.clone(), ids::MASK_FULL_TOP.to_string()),
-            },
-        };
-        reports.push(StageReport {
-            page_id: page_id.clone(),
-            stage: PipelineStage::Blend,
-            requested_algorithm: config.output.blend_id.clone(),
-            actual_algorithm: blend_alg,
-            device: "cpu".to_string(),
-            elapsed_ms: blend_start.elapsed().as_millis(),
-            warning_codes: blend_warnings,
-            fallback_reason: None,
-            align_metrics: None,
-                alignment_metrics: None,
-                details: None,
-        });
+        let (flattened, blend_report) = blend_stage(
+            base,
+            &enhanced.processed_top,
+            final_mask.as_ref(),
+            effective_mask_mode,
+            segmented.effective_highres,
+            &page_id,
+            config,
+            ctx,
+        )?;
+        reports.push(blend_report);
 
         // f) Assemble and validate PageLayers
         let layers = PageLayers {
-            review_text,
+            review_text: segmented.review_text,
             base: base.clone(),
-            top: processed_top,
+            top: enhanced.processed_top,
             mask: final_mask,
             flattened,
             reports,
