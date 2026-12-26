@@ -187,11 +187,11 @@ fn render_general_section(
     );
 
     #[cfg(target_os = "macos")]
-    let gpu_desc = "开启后优先使用 Apple 硬件加速（ONNX CoreML / PyTorch MPS）加速推理；关闭则全程强制使用纯 CPU 运行";
+    let gpu_desc = "开启后优先使用 Apple 硬件加速（ONNX CoreML / PyTorch MPS）加速推理；关闭则全程强制使用纯 CPU 运行。修改仅对新启动的批量任务生效（暂停继续不生效），切换设备后整批重制将从头开始";
     #[cfg(windows)]
-    let gpu_desc = "开启后优先使用 GPU（ONNX DirectML / PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行";
+    let gpu_desc = "开启后优先使用 GPU（ONNX DirectML / PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行。修改仅对新启动的批量任务生效（暂停继续不生效），切换设备后整批重制将从头开始";
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let gpu_desc = "开启后优先使用 GPU（PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行";
+    let gpu_desc = "开启后优先使用 GPU（PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行。修改仅对新启动的批量任务生效（暂停继续不生效），切换设备后整批重制将从头开始";
 
     let device_scan_group = setting_group(
         pal,
