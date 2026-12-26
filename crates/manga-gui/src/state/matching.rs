@@ -421,7 +421,7 @@ impl AppState {
         let top_dir = self.config.match_from_dir.clone();
         let raw_recursive = self.config.match_to_son;
         let top_recursive = self.config.match_from_son;
-        let tx = self.event_tx.clone();
+        let tx = self.runtime.event_tx.clone();
         let locked_snapshot: Vec<(
             PageRef,
             Option<PageRef>,
@@ -571,7 +571,7 @@ impl AppState {
         if self.run_state.is_running {
             return;
         }
-        if matches!(self.config.matcher_model, MatcherModel::Dinov2) && !self.capabilities.is_available(ids::MATCHER_DINOV2) {
+        if matches!(self.config.matcher_model, MatcherModel::Dinov2) && !self.runtime.capabilities.is_available(ids::MATCHER_DINOV2) {
             let msg = "匹配模型 DINOv2 暂不可用（缺少已验证模型），已阻止自动匹配并保留已有结果"
                 .to_string();
             self.error_message = Some(msg.clone());
@@ -600,10 +600,10 @@ impl AppState {
         };
         self.status_message = "正在扫描图片与匹配...".to_string();
 
-        let tx = self.event_tx.clone();
+        let tx = self.runtime.event_tx.clone();
         let cancel = self.cancel_flag.clone();
-        let session_manager = Arc::clone(&self.session_manager);
-        let capabilities = self.capabilities.clone();
+        let session_manager = Arc::clone(&self.runtime.session_manager);
+        let capabilities = self.runtime.capabilities.clone();
         let locks: Vec<_> = self
             .collect_locked_assignments()
             .into_iter()
@@ -1106,9 +1106,9 @@ impl AppState {
         }
         self.scoring_rows = pairs.iter().map(|(idx, _, _)| *idx).collect();
 
-        let tx = self.event_tx.clone();
-        let session_manager = Arc::clone(&self.session_manager);
-        let capabilities = self.capabilities.clone();
+        let tx = self.runtime.event_tx.clone();
+        let session_manager = Arc::clone(&self.runtime.session_manager);
+        let capabilities = self.runtime.capabilities.clone();
         let matcher_model = self.config.matcher_model;
         let use_gpu = self.config.use_gpu_directml;
 

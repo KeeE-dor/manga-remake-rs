@@ -75,7 +75,10 @@ impl AppState {
                     warnings.push(report.diagnostics.join("；"));
                 }
                 let cap_warnings = if use_self_capabilities {
-                    unavailable_capability_warnings_with_registry(&self.config, &self.capabilities)
+                    unavailable_capability_warnings_with_registry(
+                        &self.config,
+                        &self.runtime.capabilities,
+                    )
                 } else {
                     unavailable_capability_warnings(&self.config)
                 };

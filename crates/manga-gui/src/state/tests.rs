@@ -20,8 +20,8 @@
         st.config.use_gpu_directml = false;
         // This live test needs the production model registry. Other unit tests
         // intentionally start with a missing optional model directory.
-        st.capabilities = probe_capabilities_with_manager(
-            &st.session_manager, None, st.config.use_gpu_directml, false,
+        st.runtime.capabilities = probe_capabilities_with_manager(
+            &st.runtime.session_manager, None, st.config.use_gpu_directml, false,
         );
         st.config.output_mode = OutputMode::DirectImage;
         let layout=std::env::var_os("CHECK_LAYOUT").is_some();
@@ -636,15 +636,11 @@
             page_outcomes: BTreeMap::new(),
             page_reports: BTreeMap::new(),
             status_message: String::new(),
+            env_health_status_active: false,
             error_message: None,
+            error_source: ErrorSource::General,
             config_warning: None,
             last_job_plan: None,
-            session_manager: Arc::new(SessionManager::new()),
-            capabilities: manga_core::bootstrap::probe_capabilities(
-                Some(Path::new("nonexistent_models_dir_test")),
-                false,
-                false,
-            ),
             model_download_status: None,
             model_download_active: false,
             preview: None,
@@ -676,19 +672,27 @@
             editor_anomaly_scan_seq: 0,
             editor_queue_loading: false,
             editor_queue_load_seq: 0,
-            editor_worker_tx: None,
-            editor_worker_cfg_key: None,
-            editor_save_tx: None,
             editor_save_in_flight: 0,
             editor_save_seq: 0,
-            editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
-            pending_drop_images: Vec::new(),
             last_results: Vec::new(),
             last_rename_report: None,
             rename_output_dir: None,
-            event_tx,
-            event_rx,
+            runtime: RuntimeHandles {
+                session_manager: Arc::new(SessionManager::new()),
+                capabilities: manga_core::bootstrap::probe_capabilities(
+                    Some(Path::new("nonexistent_models_dir_test")),
+                    false,
+                    false,
+                ),
+                editor_worker_tx: None,
+                editor_worker_cfg_key: None,
+                editor_save_tx: None,
+                editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+                pending_drop_images: Vec::new(),
+                event_tx,
+                event_rx,
+            },
         }
     }
 
@@ -727,10 +731,10 @@
         };
         let cfg_v2 = ConfigV2::from_legacy(&cfg);
         let state = make_test_state();
-        let res =
-            state
-                .capabilities
-                .build_render_engine(&state.session_manager, &cfg_v2, false, None);
+        let res = state
+            .runtime
+            .capabilities
+            .build_render_engine(&state.runtime.session_manager, &cfg_v2, false, None);
         assert!(res.is_err());
         if let Err(err) = res {
             assert!(err.to_string().contains("ComicTextDetector"));
@@ -1107,11 +1111,11 @@
         };
 
         // Newer seq=2 arrives first, followed by stale slow seq=1.
-        let _ = state.event_tx.send(WorkerEvent::PreviewFinished {
+        let _ = state.runtime.event_tx.send(WorkerEvent::PreviewFinished {
             seq: 2,
             data: make_preview("preview_seq_2"),
         });
-        let _ = state.event_tx.send(WorkerEvent::PreviewFinished {
+        let _ = state.runtime.event_tx.send(WorkerEvent::PreviewFinished {
             seq: 1,
             data: make_preview("preview_seq_1_stale"),
         });
@@ -1136,7 +1140,7 @@
         assert!(state.cancel_flag.load(Ordering::Relaxed));
 
         // Worker confirms cancellation at safe boundary -> Cancelled.
-        let _ = state.event_tx.send(WorkerEvent::BatchCancelled {
+        let _ = state.runtime.event_tx.send(WorkerEvent::BatchCancelled {
             job_id: 1,
             elapsed_ms: 42,
         });
@@ -1158,7 +1162,7 @@
         state.run_state.progress_done = 0;
 
         // Late events from job_id=1 must be dropped completely.
-        let _ = state.event_tx.send(WorkerEvent::BatchProgress {
+        let _ = state.runtime.event_tx.send(WorkerEvent::BatchProgress {
             job_id: 1,
             progress: BatchProgress {
                 done: 99,
@@ -1167,7 +1171,7 @@
                 elapsed_ms: 999,
             },
         });
-        let _ = state.event_tx.send(WorkerEvent::BatchFinished {
+        let _ = state.runtime.event_tx.send(WorkerEvent::BatchFinished {
             job_id: 1,
             results: Vec::new(),
             outcomes: Vec::new(),
@@ -1348,37 +1352,37 @@
         }
 
         st.preview_seq = 1;
-        let _ = st.event_tx.send(WorkerEvent::PreviewFinished {
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
             seq: 1,
             data: mk_preview("p0"),
         });
         assert!(st.poll_channels());
-        assert!(st.pending_drop_images.is_empty());
+        assert!(st.runtime.pending_drop_images.is_empty());
 
         st.preview_seq = 2;
-        let _ = st.event_tx.send(WorkerEvent::PreviewFinished {
+        let _ = st.runtime.event_tx.send(WorkerEvent::PreviewFinished {
             seq: 2,
             data: mk_preview("p1"),
         });
         assert!(st.poll_channels());
-        assert_eq!(st.pending_drop_images.len(), 2);
-        st.pending_drop_images.clear();
+        assert_eq!(st.runtime.pending_drop_images.len(), 2);
+        st.runtime.pending_drop_images.clear();
 
         // Prefetch 3 items -> 3rd evicts 1st (2 images: raw + editor.out_image)
         for row_idx in 0..3 {
-            let _ = st.event_tx.send(WorkerEvent::PreviewPrefetched {
+            let _ = st.runtime.event_tx.send(WorkerEvent::PreviewPrefetched {
                 row_idx,
                 data: mk_preview(&format!("pre{row_idx}")),
             });
         }
         let _ = st.poll_channels();
         assert_eq!(st.editor_prefetch_cache.len(), 2);
-        assert_eq!(st.pending_drop_images.len(), 2);
-        st.pending_drop_images.clear();
+        assert_eq!(st.runtime.pending_drop_images.len(), 2);
+        st.runtime.pending_drop_images.clear();
 
         st.close_editor();
         // 1 active preview (2 imgs) + 2 prefetched previews (4 imgs) = 6 images queued for GPU drop
-        assert_eq!(st.pending_drop_images.len(), 6);
+        assert_eq!(st.runtime.pending_drop_images.len(), 6);
     }
 
     #[test]
@@ -1560,7 +1564,7 @@
             retryable: false,
             elapsed_ms: 120,
         };
-        let _ = st.event_tx.send(WorkerEvent::BatchPageFinished {
+        let _ = st.runtime.event_tx.send(WorkerEvent::BatchPageFinished {
             job_id: 7,
             row_idx: 2,
             outcome,
@@ -1812,7 +1816,7 @@
         st.batch_lifecycle = BatchLifecycleState::Running;
         st.run_state.is_running = true;
 
-        let _ = st.event_tx.send(WorkerEvent::JobError {
+        let _ = st.runtime.event_tx.send(WorkerEvent::JobError {
             job_id: None,
             preview_seq: Some(3),
             message: "preview failed".to_string(),
@@ -1823,12 +1827,12 @@
         assert!(st.run_state.is_running);
         assert_eq!(st.batch_lifecycle, BatchLifecycleState::Running);
 
-        let _ = st.event_tx.send(WorkerEvent::Error("plain error".to_string()));
+        let _ = st.runtime.event_tx.send(WorkerEvent::Error("plain error".to_string()));
         assert!(st.poll_channels());
         assert!(st.run_state.is_running);
         assert_eq!(st.batch_lifecycle, BatchLifecycleState::Running);
 
-        let _ = st.event_tx.send(WorkerEvent::JobError {
+        let _ = st.runtime.event_tx.send(WorkerEvent::JobError {
             job_id: Some(7),
             preview_seq: None,
             message: "batch failed".to_string(),
@@ -1837,4 +1841,93 @@
         assert!(st.poll_channels());
         assert!(!st.run_state.is_running);
         assert_eq!(st.batch_lifecycle, BatchLifecycleState::Failed);
+    }
+
+    #[test]
+    fn env_health_recovery_clears_env_error_without_clearing_general_error() {
+        let mut st = make_test_state();
+        st.run_state.is_running = false;
+        st.model_download_status = None;
+        st.error_message = None;
+        st.error_source = ErrorSource::General;
+        st.env_health_status_active = true;
+
+        // 1. Env health check failure sets ErrorSource::EnvHealth and activates env status.
+        let _ = st
+            .runtime
+            .event_tx
+            .send(WorkerEvent::EnvHealthChecked(Err("missing model".to_string())));
+        assert!(st.poll_channels());
+        assert_eq!(st.error_source, ErrorSource::EnvHealth);
+        assert!(st.error_message.is_some());
+        assert!(st.env_health_status_active);
+
+        // 2. Subsequent recovery clears the EnvHealth error and updates status to ready.
+        let _ = st
+            .runtime
+            .event_tx
+            .send(WorkerEvent::EnvHealthChecked(Ok(PathBuf::from("ok"))));
+        assert!(st.poll_channels());
+        assert_eq!(st.error_message, None);
+        assert_eq!(st.error_source, ErrorSource::General);
+        assert_eq!(st.status_message, "环境就绪 · Koharu + RoMa 可用");
+
+        // 3. A general error MUST NOT be cleared by EnvHealthChecked(Ok(_)).
+        let _ = st
+            .runtime
+            .event_tx
+            .send(WorkerEvent::Error("ordinary failure".to_string()));
+        assert!(st.poll_channels());
+        assert_eq!(st.error_source, ErrorSource::General);
+        assert_eq!(st.error_message.as_deref(), Some("ordinary failure"));
+        assert!(!st.env_health_status_active);
+
+        let _ = st
+            .runtime
+            .event_tx
+            .send(WorkerEvent::EnvHealthChecked(Ok(PathBuf::from("ok"))));
+        assert!(!st.poll_channels());
+        assert_eq!(st.error_message.as_deref(), Some("ordinary failure"));
+        assert_eq!(st.status_message, "错误：ordinary failure");
+    }
+
+    #[test]
+    fn batch_finished_counts_warn_mask_empty_constant_only() {
+        let mut st = make_test_state();
+        st.active_job_id = 9;
+        st.batch_lifecycle = BatchLifecycleState::Running;
+        st.run_state.is_running = true;
+
+        let make_outcome = |name: &str, msg: Option<&str>| PageOutcome {
+            page_id: PageId {
+                source_root_id: "raw".to_string(),
+                relative_path: PathBuf::from(name),
+                region: CropRegion::Full,
+            },
+            status: PageOutcomeStatus::NeedsReview,
+            output_paths: Vec::new(),
+            error_code: None,
+            message: msg.map(str::to_string),
+            retryable: false,
+            elapsed_ms: 10,
+        };
+
+        let _ = st.runtime.event_tx.send(WorkerEvent::BatchFinished {
+            job_id: 9,
+            results: Vec::new(),
+            outcomes: vec![
+                make_outcome("a.png", Some(WARN_MASK_EMPTY)),
+                make_outcome(
+                    "b.png",
+                    Some(&format!("{WARN_ALIGN_FALLBACK}; {WARN_MASK_EMPTY}")),
+                ),
+                // Substring-only Chinese text without WARN_MASK_EMPTY must not match.
+                make_outcome("c.png", Some("自动蒙版为空，保留底图，请人工复核")),
+                make_outcome("d.png", None),
+            ],
+            final_state: BatchLifecycleState::Completed,
+            elapsed_ms: 50,
+        });
+        assert!(st.poll_channels());
+        assert!(st.status_message.contains("2 页自动蒙版为空"));
     }

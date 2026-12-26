@@ -159,7 +159,7 @@ impl Render for MangaRemakeApp {
             self.last_thumb_folder_key = folder_key;
             self.thumb_cache.clear();
         }
-        for img in self.state.pending_drop_images.drain(..) {
+        for img in self.state.runtime.pending_drop_images.drain(..) {
             let _ = window.drop_image(img);
         }
         for img in self.thumb_cache.take_evicted_images() {

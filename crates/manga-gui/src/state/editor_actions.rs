@@ -48,8 +48,10 @@ impl AppState {
         let mrp_exists =
             resolve_existing_project_path(&self.config.match_to_dir, &item.raw_page).is_file();
         if !mrp_exists {
-            let blockers =
-                unavailable_capability_warnings_with_registry(&active, &self.capabilities);
+            let blockers = unavailable_capability_warnings_with_registry(
+                &active,
+                &self.runtime.capabilities,
+            );
             if !blockers.is_empty() {
                 let msg = format!("已阻止试做预览：{}", blockers.join("；"));
                 self.error_message = Some(msg.clone());
@@ -91,17 +93,17 @@ impl AppState {
             self.status_message = format!("正在加载：{}", item.raw_page.display_name);
         }
 
-        let tx = self.event_tx.clone();
-        let session_manager = Arc::clone(&self.session_manager);
-        let capabilities = self.capabilities.clone();
-        let pending_saves = Arc::clone(&self.editor_pending_saves);
+        let tx = self.runtime.event_tx.clone();
+        let session_manager = Arc::clone(&self.runtime.session_manager);
+        let capabilities = self.runtime.capabilities.clone();
+        let pending_saves = Arc::clone(&self.runtime.editor_pending_saves);
         let latest_preview_seq = Arc::clone(&self.latest_preview_seq);
         let cfg_key = format!("{cfg_v2:?}:{no_mask}");
 
-        if self.editor_worker_cfg_key.as_deref() != Some(cfg_key.as_str())
-            || self.editor_worker_tx.is_none()
+        if self.runtime.editor_worker_cfg_key.as_deref() != Some(cfg_key.as_str())
+            || self.runtime.editor_worker_tx.is_none()
         {
-            self.editor_worker_tx = None;
+            self.runtime.editor_worker_tx = None;
             let (req_tx, req_rx) = flume::unbounded::<EditorRenderRequest>();
             let worker_tx = tx.clone();
             let worker_sm = Arc::clone(&session_manager);
@@ -327,11 +329,11 @@ impl AppState {
                     }
                 })
                 .ok();
-            self.editor_worker_tx = Some(req_tx);
-            self.editor_worker_cfg_key = Some(cfg_key);
+            self.runtime.editor_worker_tx = Some(req_tx);
+            self.runtime.editor_worker_cfg_key = Some(cfg_key);
         }
 
-        if let Some(worker) = &self.editor_worker_tx {
+        if let Some(worker) = &self.runtime.editor_worker_tx {
             let _ = worker.send(EditorRenderRequest {
                 seq,
                 row_idx,
@@ -368,7 +370,7 @@ impl AppState {
         if !mrp_path.is_file() {
             return;
         }
-        let Some(worker) = &self.editor_worker_tx else {
+        let Some(worker) = &self.runtime.editor_worker_tx else {
             return;
         };
         let no_mask = self.blank_patch();
@@ -473,7 +475,7 @@ impl AppState {
         self.editor_anomaly_scanning = true;
         self.editor_anomaly_scan_seq = self.editor_anomaly_scan_seq.wrapping_add(1);
         let scan_seq = self.editor_anomaly_scan_seq;
-        let tx = self.event_tx.clone();
+        let tx = self.runtime.event_tx.clone();
         if std::thread::Builder::new()
             .name("editor-anomaly-scan".into())
             .spawn(move || {
@@ -699,7 +701,7 @@ impl AppState {
 
         self.editor_save_seq = self.editor_save_seq.wrapping_add(1);
         let save_seq = self.editor_save_seq;
-        if let Ok(mut pending) = self.editor_pending_saves.lock() {
+        if let Ok(mut pending) = self.runtime.editor_pending_saves.lock() {
             pending.insert(
                 mrp_path.clone(),
                 PendingSaveSnapshot {
@@ -713,10 +715,10 @@ impl AppState {
             );
         }
 
-        if self.editor_save_tx.is_none() {
+        if self.runtime.editor_save_tx.is_none() {
             let (save_tx, save_rx) = flume::unbounded::<EditorSaveRequest>();
-            let worker_tx = self.event_tx.clone();
-            let pending_saves = Arc::clone(&self.editor_pending_saves);
+            let worker_tx = self.runtime.event_tx.clone();
+            let pending_saves = Arc::clone(&self.runtime.editor_pending_saves);
             std::thread::Builder::new()
                 .name("editor-save-worker".into())
                 .spawn(move || {
@@ -777,7 +779,7 @@ impl AppState {
                     }
                 })
                 .map_err(|e| format!("无法启动后台导出线程: {e}"))?;
-            self.editor_save_tx = Some(save_tx);
+            self.runtime.editor_save_tx = Some(save_tx);
         }
 
         let req = EditorSaveRequest {
@@ -792,7 +794,7 @@ impl AppState {
             mask,
             review_text,
         };
-        if let Some(tx) = &self.editor_save_tx {
+        if let Some(tx) = &self.runtime.editor_save_tx {
             tx.send(req)
                 .map_err(|e| format!("提交后台导出任务失败: {e}"))?;
             self.editor_save_in_flight += 1;
@@ -879,7 +881,7 @@ impl AppState {
         let top_dir = self.config.match_from_dir.clone();
         let raw_recursive = self.config.match_to_son;
         let top_recursive = self.config.match_from_son;
-        let tx = self.event_tx.clone();
+        let tx = self.runtime.event_tx.clone();
 
         if std::thread::Builder::new()
             .name("editor-queue-loader".into())
@@ -1140,8 +1142,8 @@ impl AppState {
         self.latest_preview_seq
             .store(self.preview_seq, Ordering::Relaxed);
         self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
-        self.editor_worker_tx = None;
-        self.editor_worker_cfg_key = None;
+        self.runtime.editor_worker_tx = None;
+        self.runtime.editor_worker_cfg_key = None;
         self.clear_prefetch_cache();
         if self.active_tab == ActiveTab::Editor {
             self.active_tab = ActiveTab::Remake;

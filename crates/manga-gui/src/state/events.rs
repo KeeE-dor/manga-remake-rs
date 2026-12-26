@@ -18,7 +18,7 @@ impl AppState {
 
     pub fn poll_channels(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(ev) = self.event_rx.try_recv() {
+        while let Ok(ev) = self.runtime.event_rx.try_recv() {
             match ev {
                 WorkerEvent::FolderPicked { raw, result } => {
                     self.folder_pending = false;
@@ -29,9 +29,9 @@ impl AppState {
                             self.save_settings();
                             self.start_editor_queue_load_async();
                         }
-                        Ok(Some(_)) => self.error_message = Some("任务进行中，未更改目录".into()),
+                        Ok(Some(_)) => self.set_error("任务进行中，未更改目录"),
                         Ok(None) => (),
-                        Err(e) => self.error_message = Some(e),
+                        Err(e) => self.set_error(e),
                     }
                 }
                 WorkerEvent::RenameOutputFolderPicked(result) => {
@@ -40,47 +40,50 @@ impl AppState {
                     match result {
                         Ok(Some(folder)) if !self.run_state.is_running => {
                             self.rename_output_dir = Some(folder.clone());
-                            self.error_message = None;
+                            self.clear_error();
                             self.status_message =
                                 format!("已设置命名输出文件夹：{}", folder.display());
+                            self.env_health_status_active = false;
                         }
                         Ok(_) => {}
                         Err(msg) => {
-                            self.error_message = Some(msg.clone());
+                            self.set_error(msg.clone());
                             self.status_message = format!("错误：{msg}");
+                            self.env_health_status_active = false;
                         }
                     }
                 }
                 WorkerEvent::CapabilitiesProbed(caps) => {
-                    self.capabilities = caps;
+                    self.runtime.capabilities = caps;
                     changed = true;
                 }
                 WorkerEvent::EnvHealthChecked(result) => {
                     if !self.run_state.is_running {
                         match result {
                             Ok(_) => {
-                                let is_stale_env_err = self.error_message.as_deref().is_some_and(|e| {
-                                    e.starts_with("环境体检未通过：")
-                                        || e.contains("缺少 models/")
-                                        || e.contains("缺少 scripts/")
-                                });
+                                let is_stale_env_err = self.error_message.is_some()
+                                    && self.error_source == ErrorSource::EnvHealth;
                                 if is_stale_env_err || self.error_message.is_none() {
                                     changed = true;
                                     if is_stale_env_err {
-                                        self.error_message = None;
+                                        self.clear_error();
                                     }
-                                    if self.status_message.starts_with("就绪")
-                                        || self.status_message.starts_with("环境缺失：")
-                                    {
-                                        self.status_message = "环境就绪 · Koharu + RoMa 可用".to_string();
+                                    if self.env_health_status_active {
+                                        self.status_message =
+                                            "环境就绪 · Koharu + RoMa 可用".to_string();
+                                        self.env_health_status_active = true;
                                     }
                                 }
                             }
                             Err(msg) => {
-                                if self.model_download_status.is_none() && self.error_message.is_none() {
+                                if self.model_download_status.is_none()
+                                    && self.error_message.is_none()
+                                {
                                     changed = true;
                                     self.error_message = Some(format!("环境体检未通过：{msg}"));
+                                    self.error_source = ErrorSource::EnvHealth;
                                     self.status_message = format!("环境缺失：{msg}");
+                                    self.env_health_status_active = true;
                                 }
                             }
                         }
@@ -95,6 +98,7 @@ impl AppState {
                     let idx = done + 1;
                     self.model_download_status = Some(format!("下载模型 {idx}/{total}"));
                     self.status_message = format!("正在下载模型 ({idx}/{total})：{filename}");
+                    self.env_health_status_active = false;
                 }
                 WorkerEvent::ModelDownloadFinished {
                     downloaded,
@@ -102,11 +106,11 @@ impl AppState {
                     capabilities,
                 } => {
                     changed = true;
-                    self.capabilities = capabilities;
+                    self.runtime.capabilities = capabilities;
                     self.model_download_status = None;
                     self.model_download_active = false;
                     if failed.is_empty() {
-                        self.error_message = None;
+                        self.clear_error();
                         self.status_message = format!("模型下载完成（共 {downloaded} 个）");
                     } else {
                         let failed_names: Vec<&str> = failed.iter().map(|(f, _)| f.as_str()).collect();
@@ -116,13 +120,14 @@ impl AppState {
                             failed.len(),
                             failed_names.join("、")
                         );
-                        self.error_message = Some(format!(
+                        self.set_error(format!(
                             "模型下载失败（{} 个）：{}",
                             failed.len(),
                             first_detail
                         ));
                     }
-                    let health_tx = self.event_tx.clone();
+                    self.env_health_status_active = false;
+                    let health_tx = self.runtime.event_tx.clone();
                     let _ = std::thread::Builder::new()
                         .name("env-health-check".into())
                         .spawn(move || {
@@ -336,7 +341,11 @@ impl AppState {
                         .count();
                     let empty = outcomes
                         .iter()
-                        .filter(|o| o.message.as_deref().unwrap_or("").contains("自动蒙版为空"))
+                        .filter(|o| {
+                            o.message
+                                .as_deref()
+                                .is_some_and(|msg| msg.split("; ").any(|code| code == WARN_MASK_EMPTY))
+                        })
                         .count();
                     self.last_results = results;
                     self.run_state.is_running = false;
@@ -369,6 +378,7 @@ impl AppState {
                         self.status_message
                             .push_str(&format!(" · {empty} 页自动蒙版为空，保留底图，请复核"));
                     }
+                    self.env_health_status_active = false;
                 }
                 WorkerEvent::PreviewFinished { seq, mut data } => {
                     if seq != self.preview_seq {
@@ -482,6 +492,7 @@ impl AppState {
                             self.excluded.clear();
                             self.editor_saved_rows.clear();
                             self.status_message = "就绪 · 点击「匹配」开始配对".to_string();
+                            self.env_health_status_active = true;
                         } else {
                             let matched_cnt = items.iter().filter(|i| i.match_page.is_some()).count();
                             let total_cnt = items.len();
@@ -549,8 +560,9 @@ impl AppState {
                             self.batch_lifecycle = next;
                         }
                     }
-                    self.error_message = Some(message.clone());
+                    self.set_error(message.clone());
                     self.status_message = format!("错误：{message}");
+                    self.env_health_status_active = false;
                 }
                 WorkerEvent::Error(msg) => {
                     changed = true;
@@ -558,8 +570,9 @@ impl AppState {
                     if !self.batch_lifecycle.is_active() {
                         self.run_state.is_running = false;
                     }
-                    self.error_message = Some(msg.clone());
+                    self.set_error(msg.clone());
                     self.status_message = format!("错误：{msg}");
+                    self.env_health_status_active = false;
                 }
             }
         }
@@ -601,10 +614,11 @@ impl AppState {
         self.editor_queue_load_seq = self.editor_queue_load_seq.wrapping_add(1);
         self.editor_queue_loading = false;
         self.editor_saved_rows.clear();
-        self.editor_worker_tx = None;
-        self.editor_worker_cfg_key = None;
+        self.runtime.editor_worker_tx = None;
+        self.runtime.editor_worker_cfg_key = None;
         self.clear_prefetch_cache();
         self.status_message = "目录已变更，请重新匹配".into();
+        self.env_health_status_active = false;
     }
 
     pub(super) fn reset_batch_history(&mut self) {
@@ -629,7 +643,7 @@ impl AppState {
             return;
         }
         self.folder_pending = true;
-        let tx = self.event_tx.clone();
+        let tx = self.runtime.event_tx.clone();
         if let Err(err) = std::thread::Builder::new()
             .name(thread_name.into())
             .spawn(move || {

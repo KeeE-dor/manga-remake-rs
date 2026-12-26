@@ -100,7 +100,7 @@ pub struct PreviewData {
     pub editor: Option<EditorSession>,
 }
 
-struct EditorRenderRequest {
+pub(crate) struct EditorRenderRequest {
     seq: u64,
     row_idx: usize,
     raw_page: PageRef,
@@ -263,6 +263,26 @@ struct PersistedSettings {
     editor_auto_save_on_switch: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorSource {
+    #[default]
+    General,
+    EnvHealth,
+}
+
+pub(crate) struct RuntimeHandles {
+    pub(crate) session_manager: Arc<SessionManager>,
+    pub(crate) capabilities: CapabilityRegistry,
+    pub(crate) editor_worker_tx: Option<Sender<EditorRenderRequest>>,
+    pub(crate) editor_worker_cfg_key: Option<String>,
+    pub(crate) editor_save_tx: Option<Sender<EditorSaveRequest>>,
+    pub(crate) editor_pending_saves:
+        Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PendingSaveSnapshot>>>,
+    pub(crate) pending_drop_images: Vec<Arc<gpui::RenderImage>>,
+    pub(crate) event_tx: Sender<WorkerEvent>,
+    pub(crate) event_rx: Receiver<WorkerEvent>,
+}
+
 pub struct AppState {
     pub config: RemakeConfig,
     pub active_tab: ActiveTab,
@@ -304,11 +324,11 @@ pub struct AppState {
     pub page_outcomes: BTreeMap<usize, PageOutcome>,
     pub page_reports: BTreeMap<usize, Vec<StageReport>>,
     pub status_message: String,
+    pub env_health_status_active: bool,
     pub error_message: Option<String>,
+    pub error_source: ErrorSource,
     pub config_warning: Option<String>,
     pub last_job_plan: Option<JobPlan>,
-    pub session_manager: Arc<SessionManager>,
-    pub capabilities: CapabilityRegistry,
     pub model_download_status: Option<String>,
     pub model_download_active: bool,
     pub preview: Option<PreviewData>,
@@ -340,20 +360,13 @@ pub struct AppState {
     editor_anomaly_scan_seq: u64,
     pub editor_queue_loading: bool,
     editor_queue_load_seq: u64,
-    editor_worker_tx: Option<Sender<EditorRenderRequest>>,
-    editor_worker_cfg_key: Option<String>,
-    editor_save_tx: Option<Sender<EditorSaveRequest>>,
     pub editor_save_in_flight: usize,
     editor_save_seq: u64,
-    editor_pending_saves:
-        Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, PendingSaveSnapshot>>>,
     pub editor_prefetch_cache: std::collections::VecDeque<(usize, PreviewData)>,
-    pub pending_drop_images: Vec<Arc<gpui::RenderImage>>,
     pub last_results: Vec<PageResult>,
     pub last_rename_report: Option<RenameReport>,
     pub rename_output_dir: Option<PathBuf>,
-    pub event_tx: Sender<WorkerEvent>,
-    pub event_rx: Receiver<WorkerEvent>,
+    pub(crate) runtime: RuntimeHandles,
 }
 
 impl AppState {
@@ -400,11 +413,11 @@ impl AppState {
             page_outcomes: BTreeMap::new(),
             page_reports: BTreeMap::new(),
             status_message: "就绪 · 请选择底图与上层图目录".to_string(),
+            env_health_status_active: true,
             error_message: None,
+            error_source: ErrorSource::General,
             config_warning: None,
             last_job_plan: None,
-            session_manager: Arc::new(SessionManager::new()),
-            capabilities: CapabilityRegistry::default(),
             model_download_status: None,
             model_download_active: false,
             preview: None,
@@ -436,19 +449,25 @@ impl AppState {
             editor_anomaly_scan_seq: 0,
             editor_queue_loading: false,
             editor_queue_load_seq: 0,
-            editor_worker_tx: None,
-            editor_worker_cfg_key: None,
-            editor_save_tx: None,
             editor_save_in_flight: 0,
             editor_save_seq: 0,
-            editor_pending_saves: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             editor_prefetch_cache: std::collections::VecDeque::new(),
-            pending_drop_images: Vec::new(),
             last_results: Vec::new(),
             last_rename_report: None,
             rename_output_dir: None,
-            event_tx,
-            event_rx,
+            runtime: RuntimeHandles {
+                session_manager: Arc::new(SessionManager::new()),
+                capabilities: CapabilityRegistry::default(),
+                editor_worker_tx: None,
+                editor_worker_cfg_key: None,
+                editor_save_tx: None,
+                editor_pending_saves: Arc::new(std::sync::Mutex::new(
+                    std::collections::HashMap::new(),
+                )),
+                pending_drop_images: Vec::new(),
+                event_tx,
+                event_rx,
+            },
         };
 
         let settings_text = Self::settings_path().and_then(|path| fs::read_to_string(&path).ok());
@@ -458,8 +477,8 @@ impl AppState {
             .unwrap_or(state.config.use_gpu_directml);
         #[cfg(test)]
         {
-            state.capabilities = probe_capabilities_with_manager(
-                &state.session_manager,
+            state.runtime.capabilities = probe_capabilities_with_manager(
+                &state.runtime.session_manager,
                 None,
                 prefer_gpu,
                 false,
@@ -471,8 +490,8 @@ impl AppState {
         apply_product_defaults(&mut state.config);
         #[cfg(not(test))]
         {
-            let cap_tx = state.event_tx.clone();
-            let cap_sm = Arc::clone(&state.session_manager);
+            let cap_tx = state.runtime.event_tx.clone();
+            let cap_sm = Arc::clone(&state.runtime.session_manager);
             let _ = std::thread::Builder::new()
                 .name("capabilities-probe".into())
                 .spawn(move || {
@@ -481,7 +500,7 @@ impl AppState {
                 });
         }
         // Run non-blocking startup environment self-check (weights + Python deps).
-        let health_tx = state.event_tx.clone();
+        let health_tx = state.runtime.event_tx.clone();
         let _ = std::thread::Builder::new()
             .name("env-health-check".into())
             .spawn(move || {
@@ -504,6 +523,16 @@ impl AppState {
         state
     }
 
+    pub(crate) fn clear_error(&mut self) {
+        self.error_message = None;
+        self.error_source = ErrorSource::General;
+    }
+
+    pub(crate) fn set_error(&mut self, msg: impl Into<String>) {
+        self.error_message = Some(msg.into());
+        self.error_source = ErrorSource::General;
+    }
+
     pub fn start_missing_models_download(&mut self, filenames: Vec<String>) {
         if filenames.is_empty() || self.model_download_active {
             return;
@@ -511,8 +540,8 @@ impl AppState {
         self.model_download_active = true;
         let total = filenames.len();
         self.model_download_status = Some(format!("下载模型 0/{total}"));
-        let tx = self.event_tx.clone();
-        let session_manager = Arc::clone(&self.session_manager);
+        let tx = self.runtime.event_tx.clone();
+        let session_manager = Arc::clone(&self.runtime.session_manager);
         let prefer_gpu = self.config.use_gpu_directml;
         let _ = std::thread::Builder::new()
             .name("model-auto-download".into())
@@ -543,26 +572,26 @@ impl AppState {
 
     pub fn queue_drop_preview(&mut self, preview: PreviewData) {
         if let Some(img) = preview.raw_image {
-            self.pending_drop_images.push(img);
+            self.runtime.pending_drop_images.push(img);
         }
         if let Some(img) = preview.out_image {
-            self.pending_drop_images.push(img);
+            self.runtime.pending_drop_images.push(img);
         }
         if let Some(img) = preview.mask_image {
-            self.pending_drop_images.push(img);
+            self.runtime.pending_drop_images.push(img);
         }
         if let Some(editor) = preview.editor {
             if let Some(img) = editor.out_image {
-                self.pending_drop_images.push(img);
+                self.runtime.pending_drop_images.push(img);
             }
             if let Some(img) = editor.top_image {
-                self.pending_drop_images.push(img);
+                self.runtime.pending_drop_images.push(img);
             }
             if let Some(img) = editor.mask_image {
-                self.pending_drop_images.push(img);
+                self.runtime.pending_drop_images.push(img);
             }
             if let Some(img) = editor.issue_image {
-                self.pending_drop_images.push(img);
+                self.runtime.pending_drop_images.push(img);
             }
         }
     }
