@@ -239,7 +239,7 @@ fn render_opacity_control(
         .items_center()
         .gap(px(6.0))
         .when(!opacity_active, |el| el.opacity(0.45))
-        .child(div().text_xs().text_color(rgb(pal.text_muted)).child("顶图"))
+        .child(div().text_xs().text_color(rgb(pal.text_muted)).child("不透明度"))
         .child(toolbar_step_btn(pal, "-", opacity_active, move |_win, cx| {
             ent_dec.update(cx, |this, cx| {
                 this.state.editor_adjust_top_opacity(-10);

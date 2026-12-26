@@ -445,6 +445,6 @@
 - **核心稳定与模块化重构**：抽出 `blend.rs` 与 `scripts/models_manifest.json`，完成渲染阶段拆分、`batch_jobs` 与 `RuntimeHandles` 解耦，并引入 VRAM 感知 CUDA 常驻与 OOM 自动降级机制。
 - **蒙版与对齐算法升级**：修复小气泡残边、心形孔洞与突刺笔画；RoMa V2 升级为 Tier-1 全局 RANSAC 单应 + Tier-2 分格仿射，并增加气泡外位移不变画稿误识过滤。
 - **彻底移除旧普通模式与废弃模块**：清理旧普通模式管线、7 个废弃模块及 `imageproc` 依赖；保留老配置向后兼容迁移（`ResNetUNet`/`ComicTextDetector`→`HybridTextBubble`、`Poisson`→`SoftAlpha`、`enhance` 块静默忽略），旧权重 `bubble_unet.onnx` / `mangajanai_x2.onnx` 已可移除。
-- **编辑器交互升级**：支持最高 1600% 鼠标指针锚定缩放，以及「顶图」0–100% 淡化对比滑条（成图/蒙版与双图左侧顶图联动淡化，非成图时置灰禁用）。
+- **编辑器交互升级**：支持最高 1600% 鼠标指针锚定缩放，以及「不透明度」0–100% 淡化对比滑条（成图/蒙版与双图左侧顶图联动淡化，非成图时置灰禁用）。
 - **macOS 路径与下载链路加固**：独立 `resolve_layout_script()`、显式模型环境变量、下载失败原因展示与 `.part` 隔离；同步补齐打包脚本与 Release 工作流中的 `scripts/models_manifest.json` 及文档/示例配置。
 - **最新测试基线**：154 Rust tests + 17 Python policy tests 全通，`cargo clippy --workspace --all-targets -- -D warnings` 0 警告通过。
