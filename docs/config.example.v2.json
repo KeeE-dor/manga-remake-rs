@@ -26,12 +26,10 @@
     "output_format": "Png",
     "jpeg_quality": 95,
     "conflict_policy": "FailOnConflict",
-    "ps_action_group": "",
-    "ps_action_name": "",
     "rename_copy": false
   },
   "resource": {
-    "use_gpu_directml": false,
+    "use_gpu_directml": true,
     "allow_cpu_fallback": true
   }
 }

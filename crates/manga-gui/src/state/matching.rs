@@ -422,13 +422,14 @@ impl AppState {
         let raw_recursive = self.config.match_to_son;
         let top_recursive = self.config.match_from_son;
         let tx = self.runtime.event_tx.clone();
-        let locked_snapshot: Vec<(
+        type LockedMatchSnapshot = (
             PageRef,
             Option<PageRef>,
             Option<f32>,
             MatchSource,
             Option<MatchDecision>,
-        )> = self
+        );
+        let locked_snapshot: Vec<LockedMatchSnapshot> = self
             .match_items
             .iter()
             .filter(|it| it.is_locked())
@@ -475,13 +476,7 @@ impl AppState {
                         if !locked_snapshot.is_empty() {
                             let locked_map: std::collections::HashMap<
                                 (PathBuf, CropRegion),
-                                &(
-                                    PageRef,
-                                    Option<PageRef>,
-                                    Option<f32>,
-                                    MatchSource,
-                                    Option<MatchDecision>,
-                                ),
+                                &LockedMatchSnapshot,
                             > = locked_snapshot
                                 .iter()
                                 .map(|entry| ((entry.0.path.clone(), entry.0.region), entry))

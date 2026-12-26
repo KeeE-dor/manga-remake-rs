@@ -427,7 +427,7 @@ impl AppState {
                 let pair = match decoded {
                     Ok(None) => {
                         if writer_tx
-                            .send(WriteTask::ReusedPage {
+                            .send(WriteTask::Reused {
                                 idx,
                                 row_idx: *row_idx,
                                 page_plan: page_plan.clone(),
@@ -461,7 +461,7 @@ impl AppState {
                         }
                         let fatal = is_fatal_batch_error(&e);
                         let send_err = writer_tx
-                            .send(WriteTask::RenderFailedPage {
+                            .send(WriteTask::RenderFailed {
                                 idx,
                                 row_idx: *row_idx,
                                 page_plan: page_plan.clone(),
@@ -481,7 +481,7 @@ impl AppState {
                     }
                 };
                 if writer_tx
-                    .send(WriteTask::RenderedPage {
+                    .send(WriteTask::Rendered {
                         idx,
                         row_idx: *row_idx,
                         page_plan: page_plan.clone(),
@@ -627,13 +627,13 @@ impl AppState {
 }
 
 enum WriteTask {
-    ReusedPage {
+    Reused {
         idx: usize,
         row_idx: usize,
         page_plan: PagePlan,
         page_id: manga_core::domain::PageId,
     },
-    RenderedPage {
+    Rendered {
         idx: usize,
         row_idx: usize,
         page_plan: PagePlan,
@@ -641,7 +641,7 @@ enum WriteTask {
         layers: manga_core::domain::PageLayers,
         page_start: Instant,
     },
-    RenderFailedPage {
+    RenderFailed {
         idx: usize,
         row_idx: usize,
         page_plan: PagePlan,
@@ -720,12 +720,10 @@ fn compute_batch_fingerprint_and_load_prior(
     if !matches!(cfg.align_mode, AlignMode::DirectResize) {
         files.extend(["xfeat_backbone.onnx", "xfeat_backbone.onnx.data"]);
     }
-    if !no_mask {
-        if cfg.koharu_layout {
-            files.push("koharu.safetensors");
-            if cfg.roma_refine {
-                files.push("roma.pt");
-            }
+    if !no_mask && cfg.koharu_layout {
+        files.push("koharu.safetensors");
+        if cfg.roma_refine {
+            files.push("roma.pt");
         }
     }
     let optional_weights: Vec<_> = files
@@ -806,11 +804,13 @@ fn spawn_decode_thread(
     (receiver, handle)
 }
 
+type BatchWriterResult = Option<(Vec<PageOutcome>, Vec<PageResult>, bool)>;
+
 fn spawn_writer_thread(
     mut ctx: WriterContext,
     writer_rx: flume::Receiver<WriteTask>,
-) -> std::thread::JoinHandle<Option<(Vec<PageOutcome>, Vec<PageResult>, bool)>> {
-    std::thread::spawn(move || -> Option<(Vec<PageOutcome>, Vec<PageResult>, bool)> {
+) -> std::thread::JoinHandle<BatchWriterResult> {
+    std::thread::spawn(move || -> BatchWriterResult {
         let exporter = manga_core::bootstrap::output_exporter(&ctx.cfg);
         let run_ctx = RunContext::with_cancel(ctx.cancel.clone());
         let mut results = Vec::with_capacity(ctx.total);
@@ -818,7 +818,7 @@ fn spawn_writer_thread(
         let mut has_failed = false;
         for task in writer_rx {
             match task {
-                WriteTask::ReusedPage {
+                WriteTask::Reused {
                     idx,
                     row_idx,
                     page_plan,
@@ -834,7 +834,7 @@ fn spawn_writer_thread(
                         &mut results,
                     );
                 }
-                WriteTask::RenderFailedPage {
+                WriteTask::RenderFailed {
                     idx,
                     row_idx,
                     page_plan,
@@ -860,7 +860,7 @@ fn spawn_writer_thread(
                         return None;
                     }
                 }
-                WriteTask::RenderedPage {
+                WriteTask::Rendered {
                     idx,
                     row_idx,
                     page_plan,

@@ -4,6 +4,26 @@
 更新日期：2026-12-25  
 独立启动入口：Windows `manga-remake-ui.exe` / `start-rust.bat` · macOS `manga-remake-ui.app` · Linux `start.sh`
 
+## v1.0.6（待发布 · Unreleased）
+
+- **核心稳定与模块化重构**：
+  - 拆分融合逻辑至独立 `blend.rs`，引入 `scripts/models_manifest.json` 统一模型清单管理；
+  - 细化渲染阶段拆分，解耦 `batch_jobs` 与 `RuntimeHandles`；
+  - 新增 VRAM 感知 CUDA 常驻机制与 OOM 自动降级保护，提升长批次推理稳定性。
+- **蒙版与对齐算法升级**：
+  - 修复小气泡残边、心形孔洞与突刺笔画等蒙版边界问题；
+  - RoMa V2 精校准升级为 Tier-1 全局 RANSAC 单应 + Tier-2 分格仿射，并新增气泡外位移不变画稿的误识过滤。
+- **彻底移除旧普通模式与废弃依赖**：
+  - 彻底移除旧普通模式管线、7 个废弃模块及 `imageproc` 依赖；
+  - 老配置自动向后兼容迁移：`ResNetUNet` / `ComicTextDetector` 静默迁移至 `HybridTextBubble`，`Poisson` 静默迁移至 `SoftAlpha`，旧 `enhance` 配置块静默兼容忽略；
+  - 本地遗留的旧权重 `models/bubble_unet.onnx` 与 `models/mangajanai_x2.onnx` 已不再使用，可直接手动删除释放空间。
+- **编辑器体验升级**：
+  - 支持最高 1600% 鼠标指针中心锚定缩放（滚轮以光标为中心同步缩放）；
+  - 新增「顶图」0–100% 淡化对比滑条，支持成图/蒙版与双图左侧顶图联动淡化，切到非成图视图时自动置灰禁用。
+- **macOS 脚本/模型路径与自动下载链路加固**：
+  - 独立 `resolve_layout_script()` 路径解析与显式模型环境变量支持；
+  - 下载链路增加失败原因展示与 `.part` 临时文件隔离，避免半成品权重污染模型目录。
+
 ## v1.0.5（2026-12-25）
 
 - **全局「使用 GPU 加速」开关**：设置页开关升级为全平台可见的全局 GPU/CPU 控制；关闭后同时让 ONNX 引擎与 Python（Koharu / RoMa V2）推理进程强制走纯 CPU（自动注入 `CUDA_VISIBLE_DEVICES=-1` 与 `MANGA_LAYOUT_FORCE_CPU=1`），运行中切换无需重启软件。

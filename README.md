@@ -14,8 +14,9 @@
   - `Ctrl+Z` 撤销栈改用**脏矩形增量快照**，仅记录受影响区域的像素差值，相比全图快照节省 **90%+ 内存**；
   - 切换页面、关闭视图或替换纹理时及时调用 `win.drop_image` 主动回收 GPU 显存，避免长时间修图内存膨胀。
 - **后台异步导出与无阻塞状态反馈**：点击保存或按 `Ctrl+S` 后在后台线程异步写盘，右下角显示「导出中」状态提示，修图与切页无需等待。
-- **底图 / 顶图一键切换与异常涂白**：
-  - 编辑器支持一键切换底图（高清原图）与顶图（对齐汉化图）预览对比；
+- **底图 / 顶图一键切换、淡化对比与异常涂白**：
+  - 编辑器支持一键切换底图（高清原图）与顶图（对齐汉化图）预览对比，并提供「顶图」0–100% 淡化对比滑条（成图/蒙版与双图左侧顶图联动淡化，切到非成图时自动置灰禁用）；
+  - 支持最高 1600% 鼠标指针锚定缩放（滚轮以光标为中心同步缩放）；
   - 支持对检测出的高反差漏贴区域进行**异常涂白**标记与快速复核；
   - 「重嵌」列表支持**双向排序**（异常优先 / 页序 / 低分优先 / 高分优先，支持升降序切换）。
 - **自定义应用图标与原生窗口元数据**：Windows `.exe` 通过零依赖 `build.rs` 嵌入 `assets/app-icon.ico` 与版本信息（`ProductName = manga-remake-ui`、`FileVersion = 1.0.5`），窗口标题显示为 `manga-remake-ui v1.0.5`。
@@ -70,7 +71,7 @@ Koharu 布局检测与 RoMa V2 分镜精校准需要本机 Python 环境。程�
 
 ## 模型目录与 SHA-256 校验
 
-为避免违反第三方许可条款及减少仓库/发布包体积，**公开 Release 默认不包含约 1.6 GB 的第三方模型权重**（特别是包含 Meta DINOv3 自定义许可依赖的 `roma.pt` 以及 GPL-3.0 相关的 `ctd.onnx` 等）。请按需从各上游项目获取权重并放入 `models\` 目录，详情与分发合规说明请参阅 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+为避免违反第三方许可条款及减少仓库/发布包体积，**公开 Release 默认不包含约 1.45 GB 的第三方模型权重**（特别是包含 Meta DINOv3 自定义许可依赖的 `roma.pt` 以及 GPL-3.0 相关的 `ctd.onnx` 等）。请按需从各上游项目获取权重并放入 `models\` 目录，详情与分发合规说明请参阅 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。后续版本已移除旧普通模式及 `bubble_unet.onnx` / `mangajanai_x2.onnx`，本地旧权重可直接删除。
 
 全部模型校验和记录在 [`scripts/models.sha256`](scripts/models.sha256) 中：
 
@@ -79,10 +80,8 @@ Koharu 布局检测与 RoMa V2 分镜精校准需要本机 Python 环境。程�
 | `models/koharu.safetensors` | 178 MB | `03de2f77281974f5...` | Koharu Layout HighRes 文字/气泡检测 |
 | `models/roma.pt` | 1,045 MB | `1557dec0d21b6236...` | RoMa V2 分镜级残余位移校准 |
 | `models/matcher_resnet50.onnx` | 89.6 MB | `5A3B21B18FEFFE13...` | ResNet50 页面匹配 |
-| `models/bubble_unet.onnx` | 93.5 MB | `5BA4F1B6856E73E0...` | ResNet-UNet 气泡分割 |
 | `models/ctd.onnx` | 90 MB | `1A86ACE74961413C...` | Comic Text Detector 文字检测 |
 | `models/dinov2_vits14.onnx` | 84.4 MB | `6266C3CD72DB6953...` | DINOv2 特征匹配（可选） |
-| `models/mangajanai_x2.onnx` | 64 MB | `1D4BECF9357B7F80...` | MangaJaNai 2× 气泡超分（可选） |
 | `models/xfeat_backbone.onnx` + `.data` | 2.7 MB | `86D7D549B380405F...` / `D4498528D37BF7C7...` | XFeat 几何特征提取 |
 
 ## 编辑器快捷键
@@ -92,7 +91,8 @@ Koharu 布局检测与 RoMa V2 分镜精校准需要本机 Python 环境。程�
 | `鼠标左键拖动` | 按当前模式（涂白 / 涂黑）涂抹蒙版 |
 | `鼠标右键拖动` | 反向涂抹蒙版（涂白 ↔ 涂黑） |
 | `鼠标中键 / 左图拖动` | 平移视图（双图对照时同步平移） |
-| `鼠标滚轮` | 缩放视图（双图对照时同步缩放） |
+| `鼠标滚轮` | 最高 1600% 鼠标指针锚定缩放（以光标为中心同步缩放） |
+| `「顶图」淡化滑条` | 0–100% 顶图淡化对比（成图/蒙版与双图左侧顶图联动淡化，切到非成图时自动置灰禁用） |
 | `[` / `]` | 减小 / 增大画笔大小（步进 4px） |
 | `Ctrl+S` | 后台异步保存当前页面（右下角提示「导出中」） |
 | `Ctrl+Z` | 撤销上一步笔刷操作（脏矩形增量撤销） |
@@ -145,5 +145,5 @@ manga-remake-ui/
 ## 许可与第三方致谢
 
 - 仓库自有源码遵循 **[MIT License](LICENSE)**。
-- 第三方推理代码、模型权重与运行库（包括 Koharu Layout HighRes、RoMa V2、Meta DINOv3、RF-DETR、XFeat、Comic Text Detector、MangaJaNai、GPUI、ONNX Runtime、DirectML 等）适用各自许可协议，详见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
+- 第三方推理代码、模型权重与运行库（包括 Koharu Layout HighRes、RoMa V2、Meta DINOv3、RF-DETR、XFeat、Comic Text Detector、GPUI、ONNX Runtime、DirectML 等）适用各自许可协议，详见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
 

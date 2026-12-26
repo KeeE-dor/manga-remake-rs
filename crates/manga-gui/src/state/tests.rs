@@ -1235,7 +1235,7 @@
             manga_core::domain::config_v2::ids::EXPORT_IMAGE
         );
         assert!(!report.config.output.rename_copy);
-        assert!(!report.config.resource.use_gpu_directml);
+        assert!(report.config.resource.use_gpu_directml);
         assert!(report.config.resource.allow_cpu_fallback);
 
         // Verify model resolution does not depend on process CWD (e.g. launching from %TEMP%).

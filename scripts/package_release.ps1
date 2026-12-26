@@ -36,6 +36,7 @@ $ItemsToCopy = @(
     @{ Source = "models\koharu.safetensors"; Dest = "models\koharu.safetensors" },
     @{ Source = "models\roma.pt"; Dest = "models\roma.pt" },
     @{ Source = "scripts\koharu_layout.py"; Dest = "scripts\koharu_layout.py" },
+    @{ Source = "scripts\models_manifest.json"; Dest = "scripts\models_manifest.json" },
     @{ Source = "models\matcher_resnet50.onnx";        Dest = "models\matcher_resnet50.onnx" },
     @{ Source = "models\ctd.onnx";                     Dest = "models\ctd.onnx" },
     @{ Source = "models\xfeat_backbone.onnx";          Dest = "models\xfeat_backbone.onnx" },

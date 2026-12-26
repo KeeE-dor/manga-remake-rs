@@ -46,6 +46,7 @@ jobs:
           cp LICENSE THIRD_PARTY_NOTICES.md "$DIR/"
           cp docs/RELEASE_NOTES.md docs/config.example.v2.json "$DIR/docs/"
           cp scripts/koharu_layout.py "$DIR/scripts/"
+          cp scripts/models_manifest.json "$DIR/scripts/"
           cp -r scripts/vision "$DIR/scripts/"
           find "$DIR/scripts/vision" -type f \
             ! -name '*.py' ! -name 'LICENSE' ! -name 'LICENSE.md' ! -name 'NOTICE' ! -name 'config.json' ! -name 'VERSIONS.txt' -delete
@@ -110,6 +111,7 @@ jobs:
           cp LICENSE THIRD_PARTY_NOTICES.md "${MACOS_DIR}/"
           cp docs/RELEASE_NOTES.md docs/config.example.v2.json "${MACOS_DIR}/docs/"
           cp scripts/koharu_layout.py "${MACOS_DIR}/scripts/"
+          cp scripts/models_manifest.json "${MACOS_DIR}/scripts/"
           cp -r scripts/vision "${MACOS_DIR}/scripts/"
           find "${MACOS_DIR}/scripts/vision" -type f \
             ! -name '*.py' ! -name 'LICENSE' ! -name 'LICENSE.md' ! -name 'NOTICE' ! -name 'config.json' ! -name 'VERSIONS.txt' -delete
@@ -173,6 +175,7 @@ jobs:
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, start-rust.bat "$dir/"
           Copy-Item docs/RELEASE_NOTES.md, docs/config.example.v2.json "$dir/docs/"
           Copy-Item scripts/koharu_layout.py "$dir/scripts/"
+          Copy-Item scripts/models_manifest.json "$dir/scripts/"
           Copy-Item -Recurse scripts/vision "$dir/scripts/vision"
           Get-ChildItem "$dir/scripts/vision" -Recurse -File |
             Where-Object { $_.Extension -ne '.py' -and $_.Name -notin @('LICENSE', 'LICENSE.md', 'NOTICE', 'config.json', 'VERSIONS.txt') } |
