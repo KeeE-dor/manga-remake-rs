@@ -98,6 +98,12 @@ pub fn render_editor_view(
             .overflow_hidden()
             .flex()
             .flex_row()
+            .track_focus(&editor_focus)
+            .on_key_down(move |ev, win, cx| {
+                ent_key.update(cx, |this, cx| {
+                    handle_editor_key_down(this, ev, win, cx);
+                });
+            })
             .child(placeholder)
             .child(right_queue)
             .into_any_element();

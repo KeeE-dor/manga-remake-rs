@@ -891,6 +891,36 @@ impl AppState {
         self.open_editor_row_if_remade(target_row);
     }
 
+    pub fn editor_step_page(&mut self, delta: isize) -> Option<usize> {
+        if delta == 0 {
+            return None;
+        }
+        let rows = self.editable_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        let active_row = self.selected_row.or_else(|| {
+            self.preview
+                .as_ref()
+                .and_then(|p| p.editor.as_ref().map(|e| e.row_idx))
+        });
+        let next_pos = match active_row.and_then(|r| rows.iter().position(|&x| x == r)) {
+            Some(pos) => {
+                let target = pos.checked_add_signed(delta)?;
+                if target >= rows.len() {
+                    return None;
+                }
+                target
+            }
+            None if delta > 0 => 0,
+            None => rows.len() - 1,
+        };
+        let target_row = rows[next_pos];
+        let auto_save = self.editor_auto_save_on_switch;
+        self.editor_navigate_to(target_row, auto_save);
+        (self.selected_row == Some(target_row)).then_some(next_pos)
+    }
+
     pub fn open_editor_for_row(&mut self, row_idx: usize) {
         self.active_tab = ActiveTab::Editor;
         self.drawer_open = false;

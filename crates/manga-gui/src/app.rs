@@ -674,7 +674,22 @@ pub fn handle_editor_key_down(
     }
     let key = ev.keystroke.key.as_str();
     let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+    let alt = ev.keystroke.modifiers.alt;
     match key {
+        "left" | "up" if !ctrl && !alt => {
+            if let Some(pos) = app.state.editor_step_page(-1) {
+                app.editor_queue_scroll
+                    .scroll_to_item(pos, gpui::ScrollStrategy::Center);
+                cx.notify();
+            }
+        }
+        "right" | "down" if !ctrl && !alt => {
+            if let Some(pos) = app.state.editor_step_page(1) {
+                app.editor_queue_scroll
+                    .scroll_to_item(pos, gpui::ScrollStrategy::Center);
+                cx.notify();
+            }
+        }
         "[" => {
             app.state.editor_adjust_brush(-4);
             cx.notify();

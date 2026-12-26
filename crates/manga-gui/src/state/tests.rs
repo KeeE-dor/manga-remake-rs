@@ -2077,3 +2077,73 @@
         assert_eq!(st.editor_stage_layer, EditorStageLayer::Output);
         assert!((st.editor_effective_top_opacity() - 0.42).abs() < 1e-6);
     }
+
+    #[test]
+    fn test_editor_step_page_respects_bounds_excluded_and_sort_order() {
+        let make_page = |root: &str, name: &str| PageRef {
+            path: PathBuf::from(format!("{root}/{name}.png")),
+            region: CropRegion::Full,
+            display_name: format!("{name}.png"),
+            source_root_id: root.to_string(),
+            relative_path: PathBuf::from(format!("{name}.png")),
+            content_fingerprint: None,
+        };
+        let mut st = make_test_state();
+        st.match_items = vec![
+            MatchItem {
+                raw_page: make_page("raw", "01"),
+                match_page: Some(make_page("cand", "01")),
+                similarity: Some(0.95),
+                source: MatchSource::Auto,
+                decision: None,
+            },
+            MatchItem {
+                raw_page: make_page("raw", "02"),
+                match_page: None, // unmatched -> skipped in editable_rows
+                similarity: None,
+                source: MatchSource::Auto,
+                decision: None,
+            },
+            MatchItem {
+                raw_page: make_page("raw", "03"),
+                match_page: Some(make_page("cand", "03")),
+                similarity: Some(0.93),
+                source: MatchSource::Auto,
+                decision: None,
+            },
+            MatchItem {
+                raw_page: make_page("raw", "04"),
+                match_page: Some(make_page("cand", "04")),
+                similarity: Some(0.91),
+                source: MatchSource::Auto,
+                decision: None,
+            },
+        ];
+
+        // editable_rows = [0, 2, 3]; starting with no selection selects boundary
+        assert_eq!(st.editor_step_page(1), Some(0));
+        assert_eq!(st.selected_row, Some(0));
+        // Cannot step before first page
+        assert_eq!(st.editor_step_page(-1), None);
+        assert_eq!(st.selected_row, Some(0));
+
+        // Step forward skips unmatched row 1
+        assert_eq!(st.editor_step_page(1), Some(1));
+        assert_eq!(st.selected_row, Some(2));
+        assert_eq!(st.editor_step_page(1), Some(2));
+        assert_eq!(st.selected_row, Some(3));
+        // Cannot step past last page
+        assert_eq!(st.editor_step_page(1), None);
+        assert_eq!(st.selected_row, Some(3));
+
+        // Step backward
+        assert_eq!(st.editor_step_page(-1), Some(1));
+        assert_eq!(st.selected_row, Some(2));
+
+        // Reversed sort order: editable_rows = [3, 2, 0]
+        st.editor_sort_desc = true;
+        assert_eq!(st.editor_step_page(1), Some(2));
+        assert_eq!(st.selected_row, Some(0));
+        assert_eq!(st.editor_step_page(-1), Some(1));
+        assert_eq!(st.selected_row, Some(2));
+    }

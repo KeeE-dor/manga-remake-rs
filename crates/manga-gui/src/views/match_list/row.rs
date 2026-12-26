@@ -319,6 +319,7 @@ pub(super) fn render_match_row(
                         el.child(small_btn(pal, "编辑", move |_win, cx| {
                             ent_prev.update(cx, |this, cx| {
                                 this.state.open_editor_for_row(idx);
+                                this.editor_needs_focus = true;
                                 cx.notify();
                             });
                         }))
