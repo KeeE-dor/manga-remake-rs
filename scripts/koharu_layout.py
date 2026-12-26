@@ -1,4 +1,4 @@
-import sys,os,gc,glob as _glob
+import sys,os,gc,site,glob as _glob
 from pathlib import Path
 _exe_dir = Path(sys.executable).parent
 _py_roots = []
@@ -14,9 +14,10 @@ for _r in _py_roots:
     ):
         _s = str(_cand)
         if os.path.isdir(_s) and _s not in sys.path:
-            sys.path.append(_s)
+            site.addsitedir(_s)
 os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',NO_ALBUMENTATIONS_UPDATE='1',RFDETR_NO_TELEMETRY='1',DO_NOT_TRACK='1',YOLO_OFFLINE='true')
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF','max_split_size_mb:128')
+os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK','1')
 
 def check_dependencies():
     import importlib
@@ -79,12 +80,26 @@ def verify_file_integrity(path, expected_size, expected_sha256):
     if actual_hex != expected_hex:
         raise ValueError(f"{p.name} SHA-256 校验失败（文件可能已损坏）")
 
+def _mps_available():
+    return hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
+
+def _resolve_device():
+    if os.environ.get('MANGA_LAYOUT_FORCE_CPU') == '1':
+        return 'cpu'
+    if torch.cuda.is_available():
+        return 'cuda'
+    if _mps_available():
+        return 'mps'
+    return 'cpu'
+
 def _release_cuda():
     if _should_keep_both_on_cuda():
         return
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+    elif hasattr(torch, 'mps') and _mps_available():
+        torch.mps.empty_cache()
 
 _KEEP_BOTH_ON_CUDA = None
 def _should_keep_both_on_cuda():
@@ -100,8 +115,8 @@ def _should_keep_both_on_cuda():
 class Detector:
     def __init__(self, weights):
         verify_file_integrity(weights, WEIGHT_SIZE, WEIGHT_SHA)
-        let_force_cpu = os.environ.get('MANGA_LAYOUT_FORCE_CPU') == '1'
-        self.device = 'cuda' if (not let_force_cpu and torch.cuda.is_available()) else 'cpu'
+        _ = os.environ.get('MANGA_LAYOUT_FORCE_CPU')
+        self.device = _resolve_device()
         self._on_device = self.device
         cfg = RFDETRSeg2XLargeConfig(resolution=SIDE,positional_encoding_size=160,
                                     num_classes=4,pretrain_weights=None)
@@ -126,7 +141,7 @@ class Detector:
         canvas[:rh,:rw]=cv2.resize(rgb,(rw,rh),interpolation=cv2.INTER_AREA if scale<1 else cv2.INTER_LINEAR)
         x=torch.from_numpy(canvas).to(self.device).float()/255
         x=((x-x.new_tensor([.485,.456,.406]))/x.new_tensor([.229,.224,.225])).permute(2,0,1).unsqueeze(0)
-        with torch.autocast('cuda',dtype=torch.bfloat16,enabled=self.device=='cuda' and torch.cuda.is_bf16_supported()):
+        with (torch.autocast('cuda',dtype=torch.bfloat16,enabled=torch.cuda.is_bf16_supported()) if self.device == 'cuda' else contextlib.nullcontext()):
             out=self.net(x)
         del x
         scores,labels=out['pred_logits'][0].float().sigmoid().max(-1)
@@ -338,7 +353,7 @@ def _resolve_model_path(root, env_key, filename):
     return root / 'models' / filename
 
 _ROMA=None
-_ROMA_ON_CUDA=False
+_ROMA_DEVICE='cpu'
 def load_roma(root):
     global _ROMA
     if _ROMA is None:
@@ -408,27 +423,40 @@ def _solidify_panel_mask(panel, atomic_regions):
 
 @torch.inference_mode()
 def refine(base,top,raw,root,detector=None):
-    global _KEEP_BOTH_ON_CUDA, _ROMA_ON_CUDA
+    global _KEEP_BOTH_ON_CUDA, _ROMA_DEVICE
     h,w=base.shape[:2]
-    if (not ((os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available() and _should_keep_both_on_cuda())) and detector is not None and detector.device == 'cuda':
+    if (not ((os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available() and _should_keep_both_on_cuda())) and detector is not None and detector.device in ('cuda', 'mps'):
         detector.move_to('cpu')
     model=load_roma(root)
-    use_cuda = (os.environ.get('MANGA_LAYOUT_FORCE_CPU') != '1') and torch.cuda.is_available()
+    target_device = _resolve_device()
+    use_cuda = target_device == 'cuda'
+    use_gpu = target_device in ('cuda', 'mps')
     keep_both = use_cuda and _should_keep_both_on_cuda()
     try:
         if use_cuda:
             pass  # moved into _run_match() for OOM protection
-        torch.set_float32_matmul_precision("highest")
+        if use_cuda:
+            torch.set_float32_matmul_precision("highest")
         def _run_match():
-            global _ROMA_ON_CUDA
-            if use_cuda and not _ROMA_ON_CUDA:
-                model.to('cuda')
-                _ROMA_ON_CUDA = True
-            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=use_cuda and torch.cuda.is_bf16_supported()):
+            global _ROMA_DEVICE
+            if _ROMA_DEVICE != target_device:
+                model.to(target_device)
+                _ROMA_DEVICE = target_device
+            with (torch.autocast('cuda', dtype=torch.bfloat16, enabled=torch.cuda.is_bf16_supported()) if target_device == 'cuda' else contextlib.nullcontext()):
                 return model.match(base.copy(),top.copy())
         try:
             pred=_run_match()
-        except torch.cuda.OutOfMemoryError:
+        except (torch.cuda.OutOfMemoryError, RuntimeError) as _exc:
+            if isinstance(_exc, RuntimeError):
+                if target_device != 'mps' or ('out of memory' not in str(_exc).lower() and 'mps' not in str(_exc).lower()):
+                    raise
+                if detector is not None and detector.device == 'mps':
+                    detector.move_to('cpu')
+                model.to('cpu')
+                _ROMA_DEVICE = 'cpu'
+                _release_cuda()
+                target_device = 'cpu'
+                keep_both = True
             if not keep_both:
                 raise
             _KEEP_BOTH_ON_CUDA = False
@@ -441,9 +469,9 @@ def refine(base,top,raw,root,detector=None):
         confidence=pred['overlap_AB'].float().cpu().numpy().squeeze()
         del pred
     finally:
-        if use_cuda and not _should_keep_both_on_cuda():
+        if use_gpu and not _should_keep_both_on_cuda():
             model.to('cpu')
-            _ROMA_ON_CUDA = False
+            _ROMA_DEVICE = 'cpu'
             _release_cuda()
     if warp.ndim!=3 or warp.shape[-1]!=2 or confidence.shape!=warp.shape[:2]:
         raise ValueError('unexpected RoMa shape')

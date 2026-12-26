@@ -1,12 +1,53 @@
 use image::{GrayImage, RgbImage};
 use std::{
-    io::{self, Read, Write},
+    collections::VecDeque,
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
 };
+const STDERR_TAIL_LIMIT: usize = 40;
+const STDERR_ERROR_LINES: usize = 8;
+
+type StderrTail = Arc<Mutex<VecDeque<String>>>;
+
+fn push_stderr_line(tail: &StderrTail, line: String) {
+    if let Ok(mut buf) = tail.lock() {
+        while buf.len() >= STDERR_TAIL_LIMIT {
+            buf.pop_front();
+        }
+        buf.push_back(line);
+    }
+}
+
+fn format_stderr_tail(tail: &StderrTail, max_lines: usize) -> String {
+    let Ok(buf) = tail.lock() else {
+        return String::new();
+    };
+    let start = buf.len().saturating_sub(max_lines);
+    let lines: Vec<&str> = buf
+        .iter()
+        .skip(start)
+        .map(|s| s.trim_end())
+        .filter(|s| !s.is_empty())
+        .collect();
+    lines.join("\n")
+}
+
+fn with_stderr_context(err: io::Error, tail: &StderrTail) -> io::Error {
+    let snippet = format_stderr_tail(tail, STDERR_ERROR_LINES);
+    if snippet.is_empty() {
+        err
+    } else {
+        io::Error::new(err.kind(), format!("{err}\n[Python stderr]\n{snippet}"))
+    }
+}
+
 pub struct Worker {
     child: Child,
     use_gpu: bool,
+    stderr_tail: StderrTail,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -133,6 +174,9 @@ fn resolve_python_candidates() -> io::Result<Vec<PathBuf>> {
                 "manga-venv/bin/python",
                 ".config/manga-remake-ui/venv/bin/python3",
                 ".local/share/manga-remake-ui/venv/bin/python3",
+                "Library/Application Support/manga-remake-ui/venv/bin/python3",
+                ".pyenv/shims/python3",
+                ".local/bin/python3",
             ] {
                 push_unique_file(&mut candidates, home_dir.join(rel));
             }
@@ -152,7 +196,7 @@ fn resolve_python_candidates() -> io::Result<Vec<PathBuf>> {
                 push_unique_file(&mut candidates, base.join(py_rel));
             }
         }
-        for abs_py in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"] {
+        for abs_py in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/opt/anaconda3/bin/python3"] {
             push_unique_file(&mut candidates, PathBuf::from(abs_py));
         }
     }
@@ -217,7 +261,7 @@ fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()>
         cmd.creation_flags(0x08000000);
     }
     let output = cmd
-        .args(["-I", "-S", "-B", "-u"])
+        .args(["-I", "-B", "-u"])
         .arg(script)
         .arg("--check-deps")
         .stdin(Stdio::null())
@@ -320,12 +364,12 @@ impl Worker {
         } else {
             "python3"
         };
-        let child = cmd
-            .args(["-I", "-S", "-B", "-u"])
+        let mut child = cmd
+            .args(["-I", "-B", "-u"])
             .arg(script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
                 io::Error::new(
@@ -336,7 +380,18 @@ impl Worker {
                     ),
                 )
             })?;
-        Ok(Self { child, use_gpu })
+        let stderr_tail: StderrTail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LIMIT)));
+        if let Some(stderr) = child.stderr.take() {
+            let tail_clone = Arc::clone(&stderr_tail);
+            let _ = thread::Builder::new()
+                .name("koharu-stderr".into())
+                .spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        push_stderr_line(&tail_clone, line);
+                    }
+                });
+        }
+        Ok(Self { child, use_gpu, stderr_tail })
     }
     pub fn run(
         &mut self,
@@ -354,25 +409,25 @@ impl Worker {
         }
         let input = self.child.stdin.as_mut().unwrap();
         for n in [w, h, roma as u32] {
-            input.write_all(&n.to_le_bytes())?;
+            input.write_all(&n.to_le_bytes()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
         }
-        input.write_all(base.as_raw())?;
-        input.write_all(top.as_raw())?;
-        input.write_all(prior.as_raw())?;
-        input.flush()?;
+        input.write_all(base.as_raw()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
+        input.write_all(top.as_raw()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
+        input.write_all(prior.as_raw()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
+        input.flush().map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
         let output = self.child.stdout.as_mut().unwrap();
         let mut header = [0; 16];
-        output.read_exact(&mut header)?;
+        output.read_exact(&mut header).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
         if &header[..4] != b"KHL1" {
-            return Err(io::Error::other("模型进程协议错误"));
+            return Err(with_stderr_context(io::Error::other("模型进程协议错误"), &self.stderr_tail));
         }
         let field = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
         let mut top = RgbImage::new(w, h);
         let mut mask = GrayImage::new(w, h);
         let mut text = GrayImage::new(w, h);
-        output.read_exact(top.as_mut())?;
-        output.read_exact(mask.as_mut())?;
-        output.read_exact(text.as_mut())?;
+        output.read_exact(top.as_mut()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
+        output.read_exact(mask.as_mut()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
+        output.read_exact(text.as_mut()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
         Ok(Detection {
             top,
             mask,
@@ -385,7 +440,13 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::format_dependency_preflight_error;
+    use super::{
+        format_dependency_preflight_error, format_stderr_tail, push_stderr_line,
+        with_stderr_context, StderrTail, STDERR_TAIL_LIMIT,
+    };
+    use std::collections::VecDeque;
+    use std::io;
+    use std::sync::{Arc, Mutex};
     use std::path::Path;
 
     #[test]
@@ -423,5 +484,35 @@ mod tests {
         assert!(empty_msg.contains("python.exe"));
         assert!(empty_msg.contains("127"));
         assert!(empty_msg.contains("MANGA_LAYOUT_PYTHON"));
+    }
+
+    #[test]
+    fn stderr_tail_is_bounded_and_appended_to_io_errors() {
+        let tail: StderrTail = Arc::new(Mutex::new(VecDeque::new()));
+        for i in 0..(STDERR_TAIL_LIMIT + 10) {
+            push_stderr_line(&tail, format!("line {i}"));
+        }
+        assert_eq!(tail.lock().unwrap().len(), STDERR_TAIL_LIMIT);
+
+        let snippet = format_stderr_tail(&tail, 3);
+        assert_eq!(snippet, "line 47\nline 48\nline 49");
+
+        let enriched = with_stderr_context(
+            io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"),
+            &tail,
+        );
+        assert_eq!(enriched.kind(), io::ErrorKind::UnexpectedEof);
+        let msg = enriched.to_string();
+        assert!(msg.contains("failed to fill whole buffer"));
+        assert!(msg.contains("[Python stderr]"));
+        assert!(msg.contains("line 49"));
+        assert!(!msg.contains("line 0"));
+
+        let empty_tail: StderrTail = Arc::new(Mutex::new(VecDeque::new()));
+        let plain = with_stderr_context(
+            io::Error::new(io::ErrorKind::UnexpectedEof, "eof"),
+            &empty_tail,
+        );
+        assert_eq!(plain.to_string(), "eof");
     }
 }

@@ -219,7 +219,11 @@ pub(super) fn render_match_row(
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(if excluded {
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .text_color(rgb(if excluded || row_failure.is_some() {
                                 pal.heat_low_text
                             } else if kept {
                                 pal.heat_high_text
@@ -227,13 +231,44 @@ pub(super) fn render_match_row(
                                 pal.text_subtle
                             }))
                             .child(if excluded {
-                                "已排除"
+                                div().child("已排除").into_any_element()
                             } else if row_failure.is_some() {
-                                "处理失败"
+                                {
+                                    let first_line = row_failure
+                                        .as_deref()
+                                        .and_then(|msg| {
+                                            msg.lines().map(str::trim).find(|l| !l.is_empty())
+                                        })
+                                        .unwrap_or("");
+                                    let summary =
+                                        crate::state::events::format_error_summary(first_line, 32);
+                                    div()
+                                        .w_full()
+                                        .max_w(px(132.0))
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .child("处理失败")
+                                        .when(!summary.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .w_full()
+                                                    .max_w(px(132.0))
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .text_center()
+                                                    .text_xs()
+                                                    .text_color(rgb(pal.heat_low_text))
+                                                    .child(summary),
+                                            )
+                                        })
+                                        .into_any_element()
+                                }
                             } else if kept {
-                                "已锁定"
+                                div().child("已锁定").into_any_element()
                             } else {
-                                ""
+                                div().into_any_element()
                             }),
                     ),
             )

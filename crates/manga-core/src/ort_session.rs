@@ -66,7 +66,27 @@ pub fn build_session(model_path: &Path, use_directml: bool) -> Result<Session, C
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if use_directml {
+        let coreml = ort::ep::CoreML::default().build();
+        match builder.with_execution_providers([coreml]) {
+            Ok(b) => {
+                builder = b;
+            }
+            Err(err) => {
+                eprintln!(
+                    "[ort_session] CoreML EP registration failed ({}), falling back to CPU",
+                    err
+                );
+                builder = Session::builder(&env)
+                    .map_err(|e| CoreError::Ort(e.to_string()))?
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .map_err(|e| CoreError::Ort(e.to_string()))?;
+            }
+        }
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let _ = use_directml;
 
     builder

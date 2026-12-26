@@ -165,6 +165,7 @@ fn to_uniform_gray_rgb(img: &RgbImage) -> RgbImage {
 pub struct RenderEngine<'a> {
     pub(crate) upscale: Option<ort::session::Session>,
     layout: Option<crate::layout_worker::Worker>,
+    layout_fallback_reason: Option<String>,
     ctd_model: Option<crate::segment::ComicTextDetectorOnnx>,
     hybrid_warnings: Vec<String>,
     aligner: Box<dyn Aligner + 'a>,
@@ -179,7 +180,7 @@ impl<'a> RenderEngine<'a> {
         Self {
             aligner,
             mask_model,
-            upscale: None, layout: None,
+            upscale: None, layout: None, layout_fallback_reason: None,
             ctd_model: None,
             hybrid_warnings: Vec::new(),
         }
@@ -251,6 +252,7 @@ impl<'a> RenderEngine<'a> {
         let mut cached_change_support: Option<GrayImage> = None;
         let mut review_text=None;
         let highres=!plan.no_mask && config.mask.koharu_layout && config.mask.model_id==ids::MASK_HYBRID_TEXT_BUBBLE;
+        let mut effective_highres = highres;
         let mut poor_alignment = false;
         let prev_metrics = aligned.report.alignment_metrics.clone();
         if !plan.no_mask && matches!(config.mask.model_id.as_str(),ids::MASK_BUBBLE_UNET|ids::MASK_COMIC_TEXT_DETECTOR|ids::MASK_HYBRID_TEXT_BUBBLE) {
@@ -467,9 +469,9 @@ impl<'a> RenderEngine<'a> {
                     (None, Some(tt)) => Some(tt.clone()),
                     (None, None) => None,
                 };
-                let skip_legacy_hybrid = highres && !poor_alignment && ctd_prior.is_some();
+                let skip_legacy_hybrid = highres && !poor_alignment && ctd_prior.is_some() && self.layout_fallback_reason.is_none();
 
-                let (mut fused, change_support) = if skip_legacy_hybrid {
+                let (mut fused, mut change_support) = if skip_legacy_hybrid {
                     (GrayImage::new(0, 0), None)
                 } else {
                     let bubble_mask = if let Some(model) = self.mask_model.as_mut() {
@@ -533,7 +535,21 @@ impl<'a> RenderEngine<'a> {
                 };
 
                 let mut device="cpu";
+                let mut seg_fallback_reason: Option<String> = None;
+                let has_base_mask = base_text.is_some() || !skip_legacy_hybrid;
                 if highres && !poor_alignment {
+                    if let Some(reason) = self.layout_fallback_reason.clone() {
+                        if has_base_mask {
+                            effective_highres = false;
+                            warning_codes.push("koharu.fallback_hybrid".into());
+                            seg_fallback_reason = Some(format!(
+                                "Koharu 侧车不可用，已降级为普通综合模式：{reason}"
+                            ));
+                        }
+                    }
+                }
+                if effective_highres && !poor_alignment {
+                    'koharu: {
                     ctx.check_cancelled(PipelineStage::Segment)?;
                     let failure=|e:std::io::Error| EngineError::new(PipelineStage::Segment,ErrorCode::Other,
                         format!("Koharu 推理失败，请检查模型和 Python 环境，或选择普通综合模式：{e}")).with_page_id(page_id.clone());
@@ -543,7 +559,21 @@ impl<'a> RenderEngine<'a> {
                     }
                     if self.layout.is_none() {
                         self.layout = Some(
-                            crate::layout_worker::Worker::start(want_gpu).map_err(failure)?,
+                            match crate::layout_worker::Worker::start(want_gpu) {
+                                Ok(w) => w,
+                                Err(e) if has_base_mask => {
+                                    let reason = e.to_string();
+                                    eprintln!("[render] Koharu Python 侧车启动失败，已自动降级为普通综合模式: {reason}");
+                                    self.layout_fallback_reason = Some(reason.clone());
+                                    effective_highres = false;
+                                    warning_codes.push("koharu.fallback_hybrid".into());
+                                    seg_fallback_reason = Some(format!(
+                                        "Koharu 侧车不可用，已降级为普通综合模式：{reason}"
+                                    ));
+                                    break 'koharu;
+                                }
+                                Err(e) => return Err(failure(e)),
+                            },
                         );
                     }
                     let prior_for_layout = if skip_legacy_hybrid {
@@ -558,7 +588,20 @@ impl<'a> RenderEngine<'a> {
                         config.mask.roma_refine,
                     );
                     if result.is_err(){self.layout=None;}
-                    let layout=result.map_err(failure)?;
+                    let layout = match result {
+                        Ok(l) => l,
+                        Err(e) if has_base_mask => {
+                            let reason = e.to_string();
+                            eprintln!("[render] Koharu 推理运行时失败，已自动降级为普通综合模式: {reason}");
+                            effective_highres = false;
+                            warning_codes.push("koharu.fallback_hybrid".into());
+                            seg_fallback_reason = Some(format!(
+                                "Koharu 运行时失败，已降级为普通综合模式：{reason}"
+                            ));
+                            break 'koharu;
+                        }
+                        Err(e) => return Err(failure(e)),
+                    };
                     if layout.cuda {device="CUDA";}
                     if layout.counts.contains(&0){warning_codes.push("overlay.no_layout".into());}
                     signals.push("koharu_highres");
@@ -566,7 +609,28 @@ impl<'a> RenderEngine<'a> {
                     processed_top=layout.top;
                     fused=layout.mask;
                     review_text=Some(layout.text);
-                } else if highres {
+                    }
+                    if !effective_highres && skip_legacy_hybrid {
+                        let cs = crate::registration::text_change_support(base, &processed_top);
+                        signals.push("diff");
+                        if extra_ink.is_some() {
+                            signals.push("extra_ink");
+                        }
+                        if !warning_codes.iter().any(|w| w == "mask.hybrid_degraded") {
+                            warning_codes.push("mask.hybrid_degraded".to_string());
+                        }
+                        fused = crate::segment::fuse_hybrid_text_bubble_mask(
+                            base,
+                            &processed_top,
+                            base_text.as_ref(),
+                            top_text.as_ref(),
+                            None,
+                            &cs,
+                            extra_ink.as_ref(),
+                        );
+                        change_support = Some(cs);
+                    }
+                } else if highres && poor_alignment {
                     warning_codes.push("overlay.poor_alignment".into());
                     fused.fill(0);
                 }
@@ -583,7 +647,12 @@ impl<'a> RenderEngine<'a> {
                     alignment_metrics: None,
                     details: Some(format!("hybrid: {}", signals.join("+"))),
                 });
-                cached_change_support = if skip_legacy_hybrid || (highres && config.mask.roma_refine) {
+                if let Some(ref fb) = seg_fallback_reason {
+                    if let Some(r) = reports.last_mut() {
+                        r.fallback_reason = Some(fb.clone());
+                    }
+                }
+                cached_change_support = if (skip_legacy_hybrid && effective_highres) || (effective_highres && config.mask.roma_refine) {
                     None
                 } else {
                     change_support
@@ -641,7 +710,7 @@ impl<'a> RenderEngine<'a> {
         let mut enhance_warnings = Vec::new();
         let mut enhance_ops = Vec::new();
 
-        if !highres {
+        if !effective_highres {
         if config.enhance.auto_gray && is_gray_map(base, 10.0) {
             processed_top = to_uniform_gray_rgb(&processed_top);
             enhance_ops.push("auto_gray");
@@ -801,7 +870,7 @@ impl<'a> RenderEngine<'a> {
         }
         if let Some(mask) = final_mask {
             if effective_mask_mode != ids::MASK_BLANK_PROJECT
-                && !highres && (config.mask.selection_contract > 0 || config.mask.selection_feather > 0.0)
+                && !effective_highres && (config.mask.selection_contract > 0 || config.mask.selection_feather > 0.0)
             {
                 let alpha = contract_and_feather_mask(
                     &mask,
@@ -814,7 +883,7 @@ impl<'a> RenderEngine<'a> {
             }
         }
         if let Some(mask) = final_mask.as_mut() {
-            if highres || review_text.is_some() {
+            if effective_highres || review_text.is_some() {
                 for a in mask.iter_mut() {
                     *a = if *a >= 128 { 255 } else { 0 };
                 }
@@ -869,7 +938,7 @@ impl<'a> RenderEngine<'a> {
                         blend_warnings.push(WARN_MASK_EMPTY.to_string());
                         blend_warnings.push("自动蒙版为空，保留底图，请人工复核".to_string());
                     }
-                    if !highres && config.output.blend_id == ids::BLEND_POISSON {
+                    if !effective_highres && config.output.blend_id == ids::BLEND_POISSON {
                         blend_warnings.push("poisson_non_reconstructible_by_alpha".to_string());
                         (
                             poisson_blend(base, &processed_top, mask_img, 120),

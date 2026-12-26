@@ -1772,3 +1772,20 @@
         }
         assert_eq!(st.status_message, "已批量解除 2 页配对");
     }
+
+    #[test]
+    fn test_format_error_summary_cjk_newlines_and_truncation() {
+        let raw = "  模型缺失：\n\t无法找到   bubble_unet.onnx  \r\n请检查 models 目录是否完整并重新下载所需权重文件，如果问题持续请查看日志详情。  ";
+        let summary = super::events::format_error_summary(raw, 20);
+        assert!(!summary.contains('\n'));
+        assert!(!summary.contains('\r'));
+        assert!(!summary.contains("  "));
+        assert!(summary.ends_with('…'));
+        assert_eq!(summary.chars().count(), 21);
+
+        let short = super::events::format_error_summary("权限\n不足", 80);
+        assert_eq!(short, "权限 不足");
+
+        let exact = super::events::format_error_summary("中文错误", 4);
+        assert_eq!(exact, "中文错误");
+    }

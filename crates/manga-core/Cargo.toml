@@ -18,5 +18,8 @@ sha2 = "0.10.9"
 [target.'cfg(windows)'.dependencies]
 ort = { version = "2.0.0-rc.9", features = ["directml", "ndarray"] }
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "2.0.0-rc.9", features = ["coreml", "ndarray"] }
+
+[target.'cfg(all(not(windows), not(target_os = "macos")))'.dependencies]
 ort = { version = "2.0.0-rc.9", features = ["ndarray"] }

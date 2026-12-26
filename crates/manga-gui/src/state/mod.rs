@@ -580,7 +580,7 @@ fn apply_product_defaults(config: &mut RemakeConfig) {
 
 mod batch_jobs;
 mod editor_actions;
-mod events;
+pub(crate) mod events;
 mod matching;
 mod settings;
 #[cfg(test)]

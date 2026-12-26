@@ -186,6 +186,13 @@ fn render_general_section(
         ],
     );
 
+    #[cfg(target_os = "macos")]
+    let gpu_desc = "开启后优先使用 Apple 硬件加速（ONNX CoreML / PyTorch MPS）加速推理；关闭则全程强制使用纯 CPU 运行";
+    #[cfg(windows)]
+    let gpu_desc = "开启后优先使用 GPU（ONNX DirectML / PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行";
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let gpu_desc = "开启后优先使用 GPU（PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行";
+
     let device_scan_group = setting_group(
         pal,
         "设备与扫描",
@@ -196,7 +203,7 @@ fn render_general_section(
                 anim,
                 "use_gpu_directml",
                 "使用 GPU 加速",
-                "开启后优先使用 GPU（ONNX DirectML / PyTorch CUDA）加速推理；关闭则全程强制使用纯 CPU 运行",
+                gpu_desc,
                 state.config.use_gpu_directml,
                 true,
                 entity.clone(),

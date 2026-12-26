@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ActualDevice {
     DirectMl,
+    CoreMl,
     Cpu,
     Unknown,
 }
@@ -23,6 +24,7 @@ impl ActualDevice {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::DirectMl => "DirectML",
+            Self::CoreMl => "CoreML",
             Self::Cpu => "CPU",
             Self::Unknown => "Unknown",
         }
@@ -433,7 +435,46 @@ pub(crate) fn build_ort_session_with_device(
     })?;
 
     #[cfg(not(windows))]
-    let _ = prefer_gpu;
+    {
+        #[cfg(target_os = "macos")]
+        if prefer_gpu {
+            let coreml = ort::ep::CoreML::default().build().error_on_failure();
+            let coreml_attempt = Session::builder(&env)
+                .map_err(|e| e.to_string())
+                .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
+                .and_then(|b| b.with_execution_providers([coreml]).map_err(|e| e.to_string()))
+                .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()));
+
+            match coreml_attempt {
+                Ok(session) => return Ok((session, ActualDevice::CoreMl, None)),
+                Err(coreml_err) => {
+                    let cpu_session = Session::builder(&env)
+                        .map_err(|e| e.to_string())
+                        .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string()))
+                        .and_then(|mut b| b.commit_from_file(model_path).map_err(|e| e.to_string()))
+                        .map_err(|cpu_err| {
+                            EngineError::new(
+                                stage,
+                                ErrorCode::InvalidShape,
+                                format!(
+                                    "加载模型失败 ({}): {}",
+                                    model_path.display(),
+                                    cpu_err
+                                ),
+                            )
+                            .with_source(coreml_err.clone())
+                            .with_source(cpu_err)
+                        })?;
+                    let warn = format!(
+                        "请求 CoreML GPU，但初始化失败 ({coreml_err})，已如实回退至 CPU"
+                    );
+                    return Ok((cpu_session, ActualDevice::Cpu, Some(warn)));
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = prefer_gpu;
+    }
 
     #[cfg(windows)]
     if prefer_gpu {
@@ -796,12 +837,14 @@ impl SessionManager {
         let (mut session, mut actual_device, mut device_warning) =
             build_ort_session_with_device(model_path, descriptor.stage, key.prefer_gpu)?;
         let contract_summary = validate_session_contracts(&session, descriptor)?;
-        if run_smoke_probe || descriptor.id == ids::MATCHER_DINOV2 || actual_device==ActualDevice::DirectMl {
+        let is_gpu_ep = matches!(actual_device, ActualDevice::DirectMl | ActualDevice::CoreMl);
+        if run_smoke_probe || descriptor.id == ids::MATCHER_DINOV2 || is_gpu_ep {
             if let Err(err)=run_smoke_inference(&mut session,descriptor){
-                if actual_device!=ActualDevice::DirectMl{return Err(err);}
+                if !is_gpu_ep { return Err(err); }
+                let failed_ep = actual_device.as_str();
                 (session,actual_device,_)=build_ort_session_with_device(model_path,descriptor.stage,false)?;
                 run_smoke_inference(&mut session,descriptor)?;
-                device_warning=Some(format!("DirectML 试跑失败，已回退 CPU: {err}"));
+                device_warning=Some(format!("{failed_ep} 试跑失败，已回退 CPU: {err}"));
             }
         }
 

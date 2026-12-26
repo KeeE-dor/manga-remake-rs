@@ -1,5 +1,16 @@
 use super::*;
 
+pub(crate) fn format_error_summary(msg: &str, max_chars: usize) -> String {
+    let cleaned = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = cleaned.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
 impl AppState {
     pub fn poll_events(&mut self) -> bool {
         self.poll_channels()
@@ -331,10 +342,22 @@ impl AppState {
                     } else {
                         self.batch_lifecycle = final_state;
                     }
+                    let first_failure = outcomes
+                        .iter()
+                        .find(|o| o.status == PageOutcomeStatus::Failed)
+                        .and_then(|o| o.message.as_deref())
+                        .map(|m| format_error_summary(m, 80))
+                        .filter(|s| !s.is_empty());
                     self.status_message = if failed_cnt > 0 {
-                        format!(
-                            "批量部分失败：成功 {count} 页 · 失败 {failed_cnt} 页（耗时 {elapsed_ms} ms）"
-                        )
+                        if let Some(reason) = first_failure.as_deref() {
+                            format!(
+                                "批量部分失败：成功 {count} 页 · 失败 {failed_cnt} 页（耗时 {elapsed_ms} ms）· 原因：{reason}"
+                            )
+                        } else {
+                            format!(
+                                "批量部分失败：成功 {count} 页 · 失败 {failed_cnt} 页（耗时 {elapsed_ms} ms）"
+                            )
+                        }
                     } else {
                         format!("批量合成完成：{count} 页（总耗时 {elapsed_ms} ms）")
                     };
