@@ -352,7 +352,10 @@ impl AppState {
             }
             let optional_weights:Vec<_>=files.into_iter().map(|name|(name,
                 manga_core::adapters::resolve_model_path(name,None).and_then(|p|manga_core::split::compute_file_fingerprint(&p).ok()))).collect();
-            persisted.config_fingerprint = format!("v6:{cfg_v2:?}:{weights:?}:{optional_weights:?}");
+            let mut cfg_for_fp = cfg_v2.clone();
+            cfg_for_fp.output.overwrite_existing_remake = false;
+            persisted.config_fingerprint =
+                format!("v6:{cfg_for_fp:?}:{weights:?}:{optional_weights:?}");
             if !(cfg.overwrite_existing_remake && !is_retry) {
                 if let Ok(Some(old)) =
                     manga_core::application::load_persisted_job_record(&persisted_path)
@@ -378,6 +381,8 @@ impl AppState {
             let queue = indexed_pages.clone();
             let prior = persisted.clone();
             let root = plan_for_worker.output_root.clone();
+            let decode_raw_root = cfg.match_to_dir.clone();
+            let skip_existing_mrp = !cfg.overwrite_existing_remake && !is_retry;
             let stop = cancel.clone();
             let paused = pause.clone();
             std::thread::spawn(move || {
@@ -393,8 +398,26 @@ impl AppState {
                         break;
                     }
                     let decoded = verify_sources(&page).and_then(|_| {
-                        if prior.pages.iter().any(|e| reusable(&page, &root, e)) {
-                            return Ok(None);
+                        if skip_existing_mrp {
+                            if prior.pages.iter().any(|e| reusable(&page, &root, e)) {
+                                return Ok(None);
+                            }
+                            let raw_ref = PageRef {
+                                path: page.raw.path.clone(),
+                                region: page.raw.region,
+                                display_name: page.raw.display_name.clone(),
+                                source_root_id: page.raw.source_root_id.clone(),
+                                relative_path: page
+                                    .raw
+                                    .path
+                                    .strip_prefix(&decode_raw_root)
+                                    .map(Path::to_path_buf)
+                                    .unwrap_or_else(|_| PathBuf::from(&page.raw.display_name)),
+                                content_fingerprint: page.raw.content_fingerprint.clone(),
+                            };
+                            if resolve_existing_project_path(&decode_raw_root, &raw_ref).is_file() {
+                                return Ok(None);
+                            }
                         }
                         manga_core::application::render::decode_pair(&page, &decode_ctx).map(Some)
                     });
@@ -448,32 +471,6 @@ impl AppState {
                             page_plan,
                             page_id,
                         } => {
-                            let entry = persisted
-                                .pages
-                                .iter()
-                                .find(|e| e.page_id == page_id)
-                                .expect("verified checkpoint");
-                            let mut outcome = entry.outcome.clone();
-                            let reports: Vec<StageReport> = entry
-                                .reports_json
-                                .as_deref()
-                                .and_then(|json| serde_json::from_str(json).ok())
-                                .unwrap_or_default();
-                            if reports.is_empty()
-                                && outcome
-                                    .message
-                                    .as_deref()
-                                    .is_some_and(|msg| msg.split("; ").any(warning_requires_review))
-                            {
-                                outcome.status = PageOutcomeStatus::NeedsReview;
-                            }
-                            results.push(PageResult {
-                                display_name: page_plan.raw.display_name.clone(),
-                                output_path: entry.output_paths[0].clone(),
-                                elapsed_ms: 0,
-                                warning: Some("断点校验通过，已复用".into()),
-                            });
-                            outcomes.push(outcome.clone());
                             let raw_ref = PageRef {
                                 path: page_plan.raw.path.clone(),
                                 region: page_plan.raw.region,
@@ -487,9 +484,60 @@ impl AppState {
                                     .unwrap_or_else(|_| PathBuf::from(&page_plan.raw.display_name)),
                                 content_fingerprint: page_plan.raw.content_fingerprint.clone(),
                             };
-                            let mrp_saved =
-                                resolve_existing_project_path(&writer_cfg.match_to_dir, &raw_ref)
-                                    .is_file();
+                            let existing_mrp =
+                                resolve_existing_project_path(&writer_cfg.match_to_dir, &raw_ref);
+                            let mrp_saved = existing_mrp.is_file();
+                            let (outcome, reports, output_path, reuse_note) =
+                                if let Some(entry) =
+                                    persisted.pages.iter().find(|e| e.page_id == page_id)
+                                {
+                                    let mut outcome = entry.outcome.clone();
+                                    let reports: Vec<StageReport> = entry
+                                        .reports_json
+                                        .as_deref()
+                                        .and_then(|json| serde_json::from_str(json).ok())
+                                        .unwrap_or_default();
+                                    if reports.is_empty()
+                                        && outcome.message.as_deref().is_some_and(|msg| {
+                                            msg.split("; ").any(warning_requires_review)
+                                        })
+                                    {
+                                        outcome.status = PageOutcomeStatus::NeedsReview;
+                                    }
+                                    (
+                                        outcome,
+                                        reports,
+                                        entry.output_paths[0].clone(),
+                                        "断点校验通过，已复用",
+                                    )
+                                } else {
+                                    let out_png = manga_core::project::output_png_path_for_page(
+                                        &writer_cfg.match_to_dir,
+                                        &raw_ref,
+                                    );
+                                    let path = if out_png.is_file() {
+                                        out_png
+                                    } else {
+                                        existing_mrp
+                                    };
+                                    let outcome = PageOutcome {
+                                        page_id: page_id.clone(),
+                                        status: PageOutcomeStatus::Succeeded,
+                                        output_paths: vec![path.clone()],
+                                        error_code: None,
+                                        message: None,
+                                        retryable: false,
+                                        elapsed_ms: 0,
+                                    };
+                                    (outcome, Vec::new(), path, "已存在重嵌工程，已跳过")
+                                };
+                            results.push(PageResult {
+                                display_name: page_plan.raw.display_name.clone(),
+                                output_path,
+                                elapsed_ms: 0,
+                                warning: Some(reuse_note.into()),
+                            });
+                            outcomes.push(outcome.clone());
                             let _ = writer_tx_ev.send(WorkerEvent::BatchPageFinished {
                                 job_id,
                                 row_idx,
