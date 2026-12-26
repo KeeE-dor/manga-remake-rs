@@ -144,6 +144,7 @@ pub enum WorkerEvent {
     },
     RenameOutputFolderPicked(Result<Option<PathBuf>, String>),
     EnvHealthChecked(Result<PathBuf, String>),
+    CapabilitiesProbed(CapabilityRegistry),
     ModelDownloadProgress {
         done: usize,
         total: usize,
@@ -298,6 +299,7 @@ pub struct AppState {
     pub latest_preview_seq: Arc<AtomicU64>,
     pub batch_lifecycle: BatchLifecycleState,
     pub pause_flag: Arc<AtomicBool>,
+    pub pause_notify: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
     pub cancel_flag: Arc<AtomicBool>,
     pub page_outcomes: BTreeMap<usize, PageOutcome>,
     pub page_reports: BTreeMap<usize, Vec<StageReport>>,
@@ -393,6 +395,7 @@ impl AppState {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
+            pause_notify: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             page_outcomes: BTreeMap::new(),
             page_reports: BTreeMap::new(),
@@ -453,16 +456,30 @@ impl AppState {
             .as_deref()
             .and_then(peek_prefer_gpu_from_settings_json)
             .unwrap_or(state.config.use_gpu_directml);
-        state.capabilities = probe_capabilities_with_manager(
-            &state.session_manager,
-            None,
-            prefer_gpu,
-            false,
-        );
+        #[cfg(test)]
+        {
+            state.capabilities = probe_capabilities_with_manager(
+                &state.session_manager,
+                None,
+                prefer_gpu,
+                false,
+            );
+        }
         if let Some(text) = settings_text {
             state.apply_loaded_settings_json_with_capabilities(&text);
         }
         apply_product_defaults(&mut state.config);
+        #[cfg(not(test))]
+        {
+            let cap_tx = state.event_tx.clone();
+            let cap_sm = Arc::clone(&state.session_manager);
+            let _ = std::thread::Builder::new()
+                .name("capabilities-probe".into())
+                .spawn(move || {
+                    let caps = probe_capabilities_with_manager(&cap_sm, None, prefer_gpu, false);
+                    let _ = cap_tx.send(WorkerEvent::CapabilitiesProbed(caps));
+                });
+        }
         // Run non-blocking startup environment self-check (weights + Python deps).
         let health_tx = state.event_tx.clone();
         let _ = std::thread::Builder::new()
@@ -683,6 +700,21 @@ pub fn unavailable_capability_warnings_with_registry(
     cfg: &RemakeConfig,
     registry: &CapabilityRegistry,
 ) -> Vec<String> {
+    unavailable_capability_warnings_inner(cfg, registry, true)
+}
+
+pub fn unavailable_render_capability_warnings_with_registry(
+    cfg: &RemakeConfig,
+    registry: &CapabilityRegistry,
+) -> Vec<String> {
+    unavailable_capability_warnings_inner(cfg, registry, false)
+}
+
+fn unavailable_capability_warnings_inner(
+    cfg: &RemakeConfig,
+    registry: &CapabilityRegistry,
+    check_matcher: bool,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     let has_registry = !registry.all().is_empty();
 
@@ -695,7 +727,7 @@ pub fn unavailable_capability_warnings_with_registry(
         manga_core::bootstrap::verify_optional_model_file(filename, None).err()
     };
 
-    if matches!(cfg.matcher_model, MatcherModel::Dinov2) {
+    if check_matcher && matches!(cfg.matcher_model, MatcherModel::Dinov2) {
         if let Some(reason) = check_cap(ids::MATCHER_DINOV2, "dinov2_vits14.onnx") {
             warnings.push(format!("匹配模型 DINOv2 暂不可用（{reason}）"));
         }

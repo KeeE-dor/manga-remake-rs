@@ -192,6 +192,13 @@ pub(crate) fn expected_model_sha256(name: &str) -> Option<String> {
         .map(|(h, _)| h.trim().to_ascii_lowercase())
 }
 
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(data);
+    format!("{:x}", hash.finalize())
+}
+
 pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let name = path

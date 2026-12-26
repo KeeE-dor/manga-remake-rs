@@ -3,12 +3,16 @@ use crate::split::{load_page_rgb, CropRegion, PageRef};
 use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::path::{Path, PathBuf};
 
 pub const REMAKE_WORKSPACE_DIR: &str = "remake";
 pub const MATCH_STATE_FILENAME: &str = "match_state.json";
 const MRP_MAGIC: &[u8; 4] = b"MRP1";
+const MAX_MRP_CHUNK_BYTES: usize = 256 * 1024 * 1024;
+static MRP_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PersistedMatchEntry {
@@ -345,7 +349,25 @@ pub fn save_lightweight_project(
     };
     let top_bytes = encode_rgb_png(top)?;
 
-    let tmp_path = path.with_extension("mrp.tmp");
+    let nonce = MRP_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "project.mrp".to_string());
+    let tmp_path = path.with_file_name(format!(".tmp_{file_name}_{ts}_{nonce}"));
+    struct TempGuard<'a>(&'a Path, bool);
+    impl Drop for TempGuard<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+    }
+    let mut tmp_guard = TempGuard(&tmp_path, false);
     {
         let mut f = fs::File::create(&tmp_path)?;
         f.write_all(MRP_MAGIC)?;
@@ -357,19 +379,35 @@ pub fn save_lightweight_project(
                 f.write_all(chunk)?;
             }
         }
-        f.flush()?;
+        f.sync_all()?;
     }
-    if path.exists() {
-        let _ = fs::remove_file(path);
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        return Err(err.into());
     }
-    fs::rename(&tmp_path, path)?;
+    tmp_guard.1 = true;
     Ok(())
 }
 
-fn read_chunk<R: Read>(reader: &mut R) -> Result<Vec<u8>, CoreError> {
+fn read_chunk_bounded<R: Read>(reader: &mut R, max_remaining: Option<u64>) -> Result<Vec<u8>, CoreError> {
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf)?;
-    let len = u32::from_le_bytes(len_buf) as usize;
+    let len_u64 = u32::from_le_bytes(len_buf) as u64;
+    if len_u64 > MAX_MRP_CHUNK_BYTES as u64 {
+        return Err(CoreError::InvalidInput(format!(
+            "工程块长度异常（{} 字节），超过安全上限 {} 字节",
+            len_u64, MAX_MRP_CHUNK_BYTES
+        )));
+    }
+    if let Some(remaining) = max_remaining {
+        let payload_limit = remaining.saturating_sub(4);
+        if len_u64 > payload_limit {
+            return Err(CoreError::InvalidInput(format!(
+                "工程块长度异常（{} 字节），超过文件剩余长度 {} 字节",
+                len_u64, payload_limit
+            )));
+        }
+    }
+    let len = len_u64 as usize;
     let mut data = vec![0u8; len];
     if len > 0 {
         reader.read_exact(&mut data)?;
@@ -389,7 +427,9 @@ pub fn read_project_meta(path: &Path) -> Result<ProjectMeta, CoreError> {
             path.display()
         )));
     }
-    let meta_bytes = read_chunk(&mut file)?;
+    let total_len = file.metadata().ok().map(|m| m.len());
+    let rem = total_len.and_then(|t| file.stream_position().ok().map(|p| t.saturating_sub(p)));
+    let meta_bytes = read_chunk_bounded(&mut file, rem)?;
     decode_meta(&meta_bytes)
 }
 
@@ -405,15 +445,20 @@ pub fn compute_project_issue_pixels(path: &Path) -> Result<usize, CoreError> {
             path.display()
         )));
     }
-    let meta_bytes = read_chunk(&mut file)?;
+    let total_len = file.metadata().ok().map(|m| m.len());
+    let rem = total_len.and_then(|t| file.stream_position().ok().map(|p| t.saturating_sub(p)));
+    let meta_bytes = read_chunk_bounded(&mut file, rem)?;
     let meta = decode_meta(&meta_bytes)?;
     if let Some(cnt) = meta.issue_pixel_count {
         return Ok(cnt);
     }
 
-    let mask_bytes = read_chunk(&mut file)?;
-    let review_bytes = read_chunk(&mut file)?;
-    let top_bytes = read_chunk(&mut file)?;
+    let rem = file.metadata().ok().map(|m| m.len()).and_then(|t| file.stream_position().ok().map(|p| t.saturating_sub(p)));
+    let mask_bytes = read_chunk_bounded(&mut file, rem)?;
+    let rem = file.metadata().ok().map(|m| m.len()).and_then(|t| file.stream_position().ok().map(|p| t.saturating_sub(p)));
+    let review_bytes = read_chunk_bounded(&mut file, rem)?;
+    let rem = file.metadata().ok().map(|m| m.len()).and_then(|t| file.stream_position().ok().map(|p| t.saturating_sub(p)));
+    let top_bytes = read_chunk_bounded(&mut file, rem)?;
     if review_bytes.is_empty() {
         return Ok(0);
     }
@@ -477,10 +522,14 @@ pub fn load_lightweight_project_layers(path: &Path) -> Result<LoadedProjectLayer
         )));
     }
     let mut cursor = Cursor::new(&bytes[4..]);
-    let meta_bytes = read_chunk(&mut cursor)?;
-    let mask_bytes = read_chunk(&mut cursor)?;
-    let review_bytes = read_chunk(&mut cursor)?;
-    let top_bytes = read_chunk(&mut cursor)?;
+    let rem = (cursor.get_ref().len() as u64).saturating_sub(cursor.position());
+    let meta_bytes = read_chunk_bounded(&mut cursor, Some(rem))?;
+    let rem = (cursor.get_ref().len() as u64).saturating_sub(cursor.position());
+    let mask_bytes = read_chunk_bounded(&mut cursor, Some(rem))?;
+    let rem = (cursor.get_ref().len() as u64).saturating_sub(cursor.position());
+    let review_bytes = read_chunk_bounded(&mut cursor, Some(rem))?;
+    let rem = (cursor.get_ref().len() as u64).saturating_sub(cursor.position());
+    let top_bytes = read_chunk_bounded(&mut cursor, Some(rem))?;
 
     let meta = decode_meta(&meta_bytes)?;
 
@@ -556,6 +605,35 @@ pub fn load_lightweight_project(path: &Path) -> Result<LoadedProject, CoreError>
 mod tests {
     use super::*;
     use image::{Luma, Rgb};
+
+    #[test]
+    fn read_chunk_rejects_oversized_and_truncated_lengths() {
+        let oversized = (MAX_MRP_CHUNK_BYTES as u32 + 1).to_le_bytes();
+        let mut cursor = Cursor::new(oversized.as_slice());
+        assert!(read_chunk_bounded(&mut cursor, None).is_err());
+
+        let max_u32 = u32::MAX.to_le_bytes();
+        let mut cursor_max = Cursor::new(max_u32.as_slice());
+        assert!(read_chunk_bounded(&mut cursor_max, None).is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "mrp_corrupt_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let bad_mrp = tmp.join("bad.mrp");
+        let mut bad_bytes = Vec::from(*MRP_MAGIC);
+        bad_bytes.extend_from_slice(&1024u32.to_le_bytes());
+        bad_bytes.extend_from_slice(b"short");
+        fs::write(&bad_mrp, &bad_bytes).unwrap();
+        assert!(read_project_meta(&bad_mrp).is_err());
+        assert!(load_lightweight_project_layers(&bad_mrp).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn roundtrip_lightweight_mrp_project_is_pixel_exact() {

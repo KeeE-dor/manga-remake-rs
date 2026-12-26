@@ -13,8 +13,8 @@ pub use export::{
 };
 pub use onnx::{
     bubble_unet_descriptor, descriptor_for_id, matcher_resnet50_descriptor, resolve_model_path,
-    ActualDevice, ManagedSession, ModelDescriptor, SessionDiagnostic, SessionKey, SessionManager,
-    TensorContract,
+    sha256_hex, ActualDevice, ManagedSession, ModelDescriptor, SessionDiagnostic, SessionKey,
+    SessionManager, TensorContract,
 };
 
 use crate::adapters::onnx::ActualDevice as DeviceKind;

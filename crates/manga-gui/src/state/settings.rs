@@ -11,10 +11,23 @@ impl AppState {
     }
 
     fn apply_loaded_settings_json_inner(&mut self, text: &str, use_self_capabilities: bool) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-            return;
+        let value = match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(v) => v,
+            Err(err) => {
+                let msg = format!("设置文件 JSON 解析失败（已保留默认配置）：{err}");
+                eprintln!("[settings] {msg}");
+                self.config_warning = Some(msg.clone());
+                self.error_message = Some(msg.clone());
+                self.status_message = msg;
+                return;
+            }
         };
         let Some(obj) = value.as_object() else {
+            let msg = "设置文件根节点不是 JSON 对象（已保留默认配置）".to_string();
+            eprintln!("[settings] {msg}");
+            self.config_warning = Some(msg.clone());
+            self.error_message = Some(msg.clone());
+            self.status_message = msg;
             return;
         };
 
@@ -191,7 +204,10 @@ impl AppState {
             return;
         };
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            if let Err(err) = fs::create_dir_all(parent) {
+                eprintln!("[settings] 创建配置目录失败 {}: {err}", parent.display());
+                return;
+            }
         }
         let payload = PersistedSettings {
             config: self.config.clone(),
@@ -200,29 +216,43 @@ impl AppState {
             drawer_open: self.drawer_open,
             editor_auto_save_on_switch: self.editor_auto_save_on_switch,
         };
-        if let Ok(json) = serde_json::to_string_pretty(&payload) {
-            let _ = write_file_atomic(&path, &json);
+        match serde_json::to_string_pretty(&payload) {
+            Ok(json) => {
+                if let Err(err) = write_file_atomic(&path, &json) {
+                    eprintln!("[settings] 保存配置失败 {}: {err}", path.display());
+                }
+            }
+            Err(err) => {
+                eprintln!("[settings] 序列化配置失败: {err}");
+            }
         }
     }
 }
 
 pub(super) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    if let Err(err) = fs::write(&tmp, content) {
+    static TEMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = TEMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "settings.json".to_string());
+    let tmp = path.with_file_name(format!(".tmp_{file_name}_{ts}_{nonce}"));
+    if let Err(err) = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()
+    })() {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
     if let Err(rename_err) = fs::rename(&tmp, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if let Err(retry_err) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(retry_err);
-            }
-        } else {
-            let _ = fs::remove_file(&tmp);
-            return Err(rename_err);
-        }
+        let _ = fs::remove_file(&tmp);
+        return Err(rename_err);
     }
     Ok(())
 }

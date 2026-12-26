@@ -166,6 +166,7 @@ pub struct RenderEngine<'a> {
     pub(crate) upscale: Option<ort::session::Session>,
     layout: Option<crate::layout_worker::Worker>,
     layout_fallback_reason: Option<String>,
+    user_models_dir: Option<std::path::PathBuf>,
     ctd_model: Option<crate::segment::ComicTextDetectorOnnx>,
     hybrid_warnings: Vec<String>,
     aligner: Box<dyn Aligner + 'a>,
@@ -180,10 +181,18 @@ impl<'a> RenderEngine<'a> {
         Self {
             aligner,
             mask_model,
-            upscale: None, layout: None, layout_fallback_reason: None,
+            upscale: None,
+            layout: None,
+            layout_fallback_reason: None,
+            user_models_dir: None,
             ctd_model: None,
             hybrid_warnings: Vec::new(),
         }
+    }
+
+    pub fn with_user_models_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.user_models_dir = dir;
+        self
     }
 
     pub fn with_ctd_model(mut self, ctd_model: Option<crate::segment::ComicTextDetectorOnnx>) -> Self {
@@ -559,7 +568,10 @@ impl<'a> RenderEngine<'a> {
                     }
                     if self.layout.is_none() {
                         self.layout = Some(
-                            match crate::layout_worker::Worker::start(want_gpu) {
+                            match crate::layout_worker::Worker::start_with_models_dir(
+                                want_gpu,
+                                self.user_models_dir.as_deref(),
+                            ) {
                                 Ok(w) => w,
                                 Err(e) if has_base_mask => {
                                     let reason = e.to_string();
@@ -581,15 +593,24 @@ impl<'a> RenderEngine<'a> {
                     } else {
                         ctd_prior.as_ref().unwrap_or(&fused)
                     };
-                    let result = self.layout.as_mut().unwrap().run(
+                    let result = self.layout.as_mut().unwrap().run_with_cancel(
                         base,
                         &processed_top,
                         prior_for_layout,
                         config.mask.roma_refine,
+                        Some(ctx.cancel_flag()),
                     );
                     if result.is_err(){self.layout=None;}
                     let layout = match result {
                         Ok(l) => l,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted || ctx.is_cancelled() => {
+                            return Err(EngineError::new(
+                                PipelineStage::Segment,
+                                ErrorCode::Cancelled,
+                                "任务已取消",
+                            )
+                            .with_page_id(page_id.clone()));
+                        }
                         Err(e) if has_base_mask => {
                             let reason = e.to_string();
                             eprintln!("[render] Koharu 推理运行时失败，已自动降级为普通综合模式: {reason}");

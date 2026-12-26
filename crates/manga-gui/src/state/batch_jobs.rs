@@ -4,6 +4,7 @@ impl AppState {
     pub fn cancel_active_job(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.pause_flag.store(false, Ordering::Relaxed);
+        self.pause_notify.1.notify_all();
         if matches!(
             self.batch_lifecycle,
             BatchLifecycleState::Queued
@@ -46,6 +47,7 @@ impl AppState {
             BatchLifecycleState::Paused | BatchLifecycleState::Pausing
         ) {
             self.pause_flag.store(false, Ordering::Relaxed);
+            self.pause_notify.1.notify_all();
             if self.batch_lifecycle == BatchLifecycleState::Pausing {
                 if let Ok(paused) = self
                     .batch_lifecycle
@@ -89,22 +91,40 @@ impl AppState {
             self.status_message = "当前没有可重试的失败页".to_string();
             return;
         }
-        let mut row_map: Vec<(usize, PagePlan)> = Vec::new();
-        for fp in failed_plans {
-            let pid = fp.raw.page_id();
-            let row_idx = self
-                .match_items
-                .iter()
-                .position(|it| page_id_from_ref(&it.raw_page) == pid)
-                .unwrap_or(0);
-            row_map.push((row_idx, fp));
+        let row_map: Vec<(usize, PagePlan)> = failed_plans
+            .into_iter()
+            .filter_map(|fp| {
+                let pid = fp.raw.page_id();
+                self.match_items
+                    .iter()
+                    .position(|it| page_id_from_ref(&it.raw_page) == pid)
+                    .map(|row_idx| (row_idx, fp))
+            })
+            .collect();
+        if row_map.is_empty() {
+            self.status_message =
+                "未找到匹配的失败页（列表可能已变更），请重新匹配或提交".to_string();
+            return;
         }
         if plan.config_snapshot != self.render_config() {
             self.error_message = Some("配置已变更，请恢复原批次配置或重新提交".into());
             return;
         }
-        let no_mask = row_map[0].1.no_mask;
-        self.spawn_batch_pages(row_map, no_mask, true);
+        let first_no_mask = row_map[0].1.no_mask;
+        let has_mixed_no_mask = row_map.iter().any(|(_, fp)| fp.no_mask != first_no_mask);
+        let retry_batch = if has_mixed_no_mask {
+            row_map
+                .into_iter()
+                .filter(|(_, fp)| fp.no_mask == first_no_mask)
+                .collect()
+        } else {
+            row_map
+        };
+        self.spawn_batch_pages(retry_batch, first_no_mask, true);
+        if has_mixed_no_mask {
+            self.status_message
+                .push_str("（检测到混合蒙版模式，本轮仅重试同模式失败页）");
+        }
     }
 
 
@@ -123,10 +143,13 @@ impl AppState {
             self.status_message = format!("错误：{msg}");
             return;
         }
-        let mut active=self.config.clone();
-        active.matcher_model=MatcherModel::ResNet50;
-        if no_mask {active.segment_model=SegmentModel::ResNetUNet;active.enable_bubble_upscale=false;}
-        let blockers = unavailable_capability_warnings_with_registry(&active, &self.capabilities);
+        let mut active = self.config.clone();
+        if no_mask {
+            active.segment_model = SegmentModel::ResNetUNet;
+            active.enable_bubble_upscale = false;
+        }
+        let blockers =
+            unavailable_render_capability_warnings_with_registry(&active, &self.capabilities);
         if !blockers.is_empty() {
             let msg = format!("已阻止批量导出：{}", blockers.join("；"));
             self.error_message = Some(msg.clone());
@@ -189,12 +212,12 @@ impl AppState {
             return;
         }
         let mut active = self.config.clone();
-        active.matcher_model = MatcherModel::ResNet50;
         if no_mask {
             active.segment_model = SegmentModel::ResNetUNet;
             active.enable_bubble_upscale = false;
         }
-        let blockers = unavailable_capability_warnings_with_registry(&active, &self.capabilities);
+        let blockers =
+            unavailable_render_capability_warnings_with_registry(&active, &self.capabilities);
         if !blockers.is_empty() {
             let msg = format!("已阻止批量导出：{}", blockers.join("；"));
             self.error_message = Some(msg.clone());
@@ -281,6 +304,7 @@ impl AppState {
         let job_id = self.active_job_id;
         self.cancel_flag.store(false, Ordering::Relaxed);
         self.pause_flag.store(false, Ordering::Relaxed);
+        self.pause_notify.1.notify_all();
         if self.batch_lifecycle.is_terminal() {
             if let Ok(idle) = self.batch_lifecycle.transition(BatchLifecycleState::Idle) {
                 self.batch_lifecycle = idle;
@@ -313,6 +337,7 @@ impl AppState {
         let tx = self.event_tx.clone();
         let cancel = self.cancel_flag.clone();
         let pause = self.pause_flag.clone();
+        let pause_notify = self.pause_notify.clone();
         let session_manager = Arc::clone(&self.session_manager);
         let capabilities = self.capabilities.clone();
         let plan_for_worker = frozen_plan;
@@ -355,7 +380,7 @@ impl AppState {
             let mut cfg_for_fp = cfg_v2.clone();
             cfg_for_fp.output.overwrite_existing_remake = false;
             persisted.config_fingerprint =
-                format!("v6:{cfg_for_fp:?}:{weights:?}:{optional_weights:?}");
+                compute_config_fingerprint(&cfg_for_fp, &weights, &optional_weights);
             if !(cfg.overwrite_existing_remake && !is_retry) {
                 if let Ok(Some(old)) =
                     manga_core::application::load_persisted_job_record(&persisted_path)
@@ -385,14 +410,23 @@ impl AppState {
             let skip_existing_mrp = !cfg.overwrite_existing_remake && !is_retry;
             let stop = cancel.clone();
             let paused = pause.clone();
-            std::thread::spawn(move || {
+            let decode_pause_notify = pause_notify.clone();
+            let decode_handle = std::thread::spawn(move || {
                 use manga_core::application::checkpoint::{reusable, verify_sources};
                 for (_, page) in queue {
-                    while paused.load(Ordering::Relaxed)
-                        && !stop.load(Ordering::Relaxed)
-                        && !sender.is_disconnected()
-                    {
-                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    if paused.load(Ordering::Relaxed) {
+                        let (lock, cvar) = &*decode_pause_notify;
+                        if let Ok(mut guard) = lock.lock() {
+                            while paused.load(Ordering::Relaxed)
+                                && !stop.load(Ordering::Relaxed)
+                                && !sender.is_disconnected()
+                            {
+                                let (g, _) = cvar
+                                    .wait_timeout(guard, std::time::Duration::from_millis(250))
+                                    .unwrap_or_else(|e| e.into_inner());
+                                guard = g;
+                            }
+                        }
                     }
                     if stop.load(Ordering::Relaxed) || sender.is_disconnected() {
                         break;
@@ -888,9 +922,32 @@ impl AppState {
                 Some((outcomes, results, has_failed))
             });
 
+            struct DecodeGuard<T> {
+                rx: Option<flume::Receiver<T>>,
+                handle: Option<std::thread::JoinHandle<()>>,
+            }
+            impl<T> Drop for DecodeGuard<T> {
+                fn drop(&mut self) {
+                    self.rx.take();
+                    if let Some(h) = self.handle.take() {
+                        let _ = h.join();
+                    }
+                }
+            }
+            let decode_guard = DecodeGuard {
+                rx: Some(receiver),
+                handle: Some(decode_handle),
+            };
+            let receiver = decode_guard.rx.as_ref().expect("decode receiver present");
+
             for (idx, (row_idx, page_plan)) in indexed_pages.iter().enumerate() {
-                while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                if pause.load(Ordering::Relaxed) {
+                    let (lock, cvar) = &*pause_notify;
+                    if let Ok(mut guard) = lock.lock() {
+                        while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+                            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
                 }
                 if cancel.load(Ordering::Relaxed) {
                     drop(writer_tx);
@@ -1051,6 +1108,33 @@ impl AppState {
             return;
         }
         let keep_unmatched = self.config.rename_copy;
+        let raw_dir = self.config.match_to_dir.clone();
+        let top_dir = self.config.match_from_dir.clone();
+        let custom_output_dir = self.rename_output_dir.clone();
+        if let Some(ref custom_dir) = custom_output_dir {
+            let norm = |p: &Path| {
+                let s = p
+                    .canonicalize()
+                    .unwrap_or_else(|_| p.to_path_buf())
+                    .to_string_lossy()
+                    .into_owned();
+                #[cfg(windows)]
+                {
+                    s.to_ascii_lowercase()
+                }
+                #[cfg(not(windows))]
+                {
+                    s
+                }
+            };
+            let target_key = norm(custom_dir);
+            if target_key == norm(&raw_dir) || target_key == norm(&top_dir) {
+                let msg = "命名输出文件夹不能与底图或上层图目录相同，请选择另一个文件夹".to_string();
+                self.error_message = Some(msg.clone());
+                self.status_message = format!("错误：{msg}");
+                return;
+            }
+        }
         self.last_rename_report = None;
         self.save_settings();
         self.error_message = None;
@@ -1061,25 +1145,6 @@ impl AppState {
             current_name: "重命名整理".to_string(),
             elapsed_ms: 0,
         };
-        let raw_dir = self.config.match_to_dir.clone();
-        let top_dir = self.config.match_from_dir.clone();
-        let custom_output_dir = self.rename_output_dir.clone();
-        if let Some(ref custom_dir) = custom_output_dir {
-            let norm = |p: &Path| {
-                p.canonicalize()
-                    .unwrap_or_else(|_| p.to_path_buf())
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-            };
-            let target_key = norm(custom_dir);
-            if target_key == norm(&raw_dir) || target_key == norm(&top_dir) {
-                let msg = "命名输出文件夹不能与底图或上层图目录相同，请选择另一个文件夹".to_string();
-                self.error_message = Some(msg.clone());
-                self.status_message = format!("错误：{msg}");
-                self.run_state.is_running = false;
-                return;
-            }
-        }
         let tx = self.event_tx.clone();
 
         std::thread::spawn(move || {
@@ -1118,5 +1183,47 @@ impl AppState {
             }
         });
     }
+}
 
+fn compute_config_fingerprint(
+    cfg_for_fp: &impl serde::Serialize,
+    weights: &Option<String>,
+    optional_weights: &[(&str, Option<String>)],
+) -> String {
+    #[derive(serde::Serialize)]
+    struct FingerprintPayload<'a, C: serde::Serialize> {
+        version: &'static str,
+        cfg: &'a C,
+        weights: &'a Option<String>,
+        optional_weights: &'a [(&'a str, Option<String>)],
+    }
+    let payload = FingerprintPayload {
+        version: "v7",
+        cfg: cfg_for_fp,
+        weights,
+        optional_weights,
+    };
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    format!("v7:{}", manga_core::adapters::sha256_hex(&bytes))
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::compute_config_fingerprint;
+
+    #[test]
+    fn test_config_fingerprint_canonical_sha256() {
+        let cfg = serde_json::json!({ "alpha": 1, "beta": true });
+        let w = Some("abc123".to_string());
+        let opt = [("ctd.onnx", Some("def456".to_string()))];
+        let fp1 = compute_config_fingerprint(&cfg, &w, &opt);
+        let fp2 = compute_config_fingerprint(&cfg, &w, &opt);
+        assert_eq!(fp1, fp2);
+        assert!(fp1.starts_with("v7:"));
+        assert_eq!(fp1.len(), 3 + 64);
+
+        let w_diff = Some("different".to_string());
+        let fp3 = compute_config_fingerprint(&cfg, &w_diff, &opt);
+        assert_ne!(fp1, fp3);
+    }
 }

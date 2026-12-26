@@ -336,6 +336,7 @@ impl CapabilityRegistry {
         };
 
         let mut engine = RenderEngine::new(aligner, mask_model)
+            .with_user_models_dir(user_models_dir.map(Path::to_path_buf))
             .with_ctd_model(ctd_model)
             .with_hybrid_warnings(hybrid_warnings);
         if !no_mask && !(config.mask.koharu_layout && config.mask.model_id == ids::MASK_HYBRID_TEXT_BUBBLE) && config.enhance.enable_bubble_upscale {

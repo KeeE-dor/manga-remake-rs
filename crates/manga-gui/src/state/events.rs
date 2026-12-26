@@ -51,6 +51,10 @@ impl AppState {
                         }
                     }
                 }
+                WorkerEvent::CapabilitiesProbed(caps) => {
+                    self.capabilities = caps;
+                    changed = true;
+                }
                 WorkerEvent::EnvHealthChecked(result) => {
                     if !self.run_state.is_running {
                         match result {
@@ -469,8 +473,8 @@ impl AppState {
                         continue;
                     }
                     self.editor_queue_loading = false;
-                    changed = true;
                     if self.match_items.is_empty() {
+                        changed = true;
                         self.cancel_background_pair_scoring();
                         self.selected_rows.clear();
                         self.selection_anchor = None;
@@ -531,10 +535,14 @@ impl AppState {
                             continue;
                         }
                     }
+                    let is_batch_error = job_id == Some(self.active_job_id)
+                        || (fatal && job_id.is_none() && preview_seq.is_none());
                     changed = true;
                     self.preview_loading = false;
-                    self.run_state.is_running = false;
-                    if fatal || job_id.is_some() {
+                    if !self.batch_lifecycle.is_active() || is_batch_error {
+                        self.run_state.is_running = false;
+                    }
+                    if is_batch_error {
                         if let Ok(next) =
                             self.batch_lifecycle.transition(BatchLifecycleState::Failed)
                         {
@@ -547,7 +555,9 @@ impl AppState {
                 WorkerEvent::Error(msg) => {
                     changed = true;
                     self.preview_loading = false;
-                    self.run_state.is_running = false;
+                    if !self.batch_lifecycle.is_active() {
+                        self.run_state.is_running = false;
+                    }
                     self.error_message = Some(msg.clone());
                     self.status_message = format!("错误：{msg}");
                 }

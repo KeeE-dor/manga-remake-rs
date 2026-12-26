@@ -50,6 +50,10 @@ impl RunContext {
         self.cancel_flag.load(Ordering::Relaxed)
     }
 
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel_flag
+    }
+
     pub fn check_cancelled(&self, stage: PipelineStage) -> Result<(), EngineError> {
         if self.is_cancelled() {
             Err(EngineError::new(

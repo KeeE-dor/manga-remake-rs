@@ -631,6 +631,7 @@
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             batch_lifecycle: BatchLifecycleState::Idle,
             pause_flag: Arc::new(AtomicBool::new(false)),
+            pause_notify: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             page_outcomes: BTreeMap::new(),
             page_reports: BTreeMap::new(),
@@ -1268,18 +1269,29 @@
         ));
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("settings.json");
-        let tmp = target.with_extension("json.tmp");
 
         settings::write_file_atomic(&target, r#"{"v":1}"#).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":1}"#);
-        assert!(!tmp.exists(), "temporary file should not remain after first write");
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".tmp_")),
+            "temporary file should not remain after first write"
+        );
 
         settings::write_file_atomic(&target, r#"{"v":2,"updated":true}"#).unwrap();
         assert_eq!(
             fs::read_to_string(&target).unwrap(),
             r#"{"v":2,"updated":true}"#
         );
-        assert!(!tmp.exists(), "temporary file should not remain after overwrite");
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".tmp_")),
+            "temporary file should not remain after overwrite"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1314,7 +1326,8 @@
                 None,
                 None,
                 None,
-            )),
+            )
+            .expect("matching dimensions should succeed")),
         };
 
         for i in 0..3 {
@@ -1788,4 +1801,40 @@
 
         let exact = super::events::format_error_summary("中文错误", 4);
         assert_eq!(exact, "中文错误");
+    }
+
+    #[test]
+    fn preview_and_plain_errors_do_not_clear_active_batch_running_state() {
+        let mut st = make_test_state();
+        st.active_job_id = 7;
+        st.preview_seq = 3;
+        st.preview_loading = true;
+        st.batch_lifecycle = BatchLifecycleState::Running;
+        st.run_state.is_running = true;
+
+        let _ = st.event_tx.send(WorkerEvent::JobError {
+            job_id: None,
+            preview_seq: Some(3),
+            message: "preview failed".to_string(),
+            fatal: false,
+        });
+        assert!(st.poll_channels());
+        assert!(!st.preview_loading);
+        assert!(st.run_state.is_running);
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Running);
+
+        let _ = st.event_tx.send(WorkerEvent::Error("plain error".to_string()));
+        assert!(st.poll_channels());
+        assert!(st.run_state.is_running);
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Running);
+
+        let _ = st.event_tx.send(WorkerEvent::JobError {
+            job_id: Some(7),
+            preview_seq: None,
+            message: "batch failed".to_string(),
+            fatal: true,
+        });
+        assert!(st.poll_channels());
+        assert!(!st.run_state.is_running);
+        assert_eq!(st.batch_lifecycle, BatchLifecycleState::Failed);
     }

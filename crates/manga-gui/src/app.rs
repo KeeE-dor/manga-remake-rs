@@ -21,6 +21,7 @@ pub struct MangaRemakeApp {
     pub thumb_cache: ThumbCache,
     pub last_thumb_folder_key: (PathBuf, PathBuf),
     pub editor_focus: FocusHandle,
+    pub editor_needs_focus: bool,
     pub editor_canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub brush_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub hardness_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -58,11 +59,13 @@ impl MangaRemakeApp {
             state.config.match_to_dir.clone(),
             state.config.match_from_dir.clone(),
         );
+        let editor_needs_focus = state.active_tab == ActiveTab::Editor;
         let mut app = Self {
             state,
             thumb_cache: ThumbCache::default(),
             last_thumb_folder_key,
             editor_focus: cx.focus_handle(),
+            editor_needs_focus,
             editor_canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             brush_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             hardness_slider_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -78,17 +81,25 @@ impl MangaRemakeApp {
         app.state.theme = theme;
 
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
-            let ok = this.update(cx, |this, cx| {
+            let is_busy = this.update(cx, |this, cx| {
                 if this.poll_channels() {
                     cx.notify();
                 }
+                this.state.run_state.is_running
+                    || this.state.model_download_active
+                    || this.state.preview_loading
+                    || this.state.editor_save_in_flight > 0
+                    || this.state.editor_queue_loading
+                    || !this.state.scoring_rows.is_empty()
             });
-            if ok.is_err() {
-                break;
-            }
+            let delay_ms = match is_busy {
+                Ok(true) => 16,
+                Ok(false) => 100,
+                Err(_) => break,
+            };
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
         })
         .detach();
 
@@ -128,6 +139,9 @@ impl MangaRemakeApp {
 
     pub fn set_tab(&mut self, tab: ActiveTab) {
         self.state.switch_tab(tab);
+        if self.state.active_tab == ActiveTab::Editor {
+            self.editor_needs_focus = true;
+        }
         self.anim.set_sidebar_target(sidebar_tab_index(tab));
         self.anim.notify_dropdown_state(None);
         self.anim.clear_tooltip();
@@ -171,7 +185,8 @@ impl Render for MangaRemakeApp {
 
         let main_area = match self.state.active_tab {
             ActiveTab::Editor => {
-                if !self.editor_focus.is_focused(window) {
+                if self.editor_needs_focus {
+                    self.editor_needs_focus = false;
                     window.focus(&self.editor_focus);
                 }
                 div()

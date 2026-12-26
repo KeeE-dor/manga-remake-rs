@@ -22,7 +22,7 @@ os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK','1')
 def check_dependencies():
     import importlib
     required = (
-        ('torch', 'torch'),
+        ('torch', 'torch'), ('torchvision', 'torchvision'), ('einops', 'einops'), ('rich', 'rich'),
         ('rfdetr', 'rfdetr'),
         ('safetensors', 'safetensors'),
         ('cv2', 'opencv-python'),
@@ -107,7 +107,7 @@ def _should_keep_both_on_cuda():
 class Detector:
     def __init__(self, weights):
         verify_file_integrity(weights, WEIGHT_SIZE, WEIGHT_SHA)
-        _ = os.environ.get('MANGA_LAYOUT_FORCE_CPU')
+
         self.device = _resolve_device()
         self._on_device = self.device
         cfg = RFDETRSeg2XLargeConfig(resolution=SIDE,positional_encoding_size=160,
@@ -425,8 +425,6 @@ def refine(base,top,raw,root,detector=None):
     use_gpu = target_device in ('cuda', 'mps')
     keep_both = use_cuda and _should_keep_both_on_cuda()
     try:
-        if use_cuda:
-            pass  # moved into _run_match() for OOM protection
         if use_cuda:
             torch.set_float32_matmul_precision("highest")
         def _run_match():

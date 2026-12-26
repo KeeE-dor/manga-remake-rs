@@ -133,7 +133,7 @@ impl AppState {
                             let raw_rgba = rgb_to_rgba(&base);
                             let raw_image = image::RgbaImage::from_raw(w, h, raw_rgba)
                                 .map(crate::thumbs::rgba_to_render_image);
-                            let session = EditorSession::new(
+                            let session = match EditorSession::new(
                                 req.row_idx,
                                 req.raw_page.clone(),
                                 req.top_page.clone(),
@@ -142,7 +142,20 @@ impl AppState {
                                 Some(snap.mask),
                                 snap.review_text,
                                 snap.meta.saved_png_path.clone(),
-                            );
+                            ) {
+                                Ok(s) => s,
+                                Err(msg) => {
+                                    if !req.is_prefetch {
+                                        let _ = worker_tx.send(WorkerEvent::JobError {
+                                            job_id: None,
+                                            preview_seq: Some(req.seq),
+                                            message: msg,
+                                            fatal: false,
+                                        });
+                                    }
+                                    continue;
+                                }
+                            };
                             let data = PreviewData {
                                 title: req.raw_page.display_name,
                                 raw_image,
@@ -174,7 +187,7 @@ impl AppState {
                                 let raw_rgba = rgb_to_rgba(&loaded.base);
                                 let raw_image = image::RgbaImage::from_raw(w, h, raw_rgba)
                                     .map(crate::thumbs::rgba_to_render_image);
-                                let session = EditorSession::new(
+                                let session = match EditorSession::new(
                                     req.row_idx,
                                     req.raw_page.clone(),
                                     req.top_page.clone(),
@@ -183,7 +196,20 @@ impl AppState {
                                     Some(loaded.mask),
                                     loaded.review_text,
                                     loaded.meta.saved_png_path.clone(),
-                                );
+                                ) {
+                                    Ok(s) => s,
+                                    Err(msg) => {
+                                        if !req.is_prefetch {
+                                            let _ = worker_tx.send(WorkerEvent::JobError {
+                                                job_id: None,
+                                                preview_seq: Some(req.seq),
+                                                message: msg,
+                                                fatal: false,
+                                            });
+                                        }
+                                        continue;
+                                    }
+                                };
                                 let data = PreviewData {
                                     title: req.raw_page.display_name,
                                     raw_image,
@@ -252,7 +278,7 @@ impl AppState {
                                 } else {
                                     Some(warnings.join("; "))
                                 };
-                                let session = EditorSession::new(
+                                let session = match EditorSession::new(
                                     req.row_idx,
                                     req.raw_page.clone(),
                                     req.top_page.clone(),
@@ -261,7 +287,18 @@ impl AppState {
                                     layers.mask,
                                     layers.review_text,
                                     None,
-                                );
+                                ) {
+                                    Ok(s) => s,
+                                    Err(msg) => {
+                                        let _ = worker_tx.send(WorkerEvent::JobError {
+                                            job_id: None,
+                                            preview_seq: Some(req.seq),
+                                            message: msg,
+                                            fatal: false,
+                                        });
+                                        continue;
+                                    }
+                                };
                                 let _ = worker_tx.send(WorkerEvent::PreviewFinished {
                                     seq: req.seq,
                                     data: PreviewData {
@@ -1025,6 +1062,24 @@ impl AppState {
 
     pub fn switch_tab(&mut self, tab: ActiveTab) {
         if self.active_tab == ActiveTab::Editor && tab != ActiveTab::Editor {
+            let is_dirty = self
+                .preview
+                .as_ref()
+                .and_then(|p| p.editor.as_ref())
+                .is_some_and(|e| e.dirty);
+            if is_dirty {
+                if let Err(err) = self.save_current_editor_page_async() {
+                    self.error_message = Some(err.clone());
+                    self.status_message = format!("自动保存失败：{err}");
+                    return;
+                }
+                self.status_message = "正在保存当前编辑...".to_string();
+            } else if self.editor_save_in_flight > 0 {
+                self.status_message = format!(
+                    "仍有 {} 个后台保存任务进行中，请勿立即退出",
+                    self.editor_save_in_flight
+                );
+            }
             self.editor_stage_layer = crate::editor::EditorStageLayer::Output;
         }
         self.active_tab = tab;
@@ -1059,6 +1114,24 @@ impl AppState {
     }
 
     pub fn close_editor(&mut self) {
+        let is_dirty = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.editor.as_ref())
+            .is_some_and(|e| e.dirty);
+        if is_dirty {
+            if let Err(err) = self.save_current_editor_page_async() {
+                self.error_message = Some(err.clone());
+                self.status_message = format!("自动保存失败：{err}");
+                return;
+            }
+            self.status_message = "正在保存当前编辑...".to_string();
+        } else if self.editor_save_in_flight > 0 {
+            self.status_message = format!(
+                "仍有 {} 个后台保存任务进行中，请等待保存完成",
+                self.editor_save_in_flight
+            );
+        }
         self.preview_open = false;
         if let Some(old) = self.preview.take() {
             self.queue_drop_preview(old);

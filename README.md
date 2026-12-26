@@ -18,7 +18,7 @@
   - 编辑器支持一键切换底图（高清原图）与顶图（对齐汉化图）预览对比；
   - 支持对检测出的高反差漏贴区域进行**异常涂白**标记与快速复核；
   - 「重嵌」列表支持**双向排序**（异常优先 / 页序 / 低分优先 / 高分优先，支持升降序切换）。
-- **自定义应用图标与原生窗口元数据**：Windows `.exe` 通过零依赖 `build.rs` 嵌入 `assets/app-icon.ico` 与版本信息（`ProductName = manga-remake-ui`、`FileVersion = 1.0.2`），窗口标题显示为 `manga-remake-ui v1.0.2`。
+- **自定义应用图标与原生窗口元数据**：Windows `.exe` 通过零依赖 `build.rs` 嵌入 `assets/app-icon.ico` 与版本信息（`ProductName = manga-remake-ui`、`FileVersion = 1.0.5`），窗口标题显示为 `manga-remake-ui v1.0.5`。
 - **首次运行自动后台下载缺失模型**：启动时自动检测缺失权重并在后台静默拉取（`koharu.safetensors` 直连官方 HuggingFace 与镜像、`roma.pt` 直连官方 RoMaV2 Release 与镜像、ONNX 模型从 `models-v1` 自动拉取，全程 SHA-256 严格校验，支持 `MANGA_MODEL_BASE_URL` 环境变量覆盖）。
 - **精简三页签界面与多种导出格式**：
   - 左侧精简为「重嵌 / 编辑 / 设置」，支持按名字匹配、按页序配对、手动换图与自定义重命名导出文件夹；

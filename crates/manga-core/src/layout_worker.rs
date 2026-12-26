@@ -4,11 +4,19 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
+    time::{Duration, Instant},
 };
 const STDERR_TAIL_LIMIT: usize = 40;
 const STDERR_ERROR_LINES: usize = 8;
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
+const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+const INFERENCE_TIMEOUT: Duration = Duration::from_secs(300);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
 
@@ -44,15 +52,39 @@ fn with_stderr_context(err: io::Error, tail: &StderrTail) -> io::Error {
     }
 }
 
+struct WorkerReq {
+    base: RgbImage,
+    top: RgbImage,
+    prior: GrayImage,
+    roma: bool,
+}
+
 pub struct Worker {
     child: Child,
     use_gpu: bool,
     stderr_tail: StderrTail,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    req_tx: Option<mpsc::Sender<WorkerReq>>,
+    resp_rx: Option<mpsc::Receiver<io::Result<Detection>>>,
+    io_thread: Option<thread::JoinHandle<()>>,
+}
+impl Worker {
+    fn shutdown(&mut self) {
+        drop(self.req_tx.take());
+        drop(self.resp_rx.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(h) = self.io_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
+    }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.shutdown();
     }
 }
 pub struct Detection {
@@ -254,20 +286,28 @@ fn format_dependency_preflight_error(
 }
 
 fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()> {
+    preflight_python_dependencies_with_timeout(python, script, PREFLIGHT_TIMEOUT)
+}
+
+fn preflight_python_dependencies_with_timeout(
+    python: &Path,
+    script: &Path,
+    timeout: Duration,
+) -> io::Result<()> {
     let mut cmd = Command::new(python);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let output = cmd
+    let mut child = cmd
         .args(["-I", "-B", "-u"])
         .arg(script)
         .arg("--check-deps")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| {
             io::Error::new(
                 e.kind(),
@@ -277,12 +317,60 @@ fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()>
                 ),
             )
         })?;
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!(
+                            "Python 依赖预检超时（>{}s，当前解释器: {}）",
+                            timeout.as_secs(),
+                            python.display()
+                        ),
+                    ));
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(e);
+            }
+        }
+    };
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         return Err(io::Error::other(format_dependency_preflight_error(
             python,
-            output.status.code(),
+            status.code(),
             &stdout,
             &stderr,
         )));
@@ -292,17 +380,31 @@ fn preflight_python_dependencies(python: &Path, script: &Path) -> io::Result<()>
 
 /// Runs a non-invasive startup self-check for Koharu/RoMa weights, script, and Python deps.
 pub fn check_environment_health() -> Result<PathBuf, String> {
-    if crate::adapters::resolve_model_path("koharu.safetensors", None).is_none() {
+    check_environment_health_with_dir(None)
+}
+
+/// Runs a non-invasive startup self-check using an optional explicit models directory.
+pub fn check_environment_health_with_dir(user_models_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if crate::adapters::resolve_model_path("koharu.safetensors", user_models_dir).is_none() {
         return Err("缺少 models/koharu.safetensors".to_string());
     }
-    if crate::adapters::resolve_model_path("roma.pt", None).is_none() {
+    if crate::adapters::resolve_model_path("roma.pt", user_models_dir).is_none() {
         return Err("缺少 models/roma.pt".to_string());
     }
     let script = resolve_layout_script()?;
     let candidates = resolve_python_candidates().map_err(|e| e.to_string())?;
+    let start = Instant::now();
     let mut last_err = None;
     for candidate in candidates {
-        match preflight_python_dependencies(&candidate, &script) {
+        let remaining = HEALTH_CHECK_TIMEOUT.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(format!(
+                "Python 环境体检超时（>{}s）",
+                HEALTH_CHECK_TIMEOUT.as_secs()
+            ));
+        }
+        let budget = remaining.min(PREFLIGHT_TIMEOUT);
+        match preflight_python_dependencies_with_timeout(&candidate, &script, budget) {
             Ok(()) => return Ok(candidate),
             Err(err) => last_err = Some(err.to_string()),
         }
@@ -316,9 +418,13 @@ impl Worker {
     }
 
     pub fn start(use_gpu: bool) -> io::Result<Self> {
-        let weights = crate::adapters::resolve_model_path("koharu.safetensors", None)
+        Self::start_with_models_dir(use_gpu, None)
+    }
+
+    pub fn start_with_models_dir(use_gpu: bool, user_models_dir: Option<&Path>) -> io::Result<Self> {
+        let weights = crate::adapters::resolve_model_path("koharu.safetensors", user_models_dir)
             .ok_or_else(|| io::Error::other("缺少 models/koharu.safetensors"))?;
-        let roma_weights = crate::adapters::resolve_model_path("roma.pt", None);
+        let roma_weights = crate::adapters::resolve_model_path("roma.pt", user_models_dir);
         let script = resolve_layout_script().map_err(io::Error::other)?;
         let candidates = resolve_python_candidates()?;
         let mut selected_python = None;
@@ -381,17 +487,76 @@ impl Worker {
                 )
             })?;
         let stderr_tail: StderrTail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LIMIT)));
-        if let Some(stderr) = child.stderr.take() {
+        let stderr_thread = child.stderr.take().and_then(|stderr| {
             let tail_clone = Arc::clone(&stderr_tail);
-            let _ = thread::Builder::new()
+            thread::Builder::new()
                 .name("koharu-stderr".into())
                 .spawn(move || {
                     for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                         push_stderr_line(&tail_clone, line);
                     }
-                });
-        }
-        Ok(Self { child, use_gpu, stderr_tail })
+                })
+                .ok()
+        });
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("无法获取 Python stdin"))?;
+        let mut output = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("无法获取 Python stdout"))?;
+        let (req_tx, req_rx) = mpsc::channel::<WorkerReq>();
+        let (resp_tx, resp_rx) = mpsc::channel::<io::Result<Detection>>();
+        let io_thread = thread::Builder::new()
+            .name("koharu-io".into())
+            .spawn(move || {
+                while let Ok(req) = req_rx.recv() {
+                    let (w, h) = req.base.dimensions();
+                    let res = (|| -> io::Result<Detection> {
+                        for n in [w, h, req.roma as u32] {
+                            input.write_all(&n.to_le_bytes())?;
+                        }
+                        input.write_all(req.base.as_raw())?;
+                        input.write_all(req.top.as_raw())?;
+                        input.write_all(req.prior.as_raw())?;
+                        input.flush()?;
+                        let mut header = [0; 16];
+                        output.read_exact(&mut header)?;
+                        if &header[..4] != b"KHL1" {
+                            return Err(io::Error::other("模型进程协议错误"));
+                        }
+                        let field = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+                        let mut top = RgbImage::new(w, h);
+                        let mut mask = GrayImage::new(w, h);
+                        let mut text = GrayImage::new(w, h);
+                        output.read_exact(top.as_mut())?;
+                        output.read_exact(mask.as_mut())?;
+                        output.read_exact(text.as_mut())?;
+                        Ok(Detection {
+                            top,
+                            mask,
+                            text,
+                            cuda: field(4) > 0,
+                            counts: [field(8), field(12)],
+                        })
+                    })();
+                    let is_err = res.is_err();
+                    if resp_tx.send(res).is_err() || is_err {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Ok(Self {
+            child,
+            use_gpu,
+            stderr_tail,
+            stderr_thread,
+            req_tx: Some(req_tx),
+            resp_rx: Some(resp_rx),
+            io_thread,
+        })
     }
     pub fn run(
         &mut self,
@@ -400,6 +565,17 @@ impl Worker {
         prior: &GrayImage,
         roma: bool,
     ) -> io::Result<Detection> {
+        self.run_with_cancel(base, top, prior, roma, None)
+    }
+
+    pub fn run_with_cancel(
+        &mut self,
+        base: &RgbImage,
+        top: &RgbImage,
+        prior: &GrayImage,
+        roma: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> io::Result<Detection> {
         let (w, h) = base.dimensions();
         if (w, h) != top.dimensions()
             || (w, h) != prior.dimensions()
@@ -407,34 +583,64 @@ impl Worker {
         {
             return Err(io::Error::other("输入尺寸不兼容"));
         }
-        let input = self.child.stdin.as_mut().unwrap();
-        for n in [w, h, roma as u32] {
-            input.write_all(&n.to_le_bytes()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
+        let Some(req_tx) = self.req_tx.as_ref() else {
+            return Err(with_stderr_context(
+                io::Error::other("模型进程已关闭"),
+                &self.stderr_tail,
+            ));
+        };
+        let req = WorkerReq {
+            base: base.clone(),
+            top: top.clone(),
+            prior: prior.clone(),
+            roma,
+        };
+        if let Err(_e) = req_tx.send(req) {
+            self.shutdown();
+            return Err(with_stderr_context(
+                io::Error::new(io::ErrorKind::BrokenPipe, "模型进程已退出"),
+                &self.stderr_tail,
+            ));
         }
-        input.write_all(base.as_raw()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        input.write_all(top.as_raw()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        input.write_all(prior.as_raw()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        input.flush().map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        let output = self.child.stdout.as_mut().unwrap();
-        let mut header = [0; 16];
-        output.read_exact(&mut header).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        if &header[..4] != b"KHL1" {
-            return Err(with_stderr_context(io::Error::other("模型进程协议错误"), &self.stderr_tail));
+        let start = Instant::now();
+        loop {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                self.shutdown();
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Koharu 推理已取消",
+                ));
+            }
+            if start.elapsed() >= INFERENCE_TIMEOUT {
+                self.shutdown();
+                return Err(with_stderr_context(
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("Koharu 推理超时（>{}s）", INFERENCE_TIMEOUT.as_secs()),
+                    ),
+                    &self.stderr_tail,
+                ));
+            }
+            let wait_res = match self.resp_rx.as_ref() {
+                Some(rx) => rx.recv_timeout(POLL_INTERVAL),
+                None => Err(mpsc::RecvTimeoutError::Disconnected),
+            };
+            match wait_res {
+                Ok(Ok(det)) => return Ok(det),
+                Ok(Err(e)) => {
+                    self.shutdown();
+                    return Err(with_stderr_context(e, &self.stderr_tail));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.shutdown();
+                    return Err(with_stderr_context(
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "模型进程意外退出"),
+                        &self.stderr_tail,
+                    ));
+                }
+            }
         }
-        let field = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
-        let mut top = RgbImage::new(w, h);
-        let mut mask = GrayImage::new(w, h);
-        let mut text = GrayImage::new(w, h);
-        output.read_exact(top.as_mut()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        output.read_exact(mask.as_mut()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        output.read_exact(text.as_mut()).map_err(|e| with_stderr_context(e, &self.stderr_tail))?;
-        Ok(Detection {
-            top,
-            mask,
-            text,
-            cuda: field(4) > 0,
-            counts: [field(8), field(12)],
-        })
     }
 }
 

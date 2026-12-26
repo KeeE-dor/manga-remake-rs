@@ -123,9 +123,41 @@ impl EditorSession {
         mask: Option<GrayImage>,
         review_text: Option<GrayImage>,
         saved_output_path: Option<std::path::PathBuf>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let (w, h) = base.dimensions();
-        let mask = mask.unwrap_or_else(|| GrayImage::from_pixel(w, h, Luma([0])));
+        if top.dimensions() != (w, h) {
+            return Err(format!(
+                "图层尺寸不一致：底图 {w}x{h}，顶图 {}x{}",
+                top.width(),
+                top.height()
+            ));
+        }
+        let mask = match mask {
+            Some(m) => {
+                if m.dimensions() != (w, h) {
+                    return Err(format!(
+                        "蒙版尺寸不一致：底图 {w}x{h}，蒙版 {}x{}",
+                        m.width(),
+                        m.height()
+                    ));
+                }
+                m
+            }
+            None => GrayImage::from_pixel(w, h, Luma([0])),
+        };
+        let review_text = match review_text {
+            Some(rt) => {
+                if rt.dimensions() != (w, h) {
+                    return Err(format!(
+                        "复核文字层尺寸不一致：底图 {w}x{h}，文字层 {}x{}",
+                        rt.width(),
+                        rt.height()
+                    ));
+                }
+                Some(rt)
+            }
+            None => None,
+        };
         let saved_mask = mask.as_raw().clone();
         let base = Arc::new(base);
         let top = Arc::new(top);
@@ -139,7 +171,7 @@ impl EditorSession {
         let (issue_image, issue_pixel_count) =
             build_issue_overlay(&base, &top, &mask, review_text.as_ref());
 
-        Self {
+        Ok(Self {
             row_idx,
             raw_page,
             top_page,
@@ -166,7 +198,7 @@ impl EditorSession {
             last_img_pos: None,
             dirty: false,
             saved_output_path,
-        }
+        })
     }
 
     pub fn mark_saved(&mut self) {
@@ -610,6 +642,27 @@ fn fill_full_bgra(
     out_bgra: &mut [u8],
     mask_bgra: &mut [u8],
 ) {
+    assert_eq!(
+        base.dimensions(),
+        top.dimensions(),
+        "base and top dimensions must match"
+    );
+    assert_eq!(
+        base.dimensions(),
+        mask.dimensions(),
+        "base and mask dimensions must match"
+    );
+    let expected_bgra_len = (base.width() as usize) * (base.height() as usize) * 4;
+    assert_eq!(
+        out_bgra.len(),
+        expected_bgra_len,
+        "out_bgra length must match image dimensions"
+    );
+    assert_eq!(
+        mask_bgra.len(),
+        expected_bgra_len,
+        "mask_bgra length must match image dimensions"
+    );
     let b_raw = base.as_raw();
     let t_raw = top.as_raw();
     let m_raw = mask.as_raw();
@@ -714,7 +767,8 @@ mod tests {
             None,
             None,
             None,
-        );
+        )
+        .expect("matching dimensions should succeed");
 
         assert!(session.out_image.is_some());
         assert!(!session.out_dirty);
@@ -798,7 +852,8 @@ mod tests {
             None,
             None,
             None,
-        );
+        )
+        .expect("matching dimensions should succeed");
         assert!(!session.dirty);
 
         // Two strokes then undo both back to initial state -> dirty == false.
@@ -840,5 +895,48 @@ mod tests {
         let _ = session.begin_stroke(BrushStrokeMode::RestoreBase, 30.0, 30.0, 4, 1.0, false);
         let _ = session.end_stroke(false, false);
         assert!(!session.dirty);
+    }
+
+    #[test]
+    fn new_rejects_mismatched_layer_dimensions() {
+        let base = RgbImage::from_pixel(40, 40, Rgb([10, 20, 30]));
+        let top_ok = RgbImage::from_pixel(40, 40, Rgb([210, 220, 230]));
+        let top_bad = RgbImage::from_pixel(30, 40, Rgb([210, 220, 230]));
+        let mask_bad = GrayImage::from_pixel(40, 30, Luma([0]));
+        let review_bad = GrayImage::from_pixel(20, 20, Luma([0]));
+
+        assert!(EditorSession::new(
+            0,
+            dummy_ref("p1"),
+            None,
+            base.clone(),
+            top_bad,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+        assert!(EditorSession::new(
+            0,
+            dummy_ref("p1"),
+            None,
+            base.clone(),
+            top_ok.clone(),
+            Some(mask_bad),
+            None,
+            None,
+        )
+        .is_err());
+        assert!(EditorSession::new(
+            0,
+            dummy_ref("p1"),
+            None,
+            base,
+            top_ok,
+            None,
+            Some(review_bad),
+            None,
+        )
+        .is_err());
     }
 }

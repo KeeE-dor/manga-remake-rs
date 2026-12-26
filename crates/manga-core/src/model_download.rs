@@ -113,6 +113,11 @@ pub fn missing_models(filenames: &[&str], user_dir: Option<&Path>) -> Vec<String
         .collect()
 }
 
+pub fn part_path_for_url(dest_dir: &Path, filename: &str, url: &str) -> PathBuf {
+    let digest = crate::adapters::onnx::sha256_hex(url.as_bytes());
+    dest_dir.join(format!("{filename}.{}.part", &digest[..12]))
+}
+
 pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBuf, String> {
     let expected_sha = expected_model_sha256(filename)
         .ok_or_else(|| format!("未登记的模型 {filename}，无法校验 SHA-256"))?;
@@ -124,10 +129,10 @@ pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBu
         .map_err(|e| format!("无法创建模型目录 {}: {e}", dest_dir.display()))?;
 
     let dest = dest_dir.join(filename);
-    let part_path = dest_dir.join(format!("{filename}.part"));
     let mut last_err = String::new();
 
     for url in &urls {
+        let part_path = part_path_for_url(dest_dir, filename, url);
         #[cfg(windows)]
         let mut cmd = {
             use std::os::windows::process::CommandExt;
@@ -145,6 +150,12 @@ pub fn download_model_verified(filename: &str, dest_dir: &Path) -> Result<PathBu
                 "2",
                 "--connect-timeout",
                 "20",
+                "--speed-limit",
+                "10240",
+                "--speed-time",
+                "60",
+                "--max-time",
+                "1800",
                 "--continue-at",
                 "-",
                 "-o",
@@ -257,5 +268,16 @@ mod tests {
         assert!(!is_inside_macos_app_bundle(Path::new(
             r"D:\manga-remake\dist\manga-remake-ui"
         )));
+    }
+
+    #[test]
+    fn test_part_path_isolates_distinct_urls() {
+        let dir = Path::new("models");
+        let a = part_path_for_url(dir, "roma.pt", "https://mirror-a.example/roma.pt");
+        let a2 = part_path_for_url(dir, "roma.pt", "https://mirror-a.example/roma.pt");
+        let b = part_path_for_url(dir, "roma.pt", "https://mirror-b.example/roma.pt");
+        assert_eq!(a, a2);
+        assert_ne!(a, b);
+        assert!(a.file_name().unwrap().to_string_lossy().ends_with(".part"));
     }
 }
